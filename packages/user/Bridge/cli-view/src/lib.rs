@@ -374,6 +374,12 @@ fn enter(mode: Mode) {
     show_hint(true);
 }
 
+/// Whether the send form is shown. A handler that waited for a call
+/// asks: where the person left the form meanwhile, it opens no screen.
+fn on_the_form() -> bool {
+    with(|ui| matches!(ui.mode, Mode::Send { .. }))
+}
+
 fn new_form() -> Mode {
     let mut fields: [String; 4] = Default::default();
     fields[DAYS] = api::DEFAULT_DAYS.to_string();
@@ -566,8 +572,10 @@ fn marked(ui: &Ui) -> Marked {
 
 /// The number of the first screen's mark as it is now; while a network's
 /// address is typed, the one the screen goes back to. None: another
-/// screen is shown. A handler that waited for a call reads it again with
-/// this: what it knew before the call may be another row's number now.
+/// screen is shown, or a link is being typed (no answer opens or closes
+/// a field over that one). A handler that waited for a call reads it
+/// again with this: what it knew before the call may be another row's
+/// number now.
 fn marked_now() -> Option<usize> {
     with(|ui| match &ui.mode {
         Mode::Waiting(selected) | Mode::Provider { back: selected, .. } => Some(*selected),
@@ -1212,8 +1220,11 @@ impl ViewHandler for View {
         if first {
             // (The first drawing told the client the menu's keys.)
             reload().await;
-            // What arrived for the signed-in account is what they came for.
-            if with(|ui| ui.signed_in && before_links(ui) > 0) {
+            // What arrived for the signed-in account is what they came
+            // for. (Where they left the menu while this read was out, the
+            // screen they chose stays: keys typed there are not keys of
+            // this one.)
+            if with(|ui| ui.signed_in && before_links(ui) > 0 && ui.mode == Mode::Menu) {
                 enter(Mode::Waiting(0));
                 redraw();
             }
@@ -1312,7 +1323,11 @@ impl ViewHandler for View {
                                     .rposition(|row| Some(row.seq) == receipt.seq)
                                     .unwrap_or(0)
                             });
-                            enter(Mode::Sent(at));
+                            // (Where the form was left while the call
+                            // was out, no screen opens: it is said.)
+                            if on_the_form() {
+                                enter(Mode::Sent(at));
+                            }
                             let sent_words = format!(
                                 "Sent {} {} to {}.",
                                 fields[AMOUNT].trim(),
@@ -1344,6 +1359,12 @@ impl ViewHandler for View {
                         // here); nothing is sent until the person presses Enter again.
                         Err(error) if error.text().starts_with(&format!("{}: ", api::NOT_MET)) => {
                             match plugin().meet(network.clone()).await {
+                                // (Where the form was left while the
+                                // calls were out, it is not put back, and
+                                // Enter is not asked for: nothing was sent.)
+                                Ok(_) if !on_the_form() => say(Ok(format!(
+                                    "Not sent. You have not sent to {network} before."
+                                ))),
                                 Ok(shown) => {
                                     say(Ok(format!("You have not sent to {network} before. {}. Check the name, then press Enter again to send.", chain_words(Some(&shown), &shown.chain))));
                                     with(|ui| {
@@ -1437,13 +1458,14 @@ impl ViewHandler for View {
                             // What is kept now is shown, to be changed.
                             match plugin().provider(row.from_chain.clone()).await {
                                 Ok(root) => {
-                                    say(Ok(String::new()));
                                     // THE MARK AS IT IS NOW, not as it was
                                     // before the call: a read, or an
                                     // answer to `m`, that landed meanwhile
                                     // has moved it. (Where the screen was
-                                    // left meanwhile, no field opens.)
+                                    // left meanwhile, no field opens, and
+                                    // what is said there stays.)
                                     if let Some(back) = marked_now() {
+                                        say(Ok(String::new()));
                                         enter(Mode::Provider {
                                             chain: row.from_chain.clone(),
                                             root,
@@ -1526,7 +1548,16 @@ impl ViewHandler for View {
                             .map(|shown| (shown, false)),
                         other => other.map(|kept| (kept, true)),
                     };
+                    // WHERE THE FIELD WAS LEFT WHILE THE CALL WAS OUT (it
+                    // asks the other network, and can be slow), NO SCREEN
+                    // OPENS and no mark is set: the keys typed since are
+                    // keys of the screen the person is on. The link is
+                    // kept all the same, and the lists are read again.
+                    let there = with(|ui| matches!(ui.mode, Mode::Link { .. }));
                     match opened {
+                        Ok((_, true)) if !there => reload().await,
+                        // (Shown under the transfers listed, not kept.)
+                        Ok((transfer, false)) if !there => with(|ui| ui.shown = Some(transfer)),
                         Ok((transfer, kept)) => {
                             if kept {
                                 // THE MARK IS SET BY WHAT THE NEW TRANSFER

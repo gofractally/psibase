@@ -3774,6 +3774,226 @@ fn a_screen_left_while_a_call_of_the_address_is_out_is_not_opened_again() {
     on_the_menu(&played);
 }
 
+/// THE SAME FOR THE LINK'S ENTER, whose call asks the other network and
+/// can be slow: where the field was left meanwhile, no screen opens and
+/// no mark is set. The link is kept all the same.
+#[test]
+fn a_links_field_left_while_the_link_is_opened_opens_no_screen_and_moves_no_mark() {
+    let mut played = Played {
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        found: Some(waiting(9, state::READY)),
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    let link_typed = |played: &mut Played, seq: u64| {
+        played.key("l");
+        played.keys(&link_of(&there(), seq));
+    };
+    // The second transfer is marked. A link is typed, and Enter opens
+    // it: the answer is held back. Esc gives the field up meanwhile.
+    played.key("w");
+    played.key("Down");
+    link_typed(&mut played, 9);
+    played.hold = Some("add_link");
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [said("add_link", &format!("{}|9|{BODY}", there()))]
+    );
+    played.key("Esc");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 5");
+    // The answer comes: the link is kept and its transfer listed. THE
+    // MARK IS WHERE THE PERSON HAS IT, and Enter receives that one.
+    played.let_go();
+    assert_eq!(given(&played.screen), ["4", "5", "9"]);
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 5");
+    // Another link, and this time the person goes on to the send form
+    // and types there before the answer comes.
+    played.found = Some(waiting(10, state::READY));
+    link_typed(&mut played, 10);
+    played.hold = Some("add_link");
+    played.key("Enter");
+    played.key("Esc");
+    played.key("Esc");
+    played.key("s");
+    played.keys("cf");
+    played.asked();
+    let on_the_form = |played: &Played, token: &str| {
+        assert!(
+            played.screen.starts_with("Send to another network"),
+            "{}",
+            played.screen
+        );
+        assert_eq!(played.row_with("Token "), format!("Token {token}"));
+    };
+    // THE FORM STAYS, and the next key is one of the form's.
+    played.let_go();
+    on_the_form(&played, "cf");
+    played.keys("e");
+    on_the_form(&played, "cfe");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+    // The link was kept: the menu counts it.
+    played.key("Esc");
+    assert_eq!(
+        played.row_with("  w   "),
+        "w Received, not yet in your balance 4 you were given"
+    );
+    // A link that is only shown (the account was signed out elsewhere):
+    // the same. The menu stays, and nothing is said over it.
+    played.signed_out = true;
+    played.found = Some(api::Waiting {
+        kept: false,
+        ..waiting(11, state::READY)
+    });
+    played.key("w");
+    link_typed(&mut played, 11);
+    played.hold = Some("transfer");
+    played.key("Enter");
+    played.key("Esc");
+    played.key("Esc");
+    played.let_go();
+    assert!(
+        played.screen.starts_with("Bridge") && !played.screen.contains("Waiting for you"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(played.green, "");
+}
+
+/// AND FOR THE FIRST READ: it opens the screen of what arrived only
+/// where the person is still on the menu when it comes.
+#[test]
+fn the_first_read_opens_no_screen_over_one_the_person_chose_meanwhile() {
+    // The first read is held back: the menu is shown, with no counts.
+    let mut played = Played {
+        deposits: deposits_of(2),
+        hold_load: Some(1),
+        ..Default::default()
+    }
+    .open();
+    assert!(played.screen.starts_with("Bridge"), "{}", played.screen);
+    // The person opens the send form and types.
+    played.key("s");
+    played.keys("cf");
+    let on_the_form = |played: &Played, token: &str| {
+        assert!(
+            played.screen.starts_with("Send to another network"),
+            "{}",
+            played.screen
+        );
+        assert_eq!(played.row_with("Token "), format!("Token {token}"));
+    };
+    // The read comes: two deposits arrived. THE FORM STAYS, and the
+    // next key is one of the form's.
+    played.let_go();
+    on_the_form(&played, "cf");
+    played.keys("e");
+    on_the_form(&played, "cfe");
+    assert!(played.asked().is_empty());
+    // The menu says what arrived.
+    played.key("Esc");
+    assert_eq!(
+        played.row_with("  w   "),
+        "w Received, not yet in your balance 2 to take"
+    );
+}
+
+/// AND FOR A SEND: where the form was left while the call was out, the
+/// screen of what is on its way is not opened; that it was sent is said.
+/// A network not sent to before: the form is not put back, and it is
+/// said that nothing was sent.
+#[test]
+fn a_send_form_left_while_the_send_is_out_is_not_put_back_and_opens_no_screen() {
+    let mut played = Played::default().open();
+    let form_filled = |played: &mut Played, to: &str| {
+        played.key("s");
+        played.keys("cfe");
+        played.key("Tab");
+        played.keys("10");
+        played.key("Tab");
+        played.keys(to);
+    };
+    let on_the_menu = |played: &Played| {
+        assert!(
+            played.screen.starts_with("Bridge")
+                && played.screen.contains("  s   Send to another network"),
+            "{}",
+            played.screen
+        );
+    };
+    // Enter sends: the answer is held back, and Esc leaves the form.
+    form_filled(&mut played, "bob@chain-b.example");
+    played.hold = Some("send_to");
+    played.key("Enter");
+    played.key("Esc");
+    on_the_menu(&played);
+    // The answer comes. THE MENU STAYS; it is said that it was sent, and
+    // the client is asked to finish it, as ever.
+    played.let_go();
+    on_the_menu(&played);
+    assert_eq!(played.green, "Sent 10 cfe to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/");
+    assert_eq!(
+        played.asked(),
+        [
+            said("send_to", "cfe|10|bob@chain-b.example|7"),
+            said("carry", "chain-b.example|0|true")
+        ]
+    );
+    assert_eq!(
+        played.row_with("  o   "),
+        "o On its way 1 transfer you sent"
+    );
+    // A network not sent to before: it is looked at first, and that
+    // answer is held back. Esc leaves the form.
+    form_filled(&mut played, "bob@new.example");
+    played.hold = Some("meet");
+    played.key("Enter");
+    played.key("Esc");
+    played.let_go();
+    // THE FORM IS NOT PUT BACK over the menu, and Enter is not asked
+    // for: it says that nothing was sent.
+    on_the_menu(&played);
+    assert_eq!(
+        played.green,
+        "Not sent. You have not sent to new.example before."
+    );
+    assert_eq!(
+        played.asked(),
+        [
+            said("send_to", "cfe|10|bob@new.example|7"),
+            said("meet", "new.example")
+        ]
+    );
+}
+
+/// WHAT IS SAID STAYS where the answer to p comes after the list was
+/// left: it opens no field there, and empties no line.
+#[test]
+fn what_is_said_stays_where_the_answer_to_p_comes_after_the_list_was_left() {
+    let mut played = Played {
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    // A transfer is forgotten, and it is said. Then p on the other: its
+    // answer is held back, and Esc leaves the list.
+    played.key("w");
+    played.key("f");
+    let forgotten =
+        "Transfer number 4 is no longer shown here. It can still be received by its link.";
+    assert_eq!(played.green, forgotten);
+    played.key("Down");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 5");
+    played.hold = Some("provider");
+    played.key("p");
+    played.key("Esc");
+    assert_eq!(played.green, forgotten);
+    // The answer comes: the menu stays, and so does what was said.
+    played.let_go();
+    assert!(played.screen.starts_with("Bridge"), "{}", played.screen);
+    assert_eq!(played.green, forgotten);
+}
+
 #[test]
 fn a_read_that_lands_while_an_address_is_kept_leaves_the_mark_on_its_transfer() {
     let mut played = Played {
