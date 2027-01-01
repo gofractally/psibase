@@ -1491,6 +1491,20 @@ struct Failed {
 /// socket is told to connect.
 const THE_SOCKETS_SIGN_IN: &str = "(the event socket's sign-in)";
 
+/// UNDER A NAME THAT BEGINS SO, WHICH NO APP CAN HAVE, AND GOES ON WITH A
+/// NETWORK'S ADDRESS, THE RECORD OF WHAT CAME TO NOTHING ([`Failed`]) IS
+/// OF THE CARRIES TO THAT NETWORK ([`Driver::carrys_record`]): the
+/// sign-ins this session's carries made for the account's session there
+/// that came to nothing, one carry after another
+/// ([`Driver::carry_ended`]). ONE RECORD FOR A NETWORK, ONE WAIT, ONE
+/// MOMENT: while it stands a carry to that network is answered at once
+/// and opens nothing ([`Driver::carry_waits`]); a moment of THE BRIDGE'S
+/// view that comes not sooner than the wait ends that
+/// ([`Driver::moment`]), and no other app's moment does; and the wait
+/// grows with each further carry whose sign-in came to nothing. It
+/// leaves with a carry whose sign-in there was made.
+const A_CARRYS_SIGN_IN_ON: &str = "(a carry's sign-in on ";
+
 /// How often an answer of too early a block is asked for again, and how
 /// long apart: about 10 s in all. Then the answer is given as it is.
 /// FOR A SUBSCRIPTION "too early" is below the floor ([`Driver::floor`]:
@@ -5438,7 +5452,9 @@ impl Driver {
     /// the views of the apps that do, and no moment is ever its own. So a
     /// moment of ANY view here is taken for it, and its own wait bounds
     /// that as ever. An app that HAS a view here is passed on by a moment
-    /// of its own view and by no other.
+    /// of its own view and by no other. THE RECORD OF A NETWORK'S CARRIES
+    /// IS NO APP'S, AND IS NOT ON THIS LIST ([`A_CARRYS_SIGN_IN_ON`]): the
+    /// bridge's moment alone is one for it ([`Driver::moment`]).
     fn moment_for(&self, app: &str) -> Vec<String> {
         let mut waiting: BTreeSet<&str> = self
             .failed_subs
@@ -5447,6 +5463,7 @@ impl Driver {
             .chain(self.held.values().map(|(call, _)| call.app.as_str()))
             .collect();
         waiting.remove(app);
+        waiting.retain(|other| !other.starts_with(A_CARRYS_SIGN_IN_ON));
         waiting.retain(|other| self.view_open(other).is_none());
         std::iter::once(app)
             .chain(waiting)
@@ -5484,11 +5501,63 @@ impl Driver {
     /// name: the moment begins no sign-in and no connection. And the
     /// record is on [`Driver::moment_for`]'s list too, as what has no
     /// view here: passed on there once more, which changes nothing.)
+    /// AND THE NEXT CARRY TO A NETWORK, after one whose sign-in there
+    /// came to nothing ([`A_CARRYS_SIGN_IN_ON`]): a moment of THE
+    /// BRIDGE'S, whose view is the one that asks for a carry, not sooner
+    /// than that record's own wait. A moment of another app's does
+    /// nothing for it. (Nothing is held under that name either: the
+    /// moment begins no carry, and no sign-in.)
     pub fn moment(&mut self, app: &str) {
         self.pass_on(THE_SOCKETS_SIGN_IN);
+        if app == crate::across::BRIDGE {
+            let carries: Vec<String> = self
+                .failed_subs
+                .keys()
+                .filter(|record| record.starts_with(A_CARRYS_SIGN_IN_ON))
+                .cloned()
+                .collect();
+            for record in carries {
+                self.pass_on(&record);
+            }
+        }
         for one in self.moment_for(app) {
             self.pass_on(&one);
         }
+    }
+
+    /// The name the record of the carries to `network` is kept under
+    /// ([`A_CARRYS_SIGN_IN_ON`]): `network` is that network's address.
+    fn carrys_record(network: &str) -> String {
+        format!("{A_CARRYS_SIGN_IN_ON}{network})")
+    }
+
+    /// A CARRY TO `network` IS OVER, and `sign_in` says how the sign-ins
+    /// stand that it made for the account's session there
+    /// ([`renewal::LastSignIn`]). COUNTED ONCE FOR THE CARRY where that
+    /// came to nothing, however many sign-ins its side began: from now a
+    /// carry to that network waits ([`Driver::carry_waits`]), and the
+    /// wait is from now, by this driver's clock ([`Driver::sub_failed`]).
+    /// THE RECORD ENDS where the sign-in was made. A carry that made no
+    /// sign-in there leaves the record as it is.
+    pub(crate) fn carry_ended(&mut self, network: &str, sign_in: renewal::LastSignIn) {
+        let record = Self::carrys_record(network);
+        match sign_in {
+            renewal::LastSignIn::CameToNothing => self.sub_failed(&record),
+            renewal::LastSignIn::Made => {
+                self.failed_subs.remove(&record);
+            }
+            renewal::LastSignIn::None => {}
+        }
+    }
+
+    /// WHETHER A CARRY TO `network` WAITS NOW: one before it made a
+    /// sign-in there that came to nothing ([`Driver::carry_ended`]), and
+    /// no moment of the bridge's came since that was past the wait
+    /// ([`Driver::moment`]). Nothing is opened for such a carry and
+    /// neither network is asked anything: it is answered at once
+    /// (`across.rs`: `asked`).
+    pub(crate) fn carry_waits(&self, network: &str) -> bool {
+        self.held_now(&Self::carrys_record(network), &Default::default())
     }
 
     /// Whether the terminal `seat` has `app`'s view.

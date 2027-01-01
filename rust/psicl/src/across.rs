@@ -33,6 +33,7 @@
 
 use crate::apps::{Apps, NodeArgs};
 use crate::config::{Home, Session};
+use crate::driver::renewal::{last_sign_in, LastSignIn};
 use crate::driver::{Driver, Known, Unattended};
 use crate::networks::{self, Place, SentTo};
 use crate::reflect;
@@ -92,6 +93,43 @@ impl Side {
         approve: bool,
         details: bool,
     ) -> Result<Side> {
+        let driver = Side::session(setup, place, approve, details).await?;
+        Side::with_the_bridge(place, driver)
+    }
+
+    /// THE SIDE OF A SESSION'S DRIVER ([`Side::session`]), with the
+    /// bridge's plugin under it. THAT PLUGIN IS ASKED FOR HERE: the first
+    /// request a side makes, and the one its driver signs in at where the
+    /// node no longer takes the session's token.
+    fn with_the_bridge(place: &Place, mut driver: Driver) -> Result<Side> {
+        let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
+        Ok(Side {
+            place: place.clone(),
+            driver,
+            bridge,
+        })
+    }
+
+    /// THE SESSION AT `place` AS A SIDE BEGINS WITH IT, before the bridge's
+    /// plugin is asked for: its driver ([`Side::driver`]), reached as
+    /// [`Side::args`] says, at a terminal nobody sits at (`approve`,
+    /// `details`: as [`Side::open_saying`] has them). (The node is asked
+    /// which network it is only where the session's file does not say.)
+    ///
+    /// IT BEGINS WITH THE TOKEN ITS SESSION'S FILE SAYS, AND NOTHING IS
+    /// SIGNED FOR IT HERE, whichever session it is. Where its node no
+    /// longer takes that token, the driver signs in again by the road
+    /// every session has, at the request the node refuses for the sign-in
+    /// (`driver/renewal.rs`; the first a side makes is the one for the
+    /// bridge's plugin), and the token is kept in the session's own file.
+    /// A session whose file says no token makes its requests with none,
+    /// and no sign-in is made for it: `psicl login` is what signs in.
+    pub(crate) async fn session(
+        setup: &Setup,
+        place: &Place,
+        approve: bool,
+        details: bool,
+    ) -> Result<Driver> {
         let args = Side::args(setup, place)?;
         let node = args.node()?;
         let chain = match &place.session.chain {
@@ -101,12 +139,7 @@ impl Side {
         let mut driver = Side::driver(setup, place, args, node, &chain)?;
         driver.terminal(0).unattended = Some(Unattended { approve });
         driver.terminal(0).quiet = !details;
-        let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
-        Ok(Side {
-            place: place.clone(),
-            driver,
-            bridge,
-        })
+        Ok(driver)
     }
 
     /// THE DRIVER OF THE SESSION AT `place`, as it is before anything is
@@ -287,62 +320,6 @@ impl Unlock {
     }
 }
 
-/// A session beside the home's own, signed in again with its key (which
-/// is unlocked): the token the node gave days ago may have ended, and
-/// nobody is to be told to sign in again for what the vault can do. The
-/// new token is kept with the session. The home's own session is left as
-/// it is (its terminals watch it). Where it cannot be done, the session
-/// as it was.
-async fn renewed(setup: &Setup, place: &Place) -> Place {
-    let (false, Some(key), Some(chain), Ok(user)) = (
-        place.home,
-        place.session.key.clone(),
-        place.session.chain.clone(),
-        psibase::AccountNumber::from_exact(place.user()),
-    ) else {
-        return place.clone();
-    };
-    let args = NodeArgs {
-        api: place.session.api.clone().unwrap_or_default(),
-        proxy: place.session.proxy.clone(),
-        ca: place.session.ca.clone(),
-        local: setup.local,
-        token: crate::node::Held::default(),
-    };
-    let Ok(node) = args.node() else {
-        return place.clone();
-    };
-    let vault = crate::vaultd::VaultClient::new(&setup.home);
-    let mut broker = psibase_broker::broker::Broker::new(place.user(), &chain);
-    let token = node
-        .login(user, |transaction, sign_for, stored| {
-            let signing = vault.prepare(&key, transaction, sign_for, stored)?;
-            let call = broker
-                .sign_in(signing.signed_hash.to_vec())
-                .map_err(|why| anyhow!("{why}"))?;
-            Ok(crate::vaultd::VaultClient::assemble(
-                signing.packed,
-                vault.sign_digest(&key, &call.digest)?,
-            ))
-        })
-        .await;
-    match token {
-        Ok(token) => {
-            let mut place = place.clone();
-            place.session.token = Some(token);
-            let _ = networks::save_side(&setup.home, &place.address, &place.session);
-            place
-        }
-        Err(error) => {
-            crate::dev_log(&format!(
-                "{}: not signed in again: {error:#}",
-                place.address
-            ));
-            place.clone()
-        }
-    }
-}
-
 /// What became of finishing a transfer on the network it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finished {
@@ -359,6 +336,13 @@ pub struct Finished {
     pub more: Vec<String>,
     /// For `--details`: the refusal as the module said it.
     pub details: Vec<String>,
+    /// HOW THE SIGN-INS STAND that this terminal made, while this ran, for
+    /// the session on the network the transfer is for ([`LastSignIn`]):
+    /// said by the holder of that side's token when this ended
+    /// ([`finish`]), for a session beside the home's own. None where no
+    /// side was begun there. What a carry's record is counted by
+    /// ([`event`]).
+    pub sign_in: LastSignIn,
 }
 
 impl Finished {
@@ -385,6 +369,7 @@ fn waits(text: String, network: &str, link: &str, details: Vec<String>) -> Finis
         text,
         more,
         details,
+        sign_in: LastSignIn::None,
     }
 }
 
@@ -398,6 +383,7 @@ fn not_asked(answer: String) -> Finished {
         text: "It was sent. This network could not be asked what it is, so it was not finished from here.".to_string(),
         more: Vec::new(),
         details: vec![answer],
+        sign_in: LastSignIn::None,
     }
 }
 
@@ -416,6 +402,14 @@ const IF_IT_WAS_NOT: &str =
     "If it was not received, it arrives when somebody with an account on {network} opens:";
 ///   - The call there ended with no answer.
 const NO_ANSWER_THERE: &str = "No answer came on {network}, so it waits there.";
+
+/// WHAT IS SAID WHERE A SIGN-IN THIS TERMINAL MADE FOR THE ACCOUNT'S
+/// SESSION ON `{network}` CAME TO NOTHING ([`LastSignIn::CameToNothing`]):
+/// where the open of the side there ended in it ([`begun_there`]), and to a
+/// carry that is asked for while the record of it stands ([`asked`]). One
+/// sentence for the three ways it comes to nothing.
+const NOT_SIGNED_IN_THERE: &str =
+    "This terminal has not been able to sign in on {network}, so it waits there.";
 
 /// THE DELIVERY'S CALL ON `network` WAS REFUSED (the bridge's
 /// `receive_given` there), in the words `refusal`: what is said of it.
@@ -454,6 +448,7 @@ fn refused_there(known: &Known, network: &str, link: &str, refusal: String) -> F
                     format!("  {link}"),
                 ],
                 details: vec![refusal],
+                sign_in: LastSignIn::None,
             }
         }
         (true, true) => NO_ANSWER_THERE.replace("{network}", network),
@@ -539,6 +534,11 @@ pub fn not_signed_in(home: &Home, network: &str, link: &str) -> Finished {
 /// person's account on `network`. `asked`: called once where the person
 /// has not yet said yes to this for `network` (with the lines to show);
 /// `false` ends it, nothing done there. `said`: a line of progress.
+///
+/// WITH IT, HOW THE SIGN-INS STAND that were made for the session there
+/// while this ran ([`Finished::sign_in`]): asked of the holder of that
+/// side's token when everything is over, whichever way it ended, by the
+/// handle taken before the side made a request ([`begun_there`]).
 pub async fn finish(
     setup: &Setup,
     here: &mut Side,
@@ -548,6 +548,98 @@ pub async fn finish(
     unlock: &dyn Fn(&str) -> Unlock,
     asked: &mut dyn FnMut(Vec<String>) -> bool,
     said: &mut dyn FnMut(&str),
+) -> Finished {
+    let mut holder = None;
+    let mut finished = finishing(
+        setup,
+        here,
+        network,
+        seq,
+        body,
+        unlock,
+        asked,
+        said,
+        &mut holder,
+    )
+    .await;
+    if let Some(holder) = &holder {
+        finished.sign_in = last_sign_in(holder);
+    }
+    finished
+}
+
+/// THE SIDE ON THE NETWORK A TRANSFER IS FOR IS OPENED, for the session
+/// `there`, at a terminal nobody sits at, where nothing that crosses apps
+/// is approved: its session's driver ([`Side::session`], which signs
+/// nothing), and then the side of it ([`begun_there`]). A session that
+/// could not be begun is a network that could not be reached.
+async fn open_there(
+    setup: &Setup,
+    there: &Place,
+    network: &str,
+    link: &str,
+    holder: &mut Option<crate::node::Held>,
+) -> std::result::Result<Side, Finished> {
+    match Side::session(setup, there, false, false).await {
+        Ok(driver) => begun_there(there, driver, network, link, holder),
+        Err(error) => Err(waits(
+            format!("{network} could not be reached, so it waits there."),
+            network,
+            link,
+            vec![format!("{error:#}")],
+        )),
+    }
+}
+
+/// THE SIDE OF THE SESSION `there`, WHOSE DRIVER IS BEGUN (`driver`), on
+/// the network a transfer is for. `holder`: set to the holder of that
+/// side's token BEFORE THE SIDE MAKES A REQUEST, for a session beside the
+/// home's own: it says how the sign-ins made for the side stand, whenever
+/// it is asked ([`last_sign_in`]). (The home's own holder is the living
+/// session's, and what was signed for that is not a carry's: not handed
+/// out.)
+///
+/// WHERE THE SIDE COULD NOT BE OPENED, what is said, and that it waits
+/// there (`link`: what it arrives by):
+///   - A SIGN-IN THIS TERMINAL MADE FOR IT CAME TO NOTHING
+///     ([`LastSignIn::CameToNothing`]): that ([`NOT_SIGNED_IN_THERE`]).
+///     The open ended in the sign-in: the node refused the bridge's
+///     plugin for the session's token, and the sign-in it came to could
+///     not be made, or was refused, or gave a token the node refused too.
+///   - OTHERWISE, that the network could not be reached: the open failed
+///     before any sign-in (its node did not answer, the plugin is not
+///     there), or after one that was made.
+pub(crate) fn begun_there(
+    there: &Place,
+    driver: Driver,
+    network: &str,
+    link: &str,
+    holder: &mut Option<crate::node::Held>,
+) -> std::result::Result<Side, Finished> {
+    if !there.home {
+        *holder = Some(driver.apps.node.token.clone());
+    }
+    Side::with_the_bridge(there, driver).map_err(|error| {
+        let text = match holder.as_ref().map(last_sign_in) {
+            Some(LastSignIn::CameToNothing) => NOT_SIGNED_IN_THERE.replace("{network}", network),
+            _ => format!("{network} could not be reached, so it waits there."),
+        };
+        waits(text, network, link, vec![format!("{error:#}")])
+    })
+}
+
+/// [`finish`], with the handle on the holder of the side there
+/// (`holder`: [`begun_there`]).
+async fn finishing(
+    setup: &Setup,
+    here: &mut Side,
+    network: &str,
+    seq: u64,
+    body: &str,
+    unlock: &dyn Fn(&str) -> Unlock,
+    asked: &mut dyn FnMut(Vec<String>) -> bool,
+    said: &mut dyn FnMut(&str),
+    holder: &mut Option<crate::node::Held>,
 ) -> Finished {
     let this = match here.call("this_chain", json!({})).await {
         Ok(Value::String(this)) => this,
@@ -601,18 +693,9 @@ pub async fn finish(
         return finished;
     }
     said(&format!("Delivering on {network}…"));
-    let there = renewed(setup, &there).await;
-    // (There: nothing that crosses apps is approved.)
-    let mut there = match Side::open(setup, &there, false).await {
+    let mut there = match open_there(setup, &there, network, &link, holder).await {
         Ok(side) => side,
-        Err(error) => {
-            return waits(
-                format!("{network} could not be reached, so it waits there."),
-                network,
-                &link,
-                vec![format!("{error:#}")],
-            )
-        }
+        Err(finished) => return finished,
     };
     let changes = match there.call("follows", json!({ "from_chain": this })).await {
         Ok(changes) => changes,
@@ -672,6 +755,7 @@ pub async fn finish(
                 text: format!("Arrived on {network}."),
                 more: Vec::new(),
                 details,
+                sign_in: LastSignIn::None,
             }
         }
         // (What is known there now says whether "not received" is so.)
@@ -882,9 +966,9 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Ended {
 }
 
 /// A send, with the side it leaves from kept in `leaves_from` from the
-/// moment it is opened. (Where the session beside the home's own is
-/// opened anew, the side before it is let go: only `meet` was called
-/// under it.)
+/// moment it is opened. THAT SIDE IS OPENED ONCE, whichever session it
+/// is: one beside the home's own begins with the token its file says, as
+/// the home's own does ([`Side::session`]).
 async fn sending(setup: &Setup, args: SendArgs, leaves_from: &mut Option<Side>) -> Result<bool> {
     let (name, network) = receiver(&args.to)?;
     let from = source(
@@ -951,10 +1035,6 @@ async fn sending(setup: &Setup, args: SendArgs, leaves_from: &mut Option<Side>) 
     let key = from.session.key.clone().unwrap_or_default();
     if !Unlock::own(&setup.home, &key).open(&setup.home, &key) {
         bail!("the key `{key}` stayed locked. Nothing was sent.");
-    }
-    if !from.home {
-        // (A session beside the home's own: its token is renewed, and the plugins there start with it.)
-        *here = Side::open_saying(setup, &renewed(setup, &from).await, true, args.details).await?;
     }
     let to = format!("{name}@{network}");
     let request = json!({ "token": token, "amount": amount, "to": to, "days": args.days.unwrap_or(7), "from": { "trustee": "", "kind": 0, "tag": 0 } });
@@ -1084,9 +1164,15 @@ pub enum Event {
         lines: Vec<String>,
         answer: std::sync::mpsc::Sender<bool>,
     },
+    /// The carry is over: what its view is answered; and, for the record
+    /// of the carries to `network`, how the sign-ins stand that it made
+    /// for the session there ([`Finished::sign_in`]; none where it did
+    /// not come to finishing).
     Done {
         reply: Reply,
         carried: psibase_client_plugin::term::Carried,
+        network: String,
+        sign_in: LastSignIn,
     },
 }
 
@@ -1188,6 +1274,20 @@ pub fn asked(
             }),
         );
     }
+    // A sign-in this terminal made there for a carry came to nothing, and
+    // no moment of the bridge's view has come since that was past the
+    // wait: said at once; nothing is opened, and neither network is asked
+    // anything.
+    if driver.carry_waits(&network) {
+        return answer(
+            driver,
+            reply,
+            Ok(psibase_client_plugin::term::Carried {
+                arrived: false,
+                text: NOT_SIGNED_IN_THERE.replace("{network}", &network),
+            }),
+        );
+    }
     let (here, setup) = home_side(driver);
     // What THIS terminal gave or lends for the key there, as for a transaction of its own.
     let key_there = networks::on(&setup.home, &network)
@@ -1209,20 +1309,27 @@ pub fn asked(
             arrived: false,
             text,
         };
-        let carried = match tokio::runtime::Builder::new_current_thread()
+        // (With what is answered: how the sign-ins made there stand.)
+        let (carried, sign_in) = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
         {
-            Err(error) => failed(format!(
-                "It was sent; this terminal could not finish it: {error}"
-            )),
+            Err(error) => (
+                failed(format!(
+                    "It was sent; this terminal could not finish it: {error}"
+                )),
+                LastSignIn::None,
+            ),
             Ok(runtime) => runtime.block_on(async {
                 let mut side = match Side::open(&setup, &here, false).await {
                     Ok(side) => side,
                     Err(error) => {
-                        return failed(format!(
-                            "It was sent; this terminal could not finish it: {error:#}"
-                        ))
+                        return (
+                            failed(format!(
+                                "It was sent; this terminal could not finish it: {error:#}"
+                            )),
+                            LastSignIn::None,
+                        )
                     }
                 };
                 let unlock = |key: &str| Unlock {
@@ -1266,20 +1373,38 @@ pub fn asked(
                     Some(how) => format!("{} {how}", finished.text),
                     None => finished.text,
                 };
-                psibase_client_plugin::term::Carried {
+                let carried = psibase_client_plugin::term::Carried {
                     arrived: finished.arrived,
                     text,
-                }
+                };
+                (carried, finished.sign_in)
             }),
         };
-        send(Event::Done { reply, carried });
+        send(Event::Done {
+            reply,
+            carried,
+            network,
+            sign_in,
+        });
     });
 }
 
-/// A carry's thread said something: the driver's loop acts on it.
+/// A carry's thread said something: the driver's loop acts on it. A CARRY
+/// THAT IS OVER IS COUNTED HERE, in the living session's driver, ONCE,
+/// where the sign-ins it made on the other network came to nothing, and
+/// the record of that network's carries ends where its sign-in was made
+/// ([`Driver::carry_ended`]); then its view is answered.
 pub fn event(driver: &mut Driver, event: Event) {
     match event {
-        Event::Done { reply, carried } => answer(driver, reply, Ok(carried)),
+        Event::Done {
+            reply,
+            carried,
+            network,
+            sign_in,
+        } => {
+            driver.carry_ended(&network, sign_in);
+            answer(driver, reply, Ok(carried))
+        }
         Event::Ask {
             seat,
             lines,
@@ -1600,6 +1725,7 @@ mod tests {
                 format!("  {ITS_LINK}"),
             ],
             details: vec![refusal.to_string()],
+            sign_in: LastSignIn::None,
         }
     }
 
@@ -1616,6 +1742,7 @@ mod tests {
                 format!("  {ITS_LINK}"),
             ],
             details: vec![refusal.to_string()],
+            sign_in: LastSignIn::None,
         }
     }
 
@@ -1747,6 +1874,7 @@ mod tests {
             text: "Arrived on closed.localhost:8843.".to_string(),
             more: Vec::new(),
             details: Vec::new(),
+            sign_in: LastSignIn::None,
         };
         for told_it_waits in [false, true] {
             assert!(arrived.ends_the_send(told_it_waits), "{told_it_waits}");
