@@ -717,10 +717,19 @@ async fn serve_on(
     'serve: loop {
         // HOW LONG THE DRIVER'S STEP MAY LAST when nothing comes. With a
         // terminal attached: as long as nothing comes (the step ends by
-        // itself at the times somebody set). With none: until the grace
-        // is over, which ends this process. The loop has NO CLOCK OF ITS
-        // OWN: while nothing happens it does not turn.
+        // itself at the times somebody set); and NO TIME where a
+        // presentation is queued for one of them that its last turn left
+        // (`tui::App::presentation_queued`): its turn below takes that
+        // one, every other terminal has its turn with it, and a record
+        // that is already there (a key) is taken between two such turns
+        // as between any two. With none: until the grace is over, which
+        // ends this process. The loop has NO CLOCK OF ITS OWN: while
+        // nothing happens it does not turn.
+        let queued = seats
+            .values()
+            .any(|seat| seat.app.presentation_queued(&driver));
         let limit = match seats.is_empty() {
+            false if queued => Duration::ZERO,
             false => crate::driver::NO_LIMIT,
             true => {
                 let left = grace.saturating_sub(alone_since.elapsed());

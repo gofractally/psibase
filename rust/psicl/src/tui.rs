@@ -757,7 +757,15 @@ impl App {
         // comes to the front and is told which request; psicl's frame
         // says who asked. Input goes to that view: the decision is its
         // app's to explain and to take.
-        while let Some(presentation) = driver.terminal(self.seat).presentations.pop_front() {
+        // WHAT IS QUEUED NOW IS TAKEN, AND NO MORE: one that is queued
+        // after a view here was told to present stays queued for this
+        // terminal's next turn, which comes at once
+        // ([`App::presentation_queued`]). (Taken until none is queued, a
+        // view that has its plugin present a new request each time it is
+        // told to present keeps this turn from ending: no key is taken
+        // meanwhile, and no other terminal of the process has a turn.)
+        let queued = std::mem::take(&mut driver.terminal(self.seat).presentations);
+        for presentation in queued {
             let already = self.presenting.as_ref().map_or(false, |(p, _)| {
                 p.app == presentation.app && p.request == presentation.request
             });
@@ -876,6 +884,20 @@ impl App {
         false
     }
 
+    /// A PRESENTATION IS QUEUED FOR THIS TERMINAL THAT ITS LAST TURN LEFT
+    /// ([`App::settle`] takes what is queued when it comes to them, and
+    /// no more): the terminal's next turn takes it. BOTH LOOPS THAT STEP
+    /// FOR A TERMINAL ASK THIS, and give the driver's next step no time
+    /// to wait where it is so: the terminal's own ([`App::step`]) and the
+    /// broker process's, for each terminal attached (`crate::brokerd`).
+    /// The turn then comes as soon as the step is over, and what is
+    /// already there for the loop (a key) is taken between two such
+    /// turns as between any two. The driver is told nothing of it, and
+    /// keeps nothing.
+    pub fn presentation_queued(&self, driver: &Driver) -> bool {
+        !driver.term(self.seat).presentations.is_empty()
+    }
+
     /// One step of a session that has the driver to itself.
     pub async fn step(&mut self, driver: &mut Driver, limit: Duration) -> bool {
         // (What a transaction found when it reached the key, in the step
@@ -884,9 +906,14 @@ impl App {
             return true;
         }
         // (As long as the caller says: the driver's step ends by itself
-        // when a time somebody set is reached, with a question open too.)
-        let handled = driver.step(limit).await;
-        self.after(driver).await || handled
+        // when a time somebody set is reached, with a question open too.
+        // And for no time where a presentation is queued for this
+        // terminal: the turn below takes it, which is something that
+        // happened whatever the driver's step says.)
+        let queued = self.presentation_queued(driver);
+        let wait = if queued { Duration::ZERO } else { limit };
+        let handled = driver.step(wait).await;
+        self.after(driver).await || handled || queued
     }
 
     /// What this terminal does after the driver stepped (a broker process
@@ -3553,6 +3580,162 @@ mod tests {
         will_ask_to_open(&bank, "shop");
         poked(&mut app, &mut driver, "bank");
         assert_eq!(came(&app), nothing("bank"));
+    }
+
+    /// The app of a view that has its plugin present again, played.
+    const ASKS: &str = "asks";
+
+    /// AN APP'S VIEW THAT, TOLD TO PRESENT, HAS ITS PLUGIN PRESENT A NEW
+    /// REQUEST, played. The view asks its plugin for a decision when the
+    /// host pokes it and each time it is told to present, and the plugin
+    /// has the app's view presented for a request it did not name before:
+    /// no presentation is the last. THE VIEW HAS AN END OF ITS OWN: once
+    /// it was told to present `most` times it asks no more, so that a
+    /// turn of the terminal that lasts as long as the two go on ends too,
+    /// and says so.
+    struct PresentsAgain {
+        most: u64,
+        /// How often the view was told to present.
+        told: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl psibase_broker::ModuleIo for PresentsAgain {
+        fn deliver(
+            &mut self,
+            envelope: &psibase_client_plugin::envelope::Envelope,
+        ) -> Result<Vec<psibase_client_plugin::envelope::Envelope>> {
+            match (envelope.in_reply_to, envelope.method.as_str()) {
+                (None, "poke") => {}
+                (None, "present") => self.told.set(self.told.get() + 1),
+                _ => return Ok(vec![]),
+            }
+            if self.told.get() >= self.most {
+                return Ok(vec![]);
+            }
+            Ok(vec![psibase_client_plugin::envelope::Envelope {
+                instance: envelope.instance,
+                request: self.told.get() + 1,
+                to: ASKS.to_string(),
+                method: "decide".to_string(),
+                ..Default::default()
+            }])
+        }
+    }
+
+    /// alice at a terminal with the views of `shop` and of the app
+    /// [`ASKS`] open, `shop` in front. The app's view is `view`, played;
+    /// ITS PLUGIN, played here, has the app's view presented for each
+    /// decision it is asked for (`decide`), each time for a request it
+    /// did not name before (`r1`, `r2`, ...), while it serves the view's
+    /// asking. With the driver: the home and the screen.
+    fn at_a_view_whose_plugin_presents(
+        name: &str,
+        view: Box<dyn psibase_broker::ModuleIo>,
+    ) -> (Driver, crate::driver::tests::OwnHome, App) {
+        use crate::driver::tests::{to_the_host, Acting};
+        let (mut driver, _plugin, home) = a_driver(name, true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut number = 0u64;
+        let plugin = Acting::of(move |instance, heard| {
+            if heard.in_reply_to.is_some() || heard.method != "decide" {
+                return vec![];
+            }
+            number += 1;
+            let arguments = ("decide".to_string(), format!("r{number}"));
+            vec![to_the_host(
+                instance,
+                Some(heard.request),
+                number,
+                "present",
+                psio::to_pssz(&arguments),
+            )]
+        });
+        assert!(driver.broker.add_plugin(ASKS, Box::new(plugin)));
+        driver.open_view(1, "shop", Box::new(Fake::default()));
+        driver.open_view(1, ASKS, view);
+        let listed = vec!["shop".to_string(), ASKS.to_string()];
+        let mut app = App::new(
+            &mut driver,
+            1,
+            false,
+            listed.clone(),
+            KeyTrial::Due,
+            "psibase.test",
+            (100, 24),
+        );
+        app.open = listed;
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        (driver, home, app)
+    }
+
+    /// One step of a terminal's own loop, with no limit of its caller's:
+    /// what it said; none: it did not come back (within a bound of the
+    /// case's own, far past what a step with nothing to wait for takes).
+    async fn steps(app: &mut App, driver: &mut Driver) -> Option<bool> {
+        let step = app.step(driver, crate::driver::NO_LIMIT);
+        tokio::time::timeout(Duration::from_secs(20), step)
+            .await
+            .ok()
+    }
+
+    /// A VIEW WHOSE PLUGIN PRESENTS A NEW REQUEST EACH TIME THE VIEW IS
+    /// TOLD TO PRESENT IS TOLD ONCE A TURN OF ITS TERMINAL, AND THE NEXT
+    /// TURN COMES WITH NOTHING WAITED FOR. The turn in which the first
+    /// presentation is shown leaves the second queued; the terminal says
+    /// so ([`App::presentation_queued`], which both loops that step for a
+    /// terminal ask), and its own step, given no limit, comes back, has
+    /// shown the second and says that something happened. BETWEEN TWO
+    /// TURNS A KEY IS TAKEN: the home key ends the presentation that is
+    /// shown, undecided. (The one that is queued then comes up in that
+    /// key's own turn: such a view is not left by the home key.) And the
+    /// view is told once a turn to its own end, where nothing is queued.
+    ///
+    /// FAULTS CAUGHT: the presentations taken until none is queued (the
+    /// view is told to its own end in the first turn); the terminal
+    /// saying that none is queued where one is; its step keeping its
+    /// caller's limit where one is queued (it does not come back); the
+    /// step saying only what the driver's step and the sign-in screen
+    /// brought (`false` for a turn that showed a presentation); the
+    /// terminal saying that one is queued where none is; the home key
+    /// not ending the presentation that is shown.
+    #[tokio::test]
+    async fn a_view_whose_plugin_presents_anew_each_time_is_told_to_present_once_a_turn() {
+        let most = 5;
+        let told = std::rc::Rc::new(std::cell::Cell::new(0));
+        let view = PresentsAgain {
+            most,
+            told: told.clone(),
+        };
+        let (mut driver, _home, mut app) =
+            at_a_view_whose_plugin_presents("tui-presents-again", Box::new(view));
+        let at_rest = app.presentation_queued(&driver);
+        // THE FIRST TURN (the view is poked, with no key of the person's).
+        poked(&mut app, &mut driver, ASKS);
+        assert_eq!(
+            (at_rest, told.get(), app.presentation_queued(&driver)),
+            (false, 1, true)
+        );
+        // THE TERMINAL'S OWN STEP, with no limit.
+        let stepped = steps(&mut app, &mut driver).await;
+        assert_eq!(
+            (stepped, told.get(), app.presentation_queued(&driver)),
+            (Some(true), 2, true)
+        );
+        // THE HOME KEY, between two turns.
+        press(&mut app, &mut driver, &["F1"]);
+        let left = app.left.contains(&(ASKS.to_string(), "r2".to_string()));
+        assert_eq!(
+            (left, told.get(), app.front.as_deref()),
+            (true, 3, Some(ASKS))
+        );
+        // TO THE VIEW'S OWN END.
+        let fourth = (steps(&mut app, &mut driver).await, told.get());
+        let fifth = (steps(&mut app, &mut driver).await, told.get());
+        assert_eq!(
+            (fourth, fifth, app.presentation_queued(&driver)),
+            ((Some(true), 4), (Some(true), most), false)
+        );
     }
 
     /// AN APP IS OPENED FOR A VIEW ONLY WHEN THAT VIEW IS IN FRONT AND THE
