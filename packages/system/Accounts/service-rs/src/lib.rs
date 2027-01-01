@@ -92,6 +92,7 @@ pub mod tables {
 }
 
 /// The UI events (`Accounts.hpp`, `AuthSeqMoved`).
+#[allow(non_snake_case)]
 pub mod ui {
     use psibase::services::accounts::Owner;
     use psibase::{AccountNumber, TimePointSec32};
