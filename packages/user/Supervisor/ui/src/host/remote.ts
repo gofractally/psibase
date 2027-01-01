@@ -471,11 +471,12 @@ export const serveHost = (
         // A CHANNEL THAT SHOWS A STORED ACTION AND IS HERE ALREADY IS NOT GIVEN TO THE HOST MADE NOW, nor to a later
         // one: its ticket was said on a host before this one, and each host numbers its tickets from 1. That is
         // held here by what the channel is, and does not rest on the two hosts' numbers being apart (host.ts
-        // `attach`). It is told that its session ended; what it asks from here on is refused by the host, which
-        // never attached it (host.ts `call`, `live`).
+        // `attach`). It is told that its session ended, ONCE (not again when a later host is made while it is still
+        // here); what it asks from here on is refused by the host, which never attached it (host.ts `call`, `live`,
+        // `networkName`).
         for (const frame of frames)
             frame.channels.forEach((c) => {
-                if (c.ticket === undefined) return;
+                if (c.ticket === undefined || over.has(c)) return;
                 over.add(c);
                 tellSessionEnded(c);
             });

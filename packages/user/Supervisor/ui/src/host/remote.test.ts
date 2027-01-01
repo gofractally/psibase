@@ -718,4 +718,24 @@ describe("a channel that shows one stored action (host.ts `Channel.ticket`): the
         ]);
         expect(shows.got[shows.got.length - 1]).toEqual({ kind: "state", state: { status: "stale", reason: "the session ended", user: "", service: "shop", session: 0 } });
     });
+
+    it("SUCH A CHANNEL THAT IS STILL HERE WHEN A SECOND HOST IS MADE is told ONCE that its session ended: the host made after the next sign-in tells it nothing of that again", async () => {
+        const s = setup();
+        const a = s.frame(hello("alice", "lock-a", "c", "retired"), undefined, async () => "retired");
+        const shows = s.page("shop");
+        a.host.attach({ ...shows.channel, shell: "home", ticket: 7n, session: 31 });
+        await turns();
+        // Twice over: the node refuses the token, no frame has another, the session is over; then somebody signs in again and a host is made.
+        for (const [lock, token] of [["lock-c", "fresh"], ["lock-d", "newer"]]) {
+            s.tick(5000);
+            s.fake().services.refused();
+            await turns();
+            s.tick(3000);
+            await turns();
+            s.frame(hello("alice", lock, "c", token));
+            await turns();
+        }
+        const ended = shows.got.filter((p) => p.kind === "state" && p.state.reason === "the session ended");
+        expect([s.made(), ended.length]).toEqual([3, 1]);
+    });
 });
