@@ -4634,7 +4634,12 @@ impl Driver {
             "table_get" => {
                 // The broker read and bounded it before handing it out: no bound is repeated here.
                 let a: args::table_get = psio::from_pssz(&call.body).map_err(bad)?;
-                let row = self.tables_of(&call.app).store.get(&a.table, &a.key);
+                // (What the store itself refuses is the call's error.)
+                let row = self
+                    .tables_of(&call.app)
+                    .store
+                    .get(&a.table, &a.key)
+                    .map_err(|e| anyhow!("{e}"))?;
                 self.broker.host_reply(id, OK, psio::to_pssz(&row));
             }
             "table_scan" => {
@@ -4654,7 +4659,7 @@ impl Driver {
                 let path = self.tables_of(&call.app).path.clone();
                 let lock = lock_file(&path)?;
                 let tables = self.tables_of(&call.app);
-                let applied = tables.store.apply(&a.writes);
+                let applied = tables.store.apply(&a.writes).map_err(|e| anyhow!("{e}"))?;
                 if applied {
                     write_private(&tables.path, &psio::to_pssz(&tables.store))?;
                 }
