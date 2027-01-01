@@ -945,6 +945,9 @@ pub struct Broker {
     presents_own_only: bool,
     /// The views' requests for which another app's view IS shown ([`Broker::show_others_for`]).
     shown_roots: std::collections::HashSet<u64>,
+    /// The views' requests under which a chain only reads, each with why
+    /// ([`Broker::only_reads_for`]).
+    only_reads: HashMap<u64, crate::show::OnlyReads>,
     /// For an app, the verify services its plugin may name in evidence:
     /// the HOST's word ([`Broker::set_allowed_verifiers`]). No entry: none.
     /// Accounts are held by NUMBER, and a piece's is compared as one.
@@ -1004,6 +1007,7 @@ impl Broker {
             load_parked: Vec::new(),
             presents_own_only: false,
             shown_roots: std::collections::HashSet::new(),
+            only_reads: HashMap::new(),
             allowed_verifiers: HashMap::new(),
             host_lists_verifiers: false,
             verifier_parked: Vec::new(),
@@ -1362,6 +1366,23 @@ impl Broker {
     /// The request `root` is over: nothing more is presented for it.
     pub fn forget_shown(&mut self, root: u64) {
         self.shown_roots.remove(&root);
+    }
+
+    /// THE CHAIN UNDER THE REQUEST `root` ONLY READS (a view's request, as
+    /// [`Broker::request_as`] returned it), and `mark` says why. Every host
+    /// call a module makes in that chain is held to the one table of
+    /// [`crate::show::refused`] before any host is handed it, whichever
+    /// plugin makes it: one the table names is refused to the module in
+    /// the mark's words, after the call's name. Said by the host for a
+    /// request before the request is carried, and for as long as the
+    /// request is open; forgotten with [`Broker::forget_only_reads`].
+    pub fn only_reads_for(&mut self, root: u64, mark: crate::show::OnlyReads) {
+        self.only_reads.insert(root, mark);
+    }
+
+    /// The request `root` is over: its mark is forgotten.
+    pub fn forget_only_reads(&mut self, root: u64) {
+        self.only_reads.remove(&root);
     }
 
     /// Which verify services `app`'s plugin may name in the evidence of
@@ -2333,6 +2354,22 @@ impl Broker {
                 joined: Vec::new(),
                 fuel: 0,
             };
+            // A CHAIN THAT ONLY READS ([`Broker::only_reads_for`]): the
+            // call is looked up in the one table BY THE ROOT of its chain,
+            // so a plugin the marked chain reaches is held as the plugin
+            // the view asked is. A call the table names is refused here,
+            // before anything of it is read and before any host is handed
+            // it. (No request is at the root of what a plugin does of its
+            // own accord: 0 is no request's number and is never marked.)
+            let mark = Some(call.root)
+                .filter(|root| *root != 0)
+                .and_then(|root| self.only_reads.get(&root).copied());
+            if let Some(mark) = mark.filter(|mark| crate::show::refused(*mark, &call.method)) {
+                self.counters.refused += 1;
+                let why = format!("{}: {}", call.method, mark.words());
+                self.fail(call.id, &failure(kind::HOST, why));
+                return;
+            }
             // Transactions are the broker's own: who may add what is policy.
             if kind == Kind::Plugin
                 && matches!(
@@ -9651,6 +9688,393 @@ mod tests {
                 2,
             )
         );
+    }
+
+    // ---- a chain of requests that only reads ([`crate::show`]) ----
+
+    use crate::show::OnlyReads;
+
+    /// The two marks, each with the words it refuses in, written out.
+    const MARKS: [(OnlyReads, &str); 2] = [
+        (
+            OnlyReads::Dock,
+            "this call may only read: the dock asked for itself, with no press of the person behind it",
+        ),
+        (
+            OnlyReads::Show,
+            "this call may only read: it shows a stored action, and nothing is done from it",
+        ),
+    ];
+
+    /// The host calls a chain is refused under either mark, written out.
+    const REFUSED_UNDER_EITHER: [&str; 32] = [
+        "submit",
+        "submit_with",
+        "submit_under",
+        "tx_open",
+        "tx_callers",
+        "tx_add",
+        "tx_add_allowed",
+        "tx_prove",
+        "tx_submit",
+        "tx_drop",
+        "app_decap",
+        "app_sign",
+        "app_publish",
+        "sealed_run",
+        "sealed_run_shared",
+        "vault_status",
+        "vault_xpub",
+        "vault_sign",
+        "vault_names",
+        "vault_ticket",
+        "key_answer",
+        "outside",
+        "present",
+        "ask",
+        "background_ask",
+        "show",
+        "pick_files",
+        "file_info",
+        "read_file",
+        "save_file",
+        "write_file",
+        "finish_file",
+    ];
+
+    /// The five a call that shows a stored action is refused beside, and
+    /// the dock's own read is not.
+    const REFUSED_UNDER_A_SHOW: [&str; 5] =
+        ["dismiss", "dismiss_to", "wake_at", "app_seal", "app_open"];
+
+    /// Of all those, the calls the broker reads nothing of: outside a
+    /// chain that only reads, each is handed to the host as it came.
+    const HANDED_AS_THEY_COME: [&str; 16] = [
+        "vault_status",
+        "vault_xpub",
+        "vault_sign",
+        "vault_names",
+        "vault_ticket",
+        "outside",
+        "ask",
+        "background_ask",
+        "pick_files",
+        "file_info",
+        "read_file",
+        "save_file",
+        "write_file",
+        "finish_file",
+        "dismiss_to",
+        "wake_at",
+    ];
+
+    /// What a chain is refused under `mark`.
+    fn refused_under(mark: OnlyReads) -> Vec<&'static str> {
+        let mut names = REFUSED_UNDER_EITHER.to_vec();
+        if mark == OnlyReads::Show {
+            names.extend(REFUSED_UNDER_A_SHOW);
+        }
+        names
+    }
+
+    /// What a chain that only reads is told for the call `name`.
+    fn may_only_read(name: &str, words: &str) -> Option<(String, String)> {
+        Some((ERROR.to_string(), format!("host: {name}: {words}")))
+    }
+
+    /// The broker, `tokens`' plugin and a second plugin, with TWO requests
+    /// of `tokens`' own page open at its plugin.
+    struct Marked {
+        broker: Broker,
+        tokens: Fake,
+        symbol: Fake,
+        /// The page's first request, which the host marked.
+        root: u64,
+        /// What the plugin serves for it,
+        serving: u64,
+        /// and for the page's second request, which nobody marked.
+        serving_plain: u64,
+    }
+
+    /// `tokens`' own page asked its plugin twice, and the host said of the
+    /// FIRST request, before it was carried, that its chain only reads.
+    fn a_marked_chain(mark: OnlyReads) -> Marked {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, symbol) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("symbol", Box::new(symbol.clone()));
+        broker.pump();
+        let root = broker.request_as("tokens/view", "tokens", "send", vec![]);
+        broker.only_reads_for(root, mark);
+        broker.pump();
+        let serving = tokens.last().request;
+        broker.request_as("tokens/view", "tokens", "send", vec![]);
+        broker.pump();
+        let serving_plain = tokens.last().request;
+        Marked {
+            broker,
+            tokens,
+            symbol,
+            root,
+            serving,
+            serving_plain,
+        }
+    }
+
+    /// `module` makes each host call of `names` for the request `serving`,
+    /// with nothing in it, under the numbers 100 and on. What the host is
+    /// handed, and what the module is answered to each.
+    fn each_asked(
+        broker: &mut Broker,
+        module: &Fake,
+        address: &str,
+        names: &[&str],
+        serving: u64,
+    ) -> (Vec<String>, Vec<Option<(String, String)>>) {
+        for (at, name) in names.iter().enumerate() {
+            let body = match *name {
+                "table_get" => a_get(),
+                _ => Vec::new(),
+            };
+            module.send_next(host_request(name, 100 + at as u64, body, serving));
+        }
+        let calls = poke(broker, address);
+        let handed = calls.into_iter().map(|call| call.method).collect();
+        let answers = (0..names.len())
+            .map(|at| heard(module, 100 + at as u64))
+            .collect();
+        (handed, answers)
+    }
+
+    /// Of `names`, those whose answer says that the call may only read.
+    fn told_to_only_read<'a>(
+        names: &[&'a str],
+        answers: &[Option<(String, String)>],
+    ) -> Vec<&'a str> {
+        names
+            .iter()
+            .zip(answers)
+            .filter(|(_, answer)| {
+                answer
+                    .as_ref()
+                    .map_or(false, |(_, words)| words.contains("may only read"))
+            })
+            .map(|(name, _)| *name)
+            .collect()
+    }
+
+    /// Of what the host was handed, the calls of `kept`, in their order.
+    fn of<'a>(handed: &'a [String], kept: &[&str]) -> Vec<&'a str> {
+        handed
+            .iter()
+            .map(String::as_str)
+            .filter(|method| kept.contains(method))
+            .collect()
+    }
+
+    /// A CHAIN THAT ONLY READS IS REFUSED EVERY CALL OF THE TABLE, under
+    /// each of the two marks: the plugin the page asked is answered to
+    /// each, after the call's own name, the mark's words; no host is
+    /// handed one; each is counted. A call that shows a stored action is
+    /// refused five calls beside the dock's own read's.
+    #[test]
+    fn a_chain_that_only_reads_is_refused_each_call_of_the_table_in_the_marks_words() {
+        for (mark, words) in MARKS {
+            let mut at = a_marked_chain(mark);
+            let names = refused_under(mark);
+            let before = at.broker.counters.refused;
+            let (handed, answers) =
+                each_asked(&mut at.broker, &at.tokens, "tokens", &names, at.serving);
+            assert_eq!(
+                (
+                    names.len(),
+                    handed,
+                    answers,
+                    at.broker.counters.refused - before
+                ),
+                (
+                    if mark == OnlyReads::Show { 37 } else { 32 },
+                    Vec::<String>::new(),
+                    names
+                        .iter()
+                        .map(|name| may_only_read(name, words))
+                        .collect::<Vec<_>>(),
+                    names.len() as u64,
+                ),
+                "{mark:?}"
+            );
+        }
+    }
+
+    /// THE MARK IS LOOKED UP BY THE ROOT OF THE CHAIN, not by who makes
+    /// the call. The plugin the page asked calls a SECOND plugin in the
+    /// marked chain (a call to another plugin is not refused: it arrives),
+    /// and that one is refused the same calls in the same words, with no
+    /// host handed one.
+    #[test]
+    fn a_second_plugin_the_marked_chain_reaches_is_refused_as_the_first_is() {
+        for (mark, words) in MARKS {
+            let mut at = a_marked_chain(mark);
+            at.tokens.send_next(Envelope {
+                on_behalf_of: Some(at.serving),
+                ..request("symbol", "price", 9)
+            });
+            poke(&mut at.broker, "tokens");
+            let asked = at.symbol.last();
+            let names = refused_under(mark);
+            let (handed, answers) =
+                each_asked(&mut at.broker, &at.symbol, "symbol", &names, asked.request);
+            assert_eq!(
+                (asked.method.as_str(), handed, answers),
+                (
+                    "price",
+                    Vec::<String>::new(),
+                    names
+                        .iter()
+                        .map(|name| may_only_read(name, words))
+                        .collect::<Vec<_>>(),
+                ),
+                "{mark:?}"
+            );
+        }
+    }
+
+    /// THE MARK IS ONE REQUEST'S. The same plugin, serving ANOTHER request
+    /// of the same page that nobody marked, makes the same calls while the
+    /// marked one is open: none is answered that it may only read, and
+    /// those the broker reads nothing of are handed to the host.
+    #[test]
+    fn the_same_calls_under_a_request_nobody_marked_are_not_refused_for_the_mark() {
+        for (mark, _) in MARKS {
+            let mut at = a_marked_chain(mark);
+            let names = refused_under(mark);
+            let (handed, answers) = each_asked(
+                &mut at.broker,
+                &at.tokens,
+                "tokens",
+                &names,
+                at.serving_plain,
+            );
+            let plain: Vec<&str> = names
+                .iter()
+                .copied()
+                .filter(|name| HANDED_AS_THEY_COME.contains(name))
+                .collect();
+            assert_eq!(
+                (
+                    plain.len(),
+                    told_to_only_read(&names, &answers),
+                    of(&handed, &HANDED_AS_THEY_COME)
+                ),
+                (
+                    if mark == OnlyReads::Show { 16 } else { 14 },
+                    Vec::<&str>::new(),
+                    plain
+                ),
+                "{mark:?}"
+            );
+        }
+    }
+
+    /// WHAT A CHAIN THAT ONLY READS IS NOT REFUSED, under each mark.
+    /// A read, a table of the module's own, a pause, whether sending in
+    /// the background is switched on, the names of accounts and which code
+    /// checks a key are handed to the host; the app's public keys and the
+    /// making and the opening of an ask are the broker's to look at as
+    /// they are in any chain, and none is answered that it may only read.
+    /// Under the dock's own read that holds for the five calls a show is
+    /// refused too, and two of them are handed to the host as they came.
+    #[test]
+    fn a_chain_that_only_reads_is_not_refused_what_the_table_does_not_name() {
+        const HANDED: [&str; 10] = [
+            "query",
+            "read",
+            "read_at",
+            "subscribe",
+            "table_get",
+            "sleep",
+            "background",
+            "account_names",
+            "account_of",
+            "key_checkers",
+        ];
+        const BY_THE_BROKERS_OWN_RULES: [&str; 4] =
+            ["app_pub", "app_xpub", "key_ask", "key_answer_open"];
+        for (mark, _) in MARKS {
+            let mut at = a_marked_chain(mark);
+            let mut names: Vec<&str> = HANDED
+                .iter()
+                .chain(&BY_THE_BROKERS_OWN_RULES)
+                .copied()
+                .collect();
+            let mut handed_on = HANDED.to_vec();
+            if mark == OnlyReads::Dock {
+                names.extend(REFUSED_UNDER_A_SHOW);
+                handed_on.extend(["dismiss_to", "wake_at"]);
+            }
+            let (handed, answers) =
+                each_asked(&mut at.broker, &at.tokens, "tokens", &names, at.serving);
+            assert_eq!(
+                (told_to_only_read(&names, &answers), of(&handed, &handed_on)),
+                (Vec::<&str>::new(), handed_on.clone()),
+                "{mark:?}"
+            );
+        }
+    }
+
+    /// A NOTIFICATION BY A NAME OF THE TABLE, in a chain that only reads,
+    /// reaches no host (nobody waits for an answer to one, and none is
+    /// made); it is counted. The same notification for the request nobody
+    /// marked is handed to the host.
+    #[test]
+    fn a_notification_by_a_refused_name_in_a_chain_that_only_reads_reaches_no_host() {
+        for (mark, _) in MARKS {
+            let mut at = a_marked_chain(mark);
+            let before = at.broker.counters.refused;
+            at.tokens
+                .send_next(host_request("outside", 0, vec![], at.serving));
+            let marked = poke(&mut at.broker, "tokens");
+            let counted = at.broker.counters.refused - before;
+            at.tokens
+                .send_next(host_request("outside", 0, vec![], at.serving_plain));
+            let plain = poke(&mut at.broker, "tokens");
+            assert_eq!(
+                (methods(&marked), counted, methods(&plain)),
+                (Vec::<&str>::new(), 1, vec!["outside"]),
+                "{mark:?}"
+            );
+        }
+    }
+
+    /// A MARK THAT IS FORGOTTEN REFUSES NOTHING: the host says that the
+    /// request is over, and the call the chain was refused is handed on.
+    #[test]
+    fn a_mark_that_is_forgotten_refuses_nothing() {
+        for (mark, words) in MARKS {
+            let mut at = a_marked_chain(mark);
+            at.tokens
+                .send_next(host_request("outside", 5, vec![], at.serving));
+            let held = poke(&mut at.broker, "tokens");
+            at.broker.forget_only_reads(at.root);
+            at.tokens
+                .send_next(host_request("outside", 6, vec![], at.serving));
+            let after = poke(&mut at.broker, "tokens");
+            assert_eq!(
+                (
+                    methods(&held),
+                    heard(&at.tokens, 5),
+                    methods(&after),
+                    heard(&at.tokens, 6)
+                ),
+                (
+                    Vec::<&str>::new(),
+                    may_only_read("outside", words),
+                    vec!["outside"],
+                    None
+                ),
+                "{mark:?}"
+            );
+        }
     }
 
     /// WHO SENDS IS A NUMBER, made from the name the broker is started
