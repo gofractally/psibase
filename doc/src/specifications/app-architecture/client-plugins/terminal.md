@@ -91,9 +91,17 @@ fail as `instance-ended`).
 
 - **The way home is the client's.** One key (in `psicl`: F1, also Ctrl-G) goes from any app to
   the landing page, and from the landing page back to the app the user came from. The client
-  never sends that key to a view, so no view can take the way home away; the client's bar
-  says it. The bar itself is the client's too: pointing at its name is the home key, pointing
-  at the account opens the client's sign-in screen.
+  never sends that key to a view; the client's bar says it. The bar itself is the client's
+  too: pointing at its name is the home key, pointing at the account opens the client's
+  sign-in screen.
+- **A view in front for a decision is left by the home key.** Where an app's plugin had its
+  view presented for a decision, the home key, pressed as a key, ends undecided what that app
+  has shown and what it has queued for this terminal at that moment. What another app has
+  queued comes up in its turn; with none the user is where they were before the view came up.
+  Esc twice and a press on the bar do not leave such a view. What the key does not end: an app
+  whose plugin presents again each time its presentation is ended undecided comes up again
+  after the key. The client keeps nothing after the key that tells that presentation from a
+  new one.
 - **Esc is the view's: back one level.** At its top level a view leaves (`quit`), and the
   client shows the landing page. _Enforced:_ a view that does nothing with Esc twice in a row
   is left by the client.
