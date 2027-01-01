@@ -11,17 +11,26 @@
 // for the name, and where the page stops before it compares anything: this browser keeps no vault for the name; the
 // account's record could not be read (the node does not know this browser, or the read failed any other way); the
 // account is not in use. There the first screen also offers the one way on, a link to where the account is signed in,
-// where signing in here is what mends it, and no link where it is not. And once the other way round, so that none of
-// this is held by a page that refuses everything: the passkey that makes both keys is taken, and the terminal opens
-// what was posted to it.
+// where signing in here is what mends it, and no link where it is not; AND THE DEVICE WAS ASKED NOTHING: the page stops
+// before it asks for a passkey. And the other way round, so that none of this is held by a page that refuses
+// everything: the passkey that makes both keys is taken, and the terminal opens what was posted to it; once for the
+// account's first keys, and once where the chain's numbers for its two keys are others, and not the same for the two.
+//
+// WHAT "THIS BROWSER KEEPS" IS, IN THIS FILE: the rows of the vault's object store (the vaults, the signing keys and
+// the notes beside them: ../store.ts) and what the window's own storage holds. Not looked at: what a passkey unlocked a
+// moment ago, which is in an object store of its own (../passkey/held.ts), and the cookies. ONE REFUSAL LEAVES
+// SOMETHING BEHIND, and it is no key: where a passkey gave no secret and a password was typed for it, the window's own
+// storage has the note that this passkey works with a password, written as the password is taken and before any key is
+// compared (../passkey/fallback.ts `secretWithoutPrf`, ../passkey/hints.ts).
 //
 // THE PAGE ITSELF IS RUN: page.ts and its own modules, over the stand-in for the browser's database that the vault's
 // tests share (../browser.testkit.ts), a played document (an element for every id that is asked for; the form a secret
-// key is typed in and the form that is posted, as the page's script makes them), a played device (its one passkey
-// answers the input it is asked with 32 bytes of its own, or with nothing where the row has it give no secret, and says
-// the account it is for where the row has it say one), the node's answer for the chain's id, and the account's record
-// as the page's one reader of it ends (chain-record.ts `readRecord`, stood in for here; what the node's answers come to
-// there is held on the service's own bytes in chain-record.test.ts).
+// key is typed in and the form that is posted, as the page's script makes them), a played window with a storage of its
+// own, a played device (its one passkey answers the input it is asked with 32 bytes of its own, or with nothing where
+// the row has it give no secret, and says the account it is for where the row has it say one; how often it was asked is
+// counted), the node's answer for the chain's id, and the account's record as the page's one reader of it ends
+// (chain-record.ts `readRecord`, stood in for here; what the node's answers come to there is held on the service's own
+// bytes in chain-record.test.ts).
 //
 // THE TERMINAL IS PLAYED TOO: a one-time key of the test's own, a link as a terminal writes one and the code it shows
 // for the account (cli-login-link.ts reads the one and makes the other; cli-login-link.test.ts holds both to the
@@ -67,12 +76,18 @@ const typed = (of: number) => exportedSecretKey(held(of));
 /** This network's root of what a passkey answers, and of what a secret key (or a passkey's password) holds. */
 const rootOfPasskey = (answers: number) => rootOfSeed(CHAIN, seedOf(CHAIN, held(answers)));
 const rootOfKey = (of: number) => rootOfSeed(CHAIN, held(of));
-/** Alice's two keys as `root` makes them, each as the chain's record writes a key. */
+/** The chain's numbers for alice's two keys: which owner key, and which signing key under it. Her first keys have 0 and 0. */
+interface Seq {
+    owner: bigint;
+    active: bigint;
+}
+const FIRST: Seq = { owner: 0n, active: 0n };
+/** Alice's two keys as `root` makes them for the numbers `seq`, each as the chain's record writes a key. */
 interface Keys {
     owner: string;
     active: string;
 }
-const keysOf = (root: Uint8Array): Keys => ({ owner: publicKeyHex(ownerSecret(CHAIN, root, N, 0n)), active: publicKeyHex(activeSecret(CHAIN, root, N, 0n, 0n)) });
+const keysOf = (root: Uint8Array, seq = FIRST): Keys => ({ owner: publicKeyHex(ownerSecret(CHAIN, root, N, seq.owner)), active: publicKeyHex(activeSecret(CHAIN, root, N, seq.owner, seq.active)) });
 
 /** What a press or a keystroke hands whoever listens for it. */
 interface Happened {
@@ -113,13 +128,22 @@ interface Played {
 
 /**
  * How the read of alice's record ends: the chain has no record for the name; the node does not know this browser (it is
- * signed in to nothing on the network) and answers it nothing; the read fails any other way; or her two keys, with what
- * stops her account being used where the chain says it is not in use.
+ * signed in to nothing on the network) and answers it nothing; the read fails any other way; or her two keys, with the
+ * chain's numbers for them where they are not her first, and with what stops her account being used where the chain
+ * says it is not in use.
  */
-type Chain = "no such account" | "not signed in" | "not read" | (Keys & { state?: string });
+type Chain = "no such account" | "not signed in" | "not read" | (Keys & { seq?: Seq; state?: string });
 
-/** Everything this browser keeps for the vault's origin, as its storage keeps it. */
+/**
+ * THE ROWS OF THE VAULT'S OBJECT STORE (`vaults`: the vaults, and the signing keys and notes beside them, ../store.ts),
+ * as the stand-in for the browser's database keeps them (../browser.testkit.ts `fakeIndexedDBOver`). Not everything a
+ * browser keeps for the vault's origin: see the head of this file.
+ */
 let rows: Map<string, unknown>;
+/** What the window's own storage (`localStorage`) holds, by name. */
+let local: Map<string, string>;
+/** How often the device was asked for a passkey. */
+let asked: number;
 let elements: Map<string, Played>;
 /** What the page posted, in turn: where to, and the fields by name. */
 let posted: { to: string; fields: Record<string, string> }[];
@@ -138,7 +162,7 @@ vi.mock("./chain-record", async (original) => {
         // (As the reader itself ends where the node answers 401, and where it answers any other status that is no answer.)
         if (chain === "not signed in") throw new real.NotSignedIn();
         if (chain === "not read") throw new Error("the account could not be read");
-        return { state: chain.state ?? "normal", owner: { key: chain.owner, seq: 0n }, active: { key: chain.active, seq: 0n } };
+        return { state: chain.state ?? "normal", owner: { key: chain.owner, seq: chain.seq?.owner ?? 0n }, active: { key: chain.active, seq: chain.seq?.active ?? 0n } };
     };
     return { ...real, readRecord };
 });
@@ -180,6 +204,8 @@ const byId = (id: string): Played => elements.get(id) ?? elements.set(id, played
 beforeEach(async () => {
     vi.resetModules();
     rows = new Map();
+    local = new Map();
+    asked = 0;
     elements = new Map();
     posted = [];
     chain = "no such account";
@@ -200,16 +226,21 @@ beforeEach(async () => {
     // after which the page forgets an approval never pass here: the page asks its window for them.)
     const window: Record<string, unknown> = { location, PublicKeyCredential: {}, opener: null, addEventListener: () => undefined, setTimeout: () => 0 };
     window.top = window;
+    // (The window's own storage, as far as the vault's code uses one: it is read and written by name.)
+    window.localStorage = { getItem: (name: string) => local.get(name) ?? null, setItem: (name: string, value: string) => void local.set(name, value) };
     vi.stubGlobal("window", window);
     vi.stubGlobal("navigator", {
         // (The press that approves is a person's own, a moment ago: the page may open a tab for the terminal.)
         userActivation: { isActive: true },
         credentials: {
-            get: async () => ({
-                rawId: new Uint8Array(16).fill(PASSKEY.id).buffer,
-                response: says ? { userHandle: says } : {},
-                getClientExtensionResults: () => (answers ? { prf: { results: { first: held(PASSKEY.answers) } } } : {}),
-            }),
+            get: async () => {
+                asked += 1;
+                return {
+                    rawId: new Uint8Array(16).fill(PASSKEY.id).buffer,
+                    response: says ? { userHandle: says } : {},
+                    getClientExtensionResults: () => (answers ? { prf: { results: { first: held(PASSKEY.answers) } } } : {}),
+                };
+            },
         },
     });
     vi.stubGlobal("document", Object.assign(fakeJar().document(), { title: "", getElementById: byId, createElement: played, body: { append: () => undefined } }));
@@ -246,9 +277,12 @@ const up = (id: string) => elements.get(id)?.hidden === false;
 const VIEWS = ["bad", "start", "password", "key", "working", "send", "paste", "expired"];
 const screen = () => VIEWS.filter((view) => up(`view-${view}`)).join(" and ");
 
-/** What this browser keeps for the vault's origin: the ids of all its rows, and the record of alice's vault. */
-const kept = () => structuredClone({ ids: [...rows.keys()].sort(), vault: rows.get(ID) });
-/** What a person is shown, what went to the terminal, and what this browser keeps. */
+/**
+ * What this browser is left with, as far as this file looks: the ids of all rows of the vault's object store, the
+ * record of alice's vault among them, and what the window's own storage holds, by name.
+ */
+const kept = () => structuredClone({ ids: [...rows.keys()].sort(), vault: rows.get(ID), local: Object.fromEntries(local) });
+/** What a person is shown, what went to the terminal, and what this browser is left with (`kept`). */
 const seen = () => ({ screen: screen(), says: up("notice") ? text("notice") : "", posted, kept: kept() });
 
 /**
@@ -286,12 +320,21 @@ const typesPassword = (password: string) => async () => {
     byId("pw-input").fire("input");
     byId("pw-form").fire("submit");
 };
-/** NOTHING WAS DONE: the first screen says why, nothing went to the terminal, and this browser keeps what it kept. */
+/**
+ * NOTHING WAS DONE: the first screen says why, nothing went to the terminal, and the rows of the vault's object store
+ * and the window's own storage are as they were (`kept`).
+ */
 const refused = (why: string, before: ReturnType<typeof kept>) => ({ screen: "start", says: why, posted: [], kept: before });
 /** THE WAY ON the first screen offers under why nothing was handed over: what each link there says and where it leads. None where that line is not up. */
 const wayOn = () => (up("notice-link") ? byId("notice-link").children.map(({ textContent, href }) => ({ says: textContent, href })) : []);
 /** The link to where alice is signed in, in this browser: the Supervisor's page on this network. WRITTEN OUT. */
 const SIGN_IN = { says: "Sign in to alice", href: `https://supervisor.${NETWORK}/sign-in.html` };
+/**
+ * THE PAGE STOPPED BEFORE IT COMPARED ANYTHING: nothing was done (`refused`), the way on under the sentence is `way`,
+ * and THE DEVICE WAS ASKED NOTHING. And the same of what is seen at rest.
+ */
+const stopped = (why: string, before: ReturnType<typeof kept>, way: (typeof SIGN_IN)[]) => ({ ...refused(why, before), way, asked: 0 });
+const atRest = (rest: ReturnType<typeof seen>) => ({ ...rest, way: wayOn(), asked });
 
 describe("WHAT IS GIVEN MAKES NEITHER OF THE TWO KEYS THE CHAIN NAMES FOR THE ACCOUNT: the page says so on its first screen, nothing goes to the terminal, this browser keeps no signing key of the account, the record of its vault is as it was, and the note that a terminal was handed the key is not written", () => {
     it.each([
@@ -328,12 +371,14 @@ describe("WHAT IS GIVEN MAKES NEITHER OF THE TWO KEYS THE CHAIN NAMES FOR THE AC
         expect(rest).toEqual(refused("That secret key does not open alice.", before));
     });
 
-    it("A PASSKEY THAT GIVES NO SECRET, AND A PASSWORD TYPED FOR IT THAT IS NOT THE ONE HER KEYS ARE MADE OF: that password does not open alice with this passkey", { timeout: 60_000 }, async () => {
+    it("A PASSKEY THAT GIVES NO SECRET, AND A PASSWORD TYPED FOR IT THAT IS NOT THE ONE HER KEYS ARE MADE OF: that password does not open alice with this passkey; and the window's own storage is left with one note, that this passkey works with a password", { timeout: 60_000 }, async () => {
         await vaultOf(rootOfKey(HERS), new Uint8Array(16).fill(PASSKEY.id));
         chain = keysOf(rootOfKey(HERS));
         answers = false;
         const { before, rest } = await approve("button", typesPassword(typed(NOBODYS)));
-        expect(rest).toEqual(refused("That password does not open alice with this passkey. Check the entry for alice in your password manager.", before));
+        // (The note's name, and the passkey's id in it: WRITTEN OUT. It is the one thing a refusal of this file leaves behind.)
+        const note = { "psibase.passkey-fallback.v1": '{"09090909090909090909090909090909":true}' };
+        expect(rest).toEqual(refused("That password does not open alice with this passkey. Check the entry for alice in your password manager.", { ...before, local: note }));
     });
 });
 
@@ -353,65 +398,65 @@ describe("WHAT IS GIVEN MAKES ONE OF THE TWO KEYS THE CHAIN NAMES AND NOT THE OT
     });
 });
 
-describe("THE CHAIN HAS NO RECORD FOR THE NAME, and this browser keeps a vault under it", () => {
-    it("the page says that there is no account of that name on the network", { timeout: 60_000 }, async () => {
-        await vaultOfPasskey();
-        chain = "no such account";
-        const { before, rest } = await approve();
-        expect(rest).toEqual(refused("There is no account named alice on net.example.", before));
-    });
-});
-
-describe("THE PAGE STOPS BEFORE IT COMPARES ANYTHING: it says why on its first screen, with a link to where alice is signed in where signing in here is what mends it and no link where it is not, and nothing was done, as above", () => {
+describe("THE PAGE STOPS BEFORE IT COMPARES ANYTHING: it says why on its first screen, with a link to where alice is signed in where signing in here is what mends it and no link where it is not; the device is asked nothing; and nothing was done, as above", () => {
     it("THIS BROWSER KEEPS NO VAULT FOR THE NAME, though the device has the passkey that makes both keys the chain names: this vault keeps nothing for alice, and the way on is to sign in to her here", { timeout: 60_000 }, async () => {
         chain = keysOf(rootOfPasskey(PASSKEY.answers));
         const { before, rest } = await approve();
-        expect({ ...rest, way: wayOn() }).toEqual({
-            ...refused(
+        expect(atRest(rest)).toEqual(
+            stopped(
                 "This vault keeps nothing for an account named alice on net.example. Sign in to it in this browser first, then come back to this page. (An account that is signed in here from a key file is not handed on: give the terminal the key file itself.)",
                 before,
+                [SIGN_IN],
             ),
-            way: [SIGN_IN],
-        });
+        );
     });
 
     it("THE NODE DOES NOT KNOW THIS BROWSER, so her record is not read: this browser is not signed in to the network, and the way on is to sign in to her here", { timeout: 60_000 }, async () => {
         await vaultOfPasskey();
         chain = "not signed in";
         const { before, rest } = await approve();
-        expect({ ...rest, way: wayOn() }).toEqual({
-            ...refused("This browser is not signed in to net.example, so alice cannot be checked with the network and nothing was handed over. Sign in to alice in this browser first, then come back to this page.", before),
-            way: [SIGN_IN],
-        });
+        expect(atRest(rest)).toEqual(
+            stopped("This browser is not signed in to net.example, so alice cannot be checked with the network and nothing was handed over. Sign in to alice in this browser first, then come back to this page.", before, [SIGN_IN]),
+        );
     });
 
     it("THE READ OF HER RECORD FAILS ANY OTHER WAY: she could not be checked with the network, and the page offers nothing but to try again", { timeout: 60_000 }, async () => {
         await vaultOfPasskey();
         chain = "not read";
         const { before, rest } = await approve();
-        expect({ ...rest, way: wayOn() }).toEqual({ ...refused("Could not check alice with the network, so nothing was handed over. Try again.", before), way: [] });
+        expect(atRest(rest)).toEqual(stopped("Could not check alice with the network, so nothing was handed over. Try again.", before, []));
+    });
+
+    it("THE CHAIN HAS NO RECORD FOR THE NAME, and this browser keeps a vault under it: there is no account of that name on the network, and no link is offered", { timeout: 60_000 }, async () => {
+        await vaultOfPasskey();
+        chain = "no such account";
+        const { before, rest } = await approve();
+        expect(atRest(rest)).toEqual(stopped("There is no account named alice on net.example.", before, []));
     });
 
     it("HER ACCOUNT IS NOT IN USE (the chain says it is frozen), though the passkey makes both keys the chain names: nothing can be done as it for now, and no link is offered", { timeout: 60_000 }, async () => {
         await vaultOfPasskey();
         chain = { ...keysOf(rootOfPasskey(PASSKEY.answers)), state: "frozen" };
         const { before, rest } = await approve();
-        expect({ ...rest, way: wayOn() }).toEqual({ ...refused("alice is frozen: nothing can be done as it for now, in a terminal or here.", before), way: [] });
+        expect(atRest(rest)).toEqual(stopped("alice is frozen: nothing can be done as it for now, in a terminal or here.", before, []));
     });
 });
 
-describe("THE PASSKEY MAKES BOTH KEYS THE CHAIN NAMES FOR THE ACCOUNT: the terminal is handed her signing key", () => {
+describe("THE PASSKEY MAKES BOTH KEYS THE CHAIN NAMES FOR THE ACCOUNT, for the numbers the chain has for them: the terminal is handed her signing key for those numbers", () => {
     /** The terminal opens what was posted to it, with its own key and for this sign-in: the record, read. */
     const openedByTerminal = async (b: string) => {
         const info = new Uint8Array([...new TextEncoder().encode("psibase cli-login v2"), ...terminal.nonce]);
         return JSON.parse(new TextDecoder().decode(await open(terminal.privateKey, terminal.point, info, fromB64Url(b)))) as unknown;
     };
 
-    it("one form is posted to the terminal's port on this computer, with the link's nonce; the terminal opens it to alice's signing key and her vault secret on this network, good for five minutes; this browser keeps that signing key for alice from then on; and the note that a terminal was handed it is written", { timeout: 60_000 }, async () => {
+    it.each<[string, Seq]>([
+        ["HER FIRST KEYS (the numbers 0 and 0)", FIRST],
+        ["KEYS OF OTHER NUMBERS, NOT THE SAME FOR THE TWO (the owner key's 3, the signing key's 5)", { owner: 3n, active: 5n }],
+    ])("THE CHAIN NAMES %s: one form is posted to the terminal's port on this computer, with the link's nonce; the terminal opens it to alice's signing key for those numbers and her vault secret on this network, good for five minutes; this browser keeps that signing key for alice from then on; and the note that a terminal was handed it is written", { timeout: 60_000 }, async (_which, seq) => {
         const root = rootOfPasskey(PASSKEY.answers);
-        const keys = keysOf(root);
+        const keys = keysOf(root, seq);
         await vaultOfPasskey();
-        chain = keys;
+        chain = { ...keys, seq };
         const { before, rest } = await approve();
         expect([rest.screen, rest.says, posted.map(({ to, fields }) => ({ to, n: fields.n }))]).toEqual(["send", "", [{ to: TERMINAL, n: toB64Url(terminal.nonce) }]]);
         expect(await openedByTerminal(posted[0].fields.b)).toEqual({
@@ -419,7 +464,7 @@ describe("THE PASSKEY MAKES BOTH KEYS THE CHAIN NAMES FOR THE ACCOUNT: the termi
             chain: CHAIN_HEX,
             account: "alice",
             keyType: "secp256k1",
-            privateKey: wifEncode(activeSecret(CHAIN, root, N, 0n, 0n)),
+            privateKey: wifEncode(activeSecret(CHAIN, root, N, seq.owner, seq.active)),
             expires: NOW_S + 300,
             secret: bytesToHex(vaultSecretOf(CHAIN, root, N)),
         });

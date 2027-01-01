@@ -1036,13 +1036,20 @@ The vault's pages ask their own host for these things, and nothing else:
 
    **This is a present fact, not a promise.** The chain's content is private
    by default, and what auth-sig answers a reader with no session may be
-   narrowed. If it is, the hand-off stops working until it is given another
-   way to learn the account's present key, and the other three do what item
-   5 says of a read that fails. The hand-off does not become unsafe: if the
-   read is refused or fails in any way (401, 403, a server error, the request
-   not arriving, the service refusing the question, bytes that are no answer
-   to it), the page says so in words, asks for no passkey and hands over
-   **nothing**. It never falls back to the key the vault keeps.
+   narrowed. If it is, and what is then answered is a refusal or a failure,
+   the hand-off stops working until it is given another way to learn the
+   account's present key, and the other three do what item 5 says of a read
+   that fails. An answer narrowed to "no such account" is to each of the
+   four a read that succeeded: the hand-off says that there is no account of
+   that name and hands over nothing, the vault's worker deletes the dock's
+   grant (`ui/src/enter/kept.ts` `vaultSecretKept`), and a sign-up's passkey
+   forgets the signing key kept beside a marked vault and starts that vault
+   again (`ui/src/passkey/page.ts` `mayStartAgain`). The hand-off does not
+   become unsafe: if the read is refused or fails in any way (401, 403, a
+   server error, the request not arriving, the service refusing the
+   question, bytes that are no answer to it), the page says so in words,
+   asks for no passkey and hands over **nothing**. It never falls back to
+   the key the vault keeps.
    `ui/src/cli-login/chain-record.test.ts` holds this for the reader, each
    way, on the service's own bytes
    (`packages/system/AuthSig/test/vectors/record-pql.json`); the steps "the
@@ -1058,9 +1065,10 @@ The vault's pages ask their own host for these things, and nothing else:
    makes neither key, or one of the two, is refused in the page's words for
    it, and so is a name with no record; nothing is posted to the terminal,
    no signing key is kept, the vault's record is as it was and the note that
-   a terminal was handed the key is not written. Once the other way: the
-   passkey that makes both keys is taken, and the record posted opens with
-   the terminal's key.
+   a terminal was handed the key is not written. And the other way, for the
+   account's first keys and for keys of other numbers: the passkey that
+   makes both keys is taken, and the record posted opens with the
+   terminal's key to the signing key of those numbers.
 
 3. `/common/transit/<slot>` (`ui/src/transit.ts`): a value handed between two
    of the vault's documents that do not share storage. `PUT` leaves it,
@@ -1079,36 +1087,49 @@ The vault's pages ask their own host for these things, and nothing else:
    at the top of `ui/src/enter/frame.ts`.
 
 5. `/proxy/auth-sig/pql` again (item 2), from three more places. None of
-   them takes a key from the answer: each compares what is kept or given
-   here with the keys the record names.
+   them takes a key from the answer. Where one of them compares a key, it
+   is the **signing** key the record names, with the one kept here or with
+   the one that what was given makes for the record's numbers
+   (`ui/src/passkey/whose.ts` `whoseIs`). None of the three compares the
+   owner key: the hand-off alone compares both (item 2). And two of their
+   reads compare no key: the look before the vault's own unlock asks only
+   whether the node refused the read (`ui/src/passkey/ops.ts` `beginUnlock`,
+   `refusedFirst`), and a sign-up's passkey asks only whether there is a
+   record for the name (`mayStartAgain`).
 
    - **`/grant.html`** (`ui/src/enter/page.ts` `ownCopy`), in the first step
      of every visit on the way into an app. A signing key kept here that is
-     not the one the record names is forgotten, and the page goes on by the
-     passkey. A vault that carries the mark of a new account's making gives
-     its secret only once the record names the key kept beside it. Where no
-     vault of the account is kept here, one is made only with a passkey that
-     makes the signing key the record names. Where the record cannot be
-     read: a vault and a key of the account's own are used as they are kept,
-     and the key numbers the sign-in page passed in the address stand in for
-     the record's; at a marked vault the page says that the account could
-     not be checked and asks for no passkey; and where no vault is kept and
-     the node refused the read, the page says so before a passkey is asked
-     for.
+     not the one the record names is forgotten, and the vault's secret is
+     then taken in hand only with what the account's passkey unlocked. A
+     vault that carries the mark of a new account's making gives its secret
+     only once the record names the key kept beside it. Where no vault of
+     the account is kept here, one is made only with a passkey that makes
+     the signing key the record names. Where the record cannot be read: a
+     vault and a key of the account's own are used as they are kept, and the
+     key numbers the sign-in page passed in the address stand in for the
+     record's; at a marked vault the page says that the account could not be
+     checked and asks for no passkey; and where no vault is kept and the
+     node refused the read, the page says so before a passkey is asked for.
+     Where the record was read and names no such account, a kept key is not
+     forgotten either, and a vault without the mark is used with it as they
+     are kept.
    - **`/passkey.html`** (`ui/src/passkey/page.ts`). The vault's own unlock
-     reads it once before anything is asked of the person, where this
-     browser keeps no vault of the account and holds nothing from its backup
-     file: a refusal is said at once. It reads it again with what was used
-     in hand (`ui/src/passkey/ops.ts` `openOwnWith`) wherever the opening
-     needs the chain's word on whose that is: no vault is kept here; the
-     vault carries the mark of a new account's making; or what was used
+     reads it once in each try, before anything is asked of the person,
+     where this browser keeps no vault of the account and holds nothing from
+     its backup file: a refusal is said at once. It reads it again with what
+     was used in hand (`ui/src/passkey/ops.ts` `openOwnWith`) wherever the
+     opening needs the chain's word on whose that is: no vault is kept here;
+     the vault carries the mark of a new account's making; or what was used
      opens none of the wrappers of a vault that is open, or whose secret is
      held from its backup file. Where that read fails nothing is opened or
-     made by the chain's word; what is still taken is a secret held from the
-     vault's backup file, by a passkey that says the account. And a
-     sign-up's passkey reads it (`mayStartAgain`) where a marked vault and a
-     signing key of the name are kept here already: that vault is started
-     again only if the record was read and there is no such account.
+     made by the chain's word. At a vault that carries the mark, and at one
+     that is open, that ends the opening with nothing taken. Where no vault
+     is kept here, or the vault kept has no mark and is locked, one thing is
+     still taken: a secret that is held from the vault's backup file, by a
+     passkey that says the account. And a sign-up's passkey reads it
+     (`mayStartAgain`) where a marked vault and a signing key of the name
+     are kept here already: that vault is started again only if the record
+     was read and there is no such account.
    - **the vault's worker** (`ui/src/keystore.ts` `chainKeyOf`;
      `ui/src/enter/kept.ts` `vaultSecretKept`), under the dock's pages in a
      browser that keeps the vault's storage apart under each site: before
