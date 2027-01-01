@@ -250,6 +250,67 @@ class Check(unittest.TestCase):
         os.remove(os.path.join(self.tree, "made", "CMakeCache.txt"))
         self.broken("1 thing(s) break", copy + " is not on the list and holds 2: a file that is not listed has none")
 
+    def test_a_hidden_folder_is_not_entered(self):
+        # (As with a build folder: a plugin is known by its folder's name wherever it lies.)
+        self.put(".cache/packages/user/Shop/plugin/src/lib.rs", PLUGIN_TEXT)
+        self.put("packages/user/Shop/.turbo/plugin/src/lib.rs", PLUGIN_TEXT)
+        self.assertIn(TOTAL, self.holds())
+        # The same sources in a folder whose name begins with no dot are read.
+        self.put("cache/packages/user/Shop/plugin/src/lib.rs", PLUGIN_TEXT)
+        self.broken("1 thing(s) break", "cache/packages/user/Shop/plugin/src/lib.rs is not on the list and holds 2")
+
+    def test_every_name_a_file_is_known_by(self):
+        page, door = (check.PAGES, "a page"), (check.DOORS, "a host")
+        old, client = (check.PLUGINS, "an old plugin"), (check.PLUGINS, "a client plugin")
+        for path, kind in (
+                # Pages: each of the three folders, and no other.
+                ("packages/user/Shop/ui/src/a.ts", page), ("examples/todo/ui/src/a.ts", page), ("package-templates/basic-01/ui/src/a.ts", page),
+                ("rust/psicl/ui/a.ts", None), ("tools/shop/a.ts", None), ("doc/a.ts", None), ("a.ts", None),
+                # The page host's doors, each by its file; the files beside them are pages.
+                ("packages/user/Supervisor/ui/src/host/deps.ts", door), ("packages/user/Supervisor/ui/src/host/events.ts", door),
+                ("packages/user/Supervisor/ui/src/host/pql.ts", door), ("packages/user/Supervisor/ui/src/host/host.ts", page),
+                ("packages/user/Shop/ui/src/host/deps.ts", page),
+                # Hosts in Rust: the terminal client's and the broker, by folder.
+                ("rust/psicl/src/node.rs", door), ("rust/psicl/src/host/plugin/a.rs", door), ("rust/psibase_broker/src/lib.rs", door),
+                ("rust/psinode/src/lib.rs", None), ("rust/psibase/src/lib.rs", None),
+                # The two libraries.
+                ("rust/psibase_plugin/src/wasm/host.rs", (check.PLUGINS, "the old plugin library")),
+                ("rust/psibase_client_plugin/src/host.rs", (check.PLUGINS, "the client plugin library")),
+                # A client plugin: the two folder names, the two endings, the one folder by its path.
+                ("packages/user/Shop/client-plugin/src/lib.rs", client), ("packages/user/Shop/cli-view/src/lib.rs", client),
+                ("rust/shop-client-plugin/src/lib.rs", client), ("rust/shop-cli-view/src/lib.rs", client),
+                ("packages/local/XFiles/client/src/lib.rs", client), ("packages/local/XFiles/clients/src/lib.rs", None),
+                ("packages/local/Shop/client/src/lib.rs", None), ("packages/user/Shop/cli/src/lib.rs", None),
+                # An old plugin: a folder named exactly `plugin`.
+                ("packages/user/Shop/plugin/src/lib.rs", old), ("packages/user/Shop/plugin/http/src/lib.rs", old),
+                ("packages/user/Shop/plugins/src/lib.rs", None), ("packages/user/Shop/echo-plugin/src/lib.rs", None),
+                ("packages/user/Shop/plugin-tools/src/lib.rs", None), ("packages/user/Shop/service/src/plugin.rs", None),
+                # Neither a page source nor Rust.
+                ("packages/user/Shop/plugin/src/lib.ts", page), ("packages/user/Shop/plugin/wit/world.wit", None),
+                ("packages/user/Shop/ui/index.html", None)):
+            self.assertEqual(check.kind_of(path), kind, path)
+        # Never read: a folder of each of these names, above a page and above a plugin.
+        built = ("node_modules", "dist", "build", "target", "external", "archived", "vendor", "vendored", "third_party", "generated", "pkg")
+        tests = ("test", "tests", "e2e", "__tests__", "fixtures", "__fixtures__", "mocks", "__mocks__")
+        self.assertEqual(sorted(built), sorted(check.LEFT_OUT_FOLDERS))
+        self.assertEqual(sorted(tests), sorted(check.TEST_FOLDERS))
+        for folder in built + tests:
+            self.assertIsNone(check.kind_of("packages/user/Shop/ui/%s/a.ts" % folder), folder)
+            self.assertIsNone(check.kind_of("packages/user/Shop/plugin/%s/lib.rs" % folder), folder)
+            self.assertIsNone(check.kind_of("%s/packages/user/Shop/plugin/src/lib.rs" % folder), folder)
+            # A folder whose name only holds the word is read.
+            self.assertEqual(check.kind_of("packages/user/Shop/ui/%s-kept/a.ts" % folder), page, folder)
+            self.assertEqual(check.kind_of("packages/user/Shop/plugin/my%s/lib.rs" % folder), old, folder)
+        # Never read: a file of each of these names. A name that only looks so is read.
+        for name in ("a.test.ts", "a.spec.tsx", "a.test.mjs", "a.d.ts", "a.min.js", ".pnp.cjs", ".pnp.loader.mjs"):
+            self.assertIsNone(check.kind_of("packages/user/Shop/ui/src/" + name), name)
+        for name in ("tests.rs", "test.rs", "ask_test.rs", "ask_tests.rs", "bindings.rs"):
+            self.assertIsNone(check.kind_of("packages/user/Shop/plugin/src/" + name), name)
+        for name in ("a.testing.ts", "test.ts", "spec.ts", "a.d.tsx", "admin.js", "a.mini.js", "pnp.cjs", "a.pnp.cjs"):
+            self.assertEqual(check.kind_of("packages/user/Shop/ui/src/" + name), page, name)
+        for name in ("latest.rs", "contest.rs", "attests.rs", "testing.rs", "test_asks.rs", "my_bindings.rs", "bindings_of.rs"):
+            self.assertEqual(check.kind_of("packages/user/Shop/plugin/src/" + name), old, name)
+
     def test_a_string_that_is_not_the_address_of_a_request_is_not_counted(self):
         self.put("packages/user/Shop/ui/src/kinds.ts", (
             "import { type GraphQLUrlOptions } from \"../lib/graphql\";\n"
@@ -259,6 +320,7 @@ class Check(unittest.TestCase):
             "const other = import(\"./lib/graphql\");\n"))
         self.put("packages/user/Shop/plugin/src/kinds.rs", (
             "fn is_query(path: &str) -> bool { path.ends_with(\"/graphql\") || path == \"/graphql\" }\n"
+            "fn is_other(path: &str) -> bool { path != \"/graphql\" && !path.contains(\"/graphql\") && !path.starts_with(\"/graphql\") }\n"
             "fn door(path: &str) -> u8 { match path { \"/graphql\" => 1, _ => 0 } }\n"
             "pub const GRAPHQL: &str = \"application/graphql\";\n"))
         self.assertIn(TOTAL, self.holds())
@@ -404,6 +466,19 @@ class Check(unittest.TestCase):
         self.listed(KNOWN.replace(CALLER, renamed), older)
         self.holds("--base", older)
 
+    def test_a_comment_after_code_on_its_line_does_not_hide_the_code(self):
+        self.put(PAGE, PAGE_TEXT + "const prices = fetch(\"/graphql\"); /* the shop's */\nconst more = fetch(\"/graphql\"); /* one\n   more */\n")
+        self.broken(PAGE + " holds 3 and its line says 1: more than the list says (line 4 the address, 11 the address, 12 the address)")
+
+    def test_cfg_test_over_what_is_no_module_leaves_nothing_out(self):
+        # `#[cfg(test)]` over a `use`, a function, a constant: the product code that follows is read.
+        self.put(PLUGIN, (
+            "#[cfg(test)]\nuse crate::fakes::fake_host;\n\n"
+            "#[cfg(test)]\nconst FAKE: &str = \"{ rows }\";\n\n"
+            "#[cfg(test)]\nfn fake() -> Result<String, Error> {\n    post_graphql_get_json(\"{ fake }\")\n}\n\n") + PLUGIN_TEXT)
+        self.broken("1 thing(s) break", PLUGIN + " holds 3 and its line says 2: more than the list says (line 9 a call of post_graphql_get_json, "
+                    "15 a call of post_graphql_get_json, 20 a call of post_graphql_get_json)")
+
     def test_a_rust_test_module_is_not_read_and_what_follows_it_is(self):
         self.put(PLUGIN, PLUGIN_TEXT + "\nfn after() -> Result<String, Error> {\n    post_graphql_get_json(\"{ after }\")\n}\n")
         self.broken(PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, 9 a call of post_graphql_get_json, 21 a call of post_graphql_get_json)")
@@ -432,8 +507,10 @@ class Check(unittest.TestCase):
             "    const ROWS: &str = r#\"\nquery {\n    rows { id \"}\" }\n}\n\"#;\n"
             "    const OPEN: &str = \"{ \\\" {\";\n"
             "    const PLAIN: &str = r\"\\{\";\n"
-            "    // An open { in a comment, and /* one { in /* another */ kind */ too.\n"
+            "    // An open { in a comment, and /* one { in another kind */ too.\n"
             "    /* {\n     * {\n     */\n"
+            "    /* one comment /* inside another */ { is the outer one still */\n"
+            "    const QUOTE: char = '\\\"';\n"
             "    #[test]\n"
             "    fn asks<'a>(text: &'a str) {\n"
             "        assert!(text.starts_with('{') && !text.ends_with('\\'') && text != \"}\" && text != b\"{\");\n"
@@ -472,13 +549,63 @@ class Check(unittest.TestCase):
             "packages/user/Shop/ui/src/asks.ts is not on the list and holds 3: a file that is not listed has none "
             "(line 4 a call of postGraphQLGetJson, 5 a call of adminGraphql, 8 a call of queryOwnService)")
 
+    def test_every_helper_the_check_knows_is_counted_where_it_is_called(self):
+        everywhere = [name for name, where, _ in check.PAGE_HELPERS if where == check.ANY]
+        self.assertEqual(everywhere, [
+            "postGraphQL", "postGraphQLGetJson", "queryOwnService", "useGraphQLQuery", "useGraphQLPagedQuery",
+            "graphqlAuth", "askPicture", "adminGraphql", "adminPostGraphQL"])
+        self.assertEqual(len(check.PAGE_HELPERS), 12)
+        # A call of each, one a line, in a source that imports none of them by a name the check looks for.
+        self.put("packages/user/Shop/ui/src/asks.ts", "".join("export const a%d = () => %s(\"{ a }\");\n" % (n, name) for n, name in enumerate(everywhere)))
+        self.broken(
+            "1 thing(s) break",
+            "packages/user/Shop/ui/src/asks.ts is not on the list and holds 9: a file that is not listed has none (line %s)" % ", ".join(
+                "%d a call of %s" % (n + 1, name) for n, name in enumerate(everywhere)))
+        os.remove(os.path.join(self.tree, "packages/user/Shop/ui/src/asks.ts"))
+        # The two of one file each, and the one known by its module: the other three of the twelve.
+        own = "const %s = async (service, query) => send(service, query);\nexport const a = () => %s(\"shop\", \"{ a }\");\nexport const b = () => %s(\"shop\", \"{ b }\");\n"
+        self.put("packages/user/CommonApi/common/default-pages/page.js", own % (("graphql",) * 3))
+        self.put("packages/user/Home/ui/src/roles-hooks.ts", own % (("asked",) * 3))
+        self.put("packages/user/Shop/ui/src/page.js", own % (("graphql",) * 3))
+        self.put("packages/user/Shop/ui/src/more.ts", "import { graphql } from \"@shared/lib/graphql\";\nexport const c = () => graphql(\"{ c }\");\n")
+        said = self.broken(
+            "3 thing(s) break",
+            "packages/user/CommonApi/common/default-pages/page.js is not on the list and holds 2: a file that is not listed has none (line 2 a call of graphql, 3 a call of graphql)",
+            "packages/user/Home/ui/src/roles-hooks.ts is not on the list and holds 2: a file that is not listed has none (line 2 a call of asked, 3 a call of asked)",
+            "packages/user/Shop/ui/src/more.ts is not on the list and holds 1: a file that is not listed has none (line 2 a call of graphql)")
+        self.assertNotIn("Shop/ui/src/page.js", said)
+
+    def test_a_call_with_type_arguments_is_a_call(self):
+        self.put("packages/user/Shop/ui/src/asks.ts", (
+            "export const a = () => postGraphQLGetJson<Row[]>(url, \"{ a }\");\n"
+            "export const b = () => postGraphQLGetJson<Map<string, Row[]>>(url, \"{ b }\");\n"
+            "export const c = () => adminGraphql<{\n    c: Array<{ d: string }> | null;\n}>(\"{ c { d } }\");\n"
+            "export const d = () => useGraphQLQuery <Row> (url, \"{ d }\");\n"))
+        self.broken("packages/user/Shop/ui/src/asks.ts is not on the list and holds 4: a file that is not listed has none "
+                    "(line 1 a call of postGraphQLGetJson, 2 a call of postGraphQLGetJson, 3 a call of adminGraphql, 6 a call of useGraphQLQuery)")
+
     def test_a_helper_being_declared_is_not_a_call_of_it(self):
         self.put("packages/user/Shop/ui/src/lib.ts", (
             "export async function postGraphQL(url: string, text: string) {\n    return send(url, text);\n}\n"
             "export async function postGraphQLGetJson<T>(url: string, text: string): Promise<T> {\n"
             "    return (await postGraphQL(url, text)).json();\n}\n"
-            "class Supervisor {\n    public queryOwnService(query: string) {}\n}\n"))
+            "class Supervisor {\n    public queryOwnService(query: string) {}\n}\n"
+            "class Client {\n"
+            "    private postGraphQL(url: string) {}\n"
+            "    protected postGraphQLGetJson(url: string) {}\n"
+            "    static queryOwnService(query: string) {}\n"
+            "    async askPicture(query: string) {}\n"
+            "    get graphqlAuth() {\n        return this.auth;\n    }\n"
+            "    set adminGraphql(value: string) {}\n"
+            "}\n"
+            "declare function adminPostGraphQL(url: string): void;\n"))
         self.broken("packages/user/Shop/ui/src/lib.ts is not on the list and holds 1: a file that is not listed has none (line 5 a call of postGraphQL)")
+        # In a plugin the sender's own declaration is no call of it, whatever stands before `fn`.
+        self.put("packages/user/Cart/plugin/src/lib.rs", (
+            "impl Api for Http {\n"
+            "    fn post_graphql_get_json(text: String) -> Result<String, Error> {\n        send(text)\n    }\n}\n"
+            "pub fn  post_graphql_get_json(text: String) -> Result<String, Error> {\n    send(text)\n}\n"))
+        self.broken("1 thing(s) break")
 
     def test_a_helper_of_a_common_name_is_counted_where_it_is_imported_and_nowhere_else(self):
         # Not the helper: a function of the file's own, a member of another thing, a word of a string.
@@ -890,6 +1017,17 @@ class Check(unittest.TestCase):
         self.assertIn("read from the tracked files", self.holds())
         self.git("add", "--", "packages/user/Shop/ui/src/prices.ts")
         self.broken("packages/user/Shop/ui/src/prices.ts is not on the list and holds 1")
+
+    def test_a_tracked_file_that_is_gone_from_the_folder_is_passed_over(self):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        self.git("init", "-q")
+        self.git("add", "--", "packages", "rust")
+        # Removed from the folder and tracked still: it holds none, and the check does not stop on it.
+        os.remove(os.path.join(self.tree, CLIENT))
+        self.assertIn("read from the tracked files", self.holds())
+        os.remove(os.path.join(self.tree, CALLER))
+        self.broken("1 thing(s) break", CALLER + " holds 0 and its line says 1: fewer than the list says, so lower the list (delete its line)")
 
     def test_a_checkout_the_check_was_started_in_is_neither_read_nor_written(self):
         if not shutil.which("git"):
