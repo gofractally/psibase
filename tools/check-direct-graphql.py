@@ -273,15 +273,17 @@ def cut_comment(line, quotes):
 TEST_MODULE = re.compile(r"^(\s*)#\[cfg\(test\)\]\s*((pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{)?\s*$")
 MODULE_OPENS = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{\s*$")
 ATTRIBUTE = re.compile(r"^\s*#\[.*\]\s*$")
-RAW_STRING = re.compile(r"b?r(#*)\"")
+# A raw string opens: `r"`, `r#"`, and as a byte string or a C string, `br"`, `cr#"`. (A string that is
+# not raw opens with its quote, whatever letter stands before it: `"`, `b"`, `c"`.)
+RAW_STRING = re.compile(r"[bc]?r(#*)\"")
 
 
 def closes_at(lines, opens):
     """(line, column after it) of the `}` that closes the first `{` of line `opens`, in Rust text; None
     where the text ends before it closes.
 
-    Braces are counted in code only: not in a string (`"..."`, over lines too; `r#"..."#`), not in a
-    character (`'{'`), not in a comment (`//`; `/* */`, which nests)."""
+    Braces are counted in code only: not in a string (`"..."`, over lines too; a raw one, `r#"..."#`,
+    and `br`, `cr` as `r`), not in a character (`'{'`), not in a comment (`//`; `/* */`, which nests)."""
     depth = comment = 0
     # In a string: what closes it (`"`; `"#`, `"##` for a raw one), and whether a backslash escapes there.
     closer, escapes = None, False
@@ -305,7 +307,7 @@ def closes_at(lines, opens):
                 comment, i = 1, i + 1
             elif c == '"':
                 closer, escapes = '"', True
-            elif c in "rb" and not (i and (line[i - 1].isalnum() or line[i - 1] == "_")) and RAW_STRING.match(line, i):
+            elif c in "rbc" and not (i and (line[i - 1].isalnum() or line[i - 1] == "_")) and RAW_STRING.match(line, i):
                 raw = RAW_STRING.match(line, i)
                 closer, escapes, i = '"' + raw.group(1), False, raw.end() - 1
             elif c == "'":

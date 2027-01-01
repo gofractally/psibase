@@ -528,6 +528,61 @@ class Check(unittest.TestCase):
         self.broken("1 thing(s) break", PLUGIN + " holds 2 and its line says 1: more than the list says (line 4 a call of post_graphql_get_json, "
                     "%d a call of post_graphql_get_json)" % (ONE_CALL_LESS.count("\n") + 1 + module.count("\n") + 3))
 
+    def test_a_raw_c_string_in_a_rust_test_module_is_a_raw_string(self):
+        # `cr"\"` is a raw string, whose backslash escapes nothing. Read as a plain one it runs on to the
+        # next quote, past the module's own brace, and the `}` of a later string closes the module: the
+        # call between is hidden. (The source compiles, and its test passes.)
+        source = (
+            "use std::ffi::CStr;\n"
+            "\n"
+            "pub fn post_graphql_get_json(_text: &str) -> Result<String, ()> {\n"
+            "    Ok(String::new())\n"
+            "}\n"
+            "\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "    const SEP: &CStr = cr\"\\\";\n"
+            "    #[test]\n"
+            "    fn inside() {\n"
+            "        assert_eq!(SEP.to_bytes(), b\"\\\\\");\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "pub fn after() -> Result<String, ()> {\n"
+            "    post_graphql_get_json(\"query { after }\")\n"
+            "}\n"
+            "\n"
+            "pub fn tail() -> &'static str {\n"
+            "    \"}\"\n"
+            "}\n"
+            "\n"
+            "pub fn more() -> Result<String, ()> {\n"
+            "    post_graphql_get_json(\"query { more }\")\n"
+            "}\n")
+        self.put(PLUGIN, source)
+        said = self.holds("--places")
+        self.assertIn(PLUGIN + ":18: a call of post_graphql_get_json\n", said)
+        self.assertIn(PLUGIN + ":26: a call of post_graphql_get_json\n", said)
+        # With hashes, and holding a quote and a brace: it ends at its own `"#`, and the module at its own
+        # brace, so the call inside is not read (read as a plain string, the module is read as product).
+        # A C string that is not raw, `c"..."`, is a string like any other: a backslash escapes there.
+        self.put(PLUGIN, source.replace(
+            "    const SEP: &CStr = cr\"\\\";\n",
+            "    const ONE: &CStr = cr#\"a\"}\"#;\n"
+            "    const TWO: &CStr = c\"{\\\"\";\n"
+            "    fn asks() -> Result<String, ()> {\n"
+            "        post_graphql_get_json(\"query { inside }\")\n"
+            "    }\n").replace(
+            "        assert_eq!(SEP.to_bytes(), b\"\\\\\");\n",
+            "        assert_eq!(ONE.to_bytes(), b\"a\\\"}\");\n"
+            "        assert_eq!(TWO.to_bytes(), b\"{\\\"\");\n"
+            "        assert!(asks().is_ok());\n"))
+        said = self.holds("--places")
+        self.assertIn(PLUGIN + ":24: a call of post_graphql_get_json\n", said)
+        self.assertIn(PLUGIN + ":32: a call of post_graphql_get_json\n", said)
+        self.assertNotIn(PLUGIN + ":13: ", said)
+
     def test_a_rust_test_module_whose_braces_never_close_hides_nothing(self):
         # The text ends inside the module: nothing of it is left out, and its call is counted as product.
         cut = PLUGIN_TEXT[:-len("}\n")]
