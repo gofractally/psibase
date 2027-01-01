@@ -824,8 +824,8 @@ mod tests {
     // over one (peer, block) takes exactly its payloads.
     #[test]
     fn deferred_messages_select_every_payload_for_exactly_one_peer_and_block() {
-        let first = [0u8; 32];
-        let mut second = [0u8; 32];
+        let first = Checksum256([0u8; 32]);
+        let mut second = Checksum256([0u8; 32]);
         second[31] = 1;
         let mut messages: BTreeSet<(PeerId, Checksum256, Vec<u8>)> = BTreeSet::new();
         messages.insert((1, first, vec![b'a']));

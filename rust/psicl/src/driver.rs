@@ -210,6 +210,16 @@ fn out_of_fuel(error: &str) -> String {
 /// nothing happens.
 pub const NO_LIMIT: Duration = Duration::MAX;
 
+/// What one burst of turns says of itself ([`Driver::burst`]). Nothing
+/// of it is kept: each burst says both anew.
+struct Burst {
+    /// It carried something: the broker had something for its first
+    /// pass, or its first turn moved.
+    carried: bool,
+    /// Its last turn still moved: work is left.
+    left: bool,
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -300,6 +310,9 @@ pub enum Msg {
         app: String,
         list: Result<Vec<AccountNumber>>,
     },
+    /// Who bills on this network, as the chain says ([`who_bills_of`]): an
+    /// account, nobody, or why that could not be read.
+    WhoBills(Result<Option<AccountNumber>>),
     /// A transfer being finished on another network ([`crate::across`]).
     Across(crate::across::Event),
     /// The moment a view asked to be woken at ([`Driver::wake`]): the
@@ -605,6 +618,53 @@ pub fn owners_in_control(
         })
         .copied()
         .collect()
+}
+
+/// Where the chain says who bills, and what it is asked there: the host of
+/// `transact`, whose query service answers the field `billingService` of
+/// its query root.
+const WHO_BILLS_AT: &str = "transact";
+const WHO_BILLS_ASKED: &str = "query { billingService }";
+
+/// WHO BILLS ON THIS NETWORK, AS THE CHAIN SAYS IT NOW: the account that
+/// `transact`'s one row for the billing service names (its action
+/// `setBillingService` alone writes that row). ONE read of that service's
+/// query side, made as the signed-in user and as every read of this
+/// host's own is ([`Node::query`]): where the service publishes a pql
+/// schema the text is compiled here and posted to its `/pql`; where it
+/// publishes none the text is posted to its `/graphql`. Nothing of the
+/// answer comes from a plugin, and nothing of it is kept here: the broker
+/// keeps what it is told ([`Broker::who_bills_said`]).
+///
+/// `Some(account)`: the chain names it. `None`: the chain names nobody (no
+/// row, or the account with no name). An error: it could not be read (the
+/// node gave no answer or refused, or [`who_bills_in`] says why).
+async fn who_bills_of(node: &Node) -> Result<Option<AccountNumber>> {
+    let asked = WHO_BILLS_ASKED.as_bytes().to_vec();
+    let answer = node.query(WHO_BILLS_AT, host::GRAPHQL, asked).await?;
+    who_bills_in(&answer)
+}
+
+/// What an answer to [`WHO_BILLS_ASKED`] says. NOT READ IS NOT "NOBODY":
+/// only the field itself, answered as nothing or as the empty name, says
+/// that nobody bills. An answer with errors, one without the field, a
+/// value that is no text, and text that is no account's name are each an
+/// error: nothing is kept of it, and the chain is asked again at the next
+/// transaction.
+fn who_bills_in(answer: &[u8]) -> Result<Option<AccountNumber>> {
+    let answer: serde_json::Value = serde_json::from_slice(answer)?;
+    if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
+        return Err(anyhow!("{WHO_BILLS_AT} refused the query: {errors}"));
+    }
+    let data = answer.get("data");
+    match data.and_then(|data| data.get("billingService")) {
+        Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(name)) if name.is_empty() => Ok(None),
+        Some(serde_json::Value::String(name)) => account_said(name)
+            .map(Some)
+            .ok_or_else(|| anyhow!("{name:?} is not an account's name")),
+        _ => Err(anyhow!("the answer does not say who bills")),
+    }
 }
 
 /// Reads what [`allowed_verifiers`] needs from the chain: the app's owner
@@ -2831,14 +2891,27 @@ impl Driver {
     /// the presentations it had not acted on are ended, its views
     /// are dropped. The other terminals, the plugins, their subscriptions
     /// and their tables stay.
+    ///
+    /// THE TERMINAL IS OUT BEFORE ITS QUESTIONS ARE DECIDED, and no turn
+    /// is carried in between. A plugin that asks again the moment its
+    /// question ends finds no terminal: it is refused at once as nobody's,
+    /// in the words a question of a terminal that left is refused in, and
+    /// the leaving ends after one burst ([`Driver::settle`]) however often
+    /// the plugin asks. (Decided with the terminal still there, each new
+    /// question is put before it and decided in its turn, and the leaving
+    /// lasts as long as the plugin goes on asking: every other terminal
+    /// of the process waits for it.)
     pub fn detach(&mut self, seat: SeatId) {
-        while self.question(seat).is_some() {
-            self.answer(seat, Answer::Gone);
-        }
         if let Some(mut terminal) = self.terminals.remove(&seat) {
             // What it gave for its connection goes with it: no other
             // terminal, and no later one, has it.
             gone_with_the_terminal(&mut terminal.passphrase, &mut terminal.kept);
+            // (Its questions are down with it: where no other terminal
+            // has one open, the time one was open is counted now.)
+            self.question_taken_down();
+            for question in terminal.questions {
+                self.decide(Some(seat), question, Answer::Gone);
+            }
             for presentation in terminal.presentations {
                 self.broker
                     .presentation_undecided(&presentation.app, &presentation.request);
@@ -2965,13 +3038,13 @@ impl Driver {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
         broker.set_loader(loads(apps.clone()));
-        // Who keeps a payer's fuel up: the network's resource app, unless
-        // `$PSICL_FUEL_APP` names another (empty: nobody is asked). Its
-        // client plugin is asked before every transaction is signed.
+        // Who keeps a payer's fuel up is the chain's to say: no account is
+        // named here, and this host reads it from the chain when a
+        // transaction first needs it ([`who_bills_of`]). Where the chain
+        // names an account, that app's client plugin is asked before
+        // every transaction is signed; where it names nobody, nobody is.
         if !user.is_empty() {
-            broker.set_fuel_app(
-                &std::env::var("PSICL_FUEL_APP").unwrap_or_else(|_| "vserver".to_string()),
-            );
+            broker.set_host_says_who_bills(true);
         }
         // Which verify services an app's plugin may name in evidence is
         // read from the chain when a transaction first needs it.
@@ -3410,9 +3483,47 @@ impl Driver {
     // The loop
 
     /// Carries messages until every module waits, serving the host calls
-    /// that come up.
-    pub fn settle(&mut self) {
-        loop {
+    /// that come up: AT MOST A BURST OF TURNS, and it says whether work is
+    /// left.
+    ///
+    /// A turn is one pass of the broker, the host calls that pass put
+    /// out, and what goes between the broker and the views this process
+    /// runs outside it. Modules can keep each other going through the
+    /// host, so that no turn is the last: a view that reads at each event
+    /// of its plugin's, whose plugin says an event at each read; a plugin
+    /// whose call to the host is answered at once and made again. The
+    /// broker's most of a pass counts none of that (what the host hands a
+    /// module between two passes is in neither of its counts). So the
+    /// turns are counted here, by the broker's own figure
+    /// ([`psibase_broker::broker::MAX_IN_A_PASS`]): after that many the
+    /// burst is over.
+    ///
+    /// `true`: the burst ended with its last turn still moving. NOTHING
+    /// IS REFUSED, ENDED OR TOLD THEN. What is left is where it was, in
+    /// the broker's queue and the views', and the next call goes on from
+    /// there: a chain longer than a burst arrives whole and in order.
+    /// Whoever steps the driver comes round again at once: a step whose
+    /// first burst left work carries no other ([`Driver::step`]), so
+    /// after such a burst the process's own loop does what it does after
+    /// a step.
+    pub fn settle(&mut self) -> bool {
+        self.burst().left
+    }
+
+    /// One burst ([`Driver::settle`]), and the two things it says of
+    /// itself: whether it CARRIED ANYTHING, and whether WORK IS LEFT
+    /// after it.
+    ///
+    /// THE BROKER IS ASKED WHETHER IT HAS SOMETHING TO CARRY, before the
+    /// first pass, because a turn can bring something and move nothing
+    /// here: a pass that carries a plugin's answer or its event to
+    /// whoever waits outside the modules hands the host no call. What
+    /// such a turn brought lies where only the one who stepped looks
+    /// ([`Driver::step`]).
+    fn burst(&mut self) -> Burst {
+        let mut carried = self.broker.something_to_carry();
+        let mut left = false;
+        for _ in 0..psibase_broker::broker::MAX_IN_A_PASS {
             self.broker.set_now(self.now());
             let calls = self.broker.pump();
             let mut moved = !calls.is_empty();
@@ -3421,6 +3532,8 @@ impl Driver {
             }
             moved |= self.carry_views();
             moved |= self.background_over();
+            carried |= moved;
+            left = moved;
             if !moved {
                 break;
             }
@@ -3428,12 +3541,39 @@ impl Driver {
         for line in std::mem::take(&mut self.broker.log) {
             crate::dev_log(&line);
         }
+        Burst { carried, left }
     }
 
     /// Waits for the next thing from outside (the network, the socket, a
-    /// timeout), at most `limit`, and handles it. `false`: the time passed.
+    /// timeout), at most `limit`, and handles it. `false`: the time
+    /// passed, and no work is left.
+    ///
+    /// WHERE ITS FIRST BURST CARRIED ANYTHING ([`Driver::burst`]) IT
+    /// WAITS FOR NOTHING AND CARRIES NO SECOND ONE: ONE BURST A STEP. It
+    /// takes what the channel holds now, tells the broker the time, and
+    /// is over. It is `true` then: whoever steps looks at what the burst
+    /// brought before anything is waited for, and comes round again at
+    /// once. A step's own first burst carries what was left before it (a
+    /// command's own burst that ended at its most, a terminal's turn,
+    /// something handed to a module with no burst after it). Where it
+    /// carries that to its end, nothing comes that says so: a wait there
+    /// leaves what the burst brought (a command's answer, a frame to
+    /// paint) unlooked at for as long as it lasts.
+    ///
+    /// WHERE THAT BURST ALSO LEFT WORK ([`Driver::settle`]) the step
+    /// first gives the thread to the runtime once, so that what else
+    /// runs there has its turn (a terminal's record is read, its frame
+    /// is written, a timer comes due) and the loop that called this step
+    /// looks at what it waits for beside the step. The next step's first
+    /// burst goes on from where this one stopped. No clock is in it and
+    /// no message to itself, and nothing is kept that says work is left
+    /// or that something was carried: each burst says both anew.
+    ///
+    /// WHERE ITS FIRST BURST CARRIED NOTHING it waits as long as its
+    /// caller said, and nothing wakes it; what it then handled is
+    /// carried in the same step, by its one other burst.
     pub async fn step(&mut self, limit: Duration) -> bool {
-        self.settle();
+        let Burst { carried, left } = self.burst();
         // From time to time: is each running module still what its app
         // has? Asked on a thread of its own; the answer comes as a message.
         if !self.checking_modules && self.last_module_check.elapsed() >= self.module_check {
@@ -3465,9 +3605,24 @@ impl Driver {
         let until_deadline =
             next.map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
         let wait = until_deadline.map_or(limit, |d| d.min(limit));
-        let got = tokio::time::timeout(wait, self.rx.recv()).await;
+        let got = match (carried, left) {
+            // (Not a wait of no time on the channel: whether that gives
+            // the thread up, and for how long, is the timers' to say.
+            // Here it is given up once and taken again at once.)
+            (_, true) => {
+                tokio::task::yield_now().await;
+                self.rx.try_recv().ok()
+            }
+            // (The thread is not given up: whoever steps looks first at
+            // what the burst brought.)
+            (true, false) => self.rx.try_recv().ok(),
+            (false, false) => tokio::time::timeout(wait, self.rx.recv())
+                .await
+                .ok()
+                .flatten(),
+        };
         let handled = match got {
-            Ok(Some(msg)) => {
+            Some(msg) => {
                 self.handle(msg);
                 // Whatever else is already there.
                 while let Ok(msg) = self.rx.try_recv() {
@@ -3475,11 +3630,16 @@ impl Driver {
                 }
                 true
             }
-            _ => false,
+            None => false,
         };
         self.tick();
-        self.settle();
-        handled
+        // ONE BURST A STEP WHERE IT CARRIED ANYTHING: whoever steps has
+        // come round before the next step's first burst.
+        if carried {
+            return true;
+        }
+        let left = self.settle();
+        handled || left
     }
 
     /// This driver's clock, in milliseconds: the system's.
@@ -3588,6 +3748,19 @@ impl Driver {
                     self.broker.set_allowed_verifiers(&app, Vec::new());
                     self.broker.forget_allowed_verifiers(&app);
                 }
+            },
+            // The chain's word on who bills goes to the broker as it is.
+            // An account, or nobody: the broker keeps that for its life
+            // and does not ask again. NOT READ IS NOT "NOBODY": the
+            // broker is told that it was not said, so that what waited
+            // goes on with nobody asked for fuel and the next transaction
+            // asks the chain again. NOTHING IS SAID TO THE PERSON on any of
+            // the three, and this host logs nothing of its own: where it
+            // was not read, the broker's log has its one line, once.
+            Msg::WhoBills(said) => match said {
+                Ok(Some(account)) => self.broker.who_bills_said(&account.to_string()),
+                Ok(None) => self.broker.who_bills_said(""),
+                Err(_) => self.broker.who_bills_not_said(),
             },
             Msg::SigningHead { id, result } => match result {
                 Ok((head, read, codes)) => self.push(id, head, read, codes),
@@ -4414,6 +4587,18 @@ impl Driver {
                     let _ = tx.send(Msg::Verifiers { app, list });
                 });
             }
+            // From the broker: who bills on this network? The chain says
+            // (see `who_bills_of`); nothing of the answer comes from a
+            // plugin. Asked ONLY HERE, when the broker asks: at the first
+            // transaction that comes to the fuel step, and at each one
+            // after it for as long as the chain has not said. No clock
+            // asks, and a read that failed is not made again by itself.
+            psibase_broker::broker::WHO_BILLS => {
+                let (node, tx) = (self.node.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let _ = tx.send(Msg::WhoBills(who_bills_of(&node).await));
+                });
+            }
             // SENDING IN THE BACKGROUND ([`crate::background`]): the three
             // calls a plugin has. What is sent is judged in `submit`.
             //
@@ -5177,9 +5362,16 @@ impl Driver {
     //   - An answer of a block below the floor is asked for again on a
     //     clock, as said above; there the head is awaited BEFORE the
     //     query is sent (on a timer too), and it is sent once.
-    //   - Answers are handed to a plugin as they come, with no bound on
-    //     how many in one turn; there, past 200 with no turn in between,
-    //     each further one is handed over 50 ms later.
+    //   - Answers are handed to a plugin as they come, and none is held
+    //     back or handed over later. What goes between the modules and
+    //     the host is carried in bursts of at most the broker's most of
+    //     a pass in turns, and a step whose burst left work waits for
+    //     nothing, gives the thread up once and is over, one burst a
+    //     step ([`Driver::settle`], [`Driver::step`]): a key, a
+    //     terminal's leaving, the socket and a timer are taken before
+    //     the next step's burst, and nothing is paced. There, past 200
+    //     with no turn in between, each further one is handed over 50 ms
+    //     later.
     //   - A command of a run stands in for a view, and ends at once where
     //     only a held subscription is left ([`Driver::not_live`]: a
     //     subscription that was sent and not yet answered is waited for;
@@ -5709,6 +5901,13 @@ impl Driver {
     /// that was pushed is never cut off, nor a read, a question, or a
     /// subscription's first answer. The look is made again after each
     /// step of the driver: every answer, refusal and end is one.
+    ///
+    /// THE LOOK IS FOR A DRIVER WHOSE LAST BURST LEFT NO WORK
+    /// ([`Driver::settle`]), and its caller makes it only then
+    /// (`crate::reflect`). What a burst left at its most is on its way
+    /// too, and is in none of the lists read here: a plugin that asks the
+    /// host one thing after another, each answered at once, has no call
+    /// open between two bursts.
     ///
     /// WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE THE COMMAND
     /// RAN is said after that ([`Driver::known`]): that one of its own was
@@ -6642,7 +6841,7 @@ impl Driver {
                 .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
             let signature = self.vault.sign_digest(&key, &call.digest)?;
             // (Its id, the 32 bytes: what the plugin's receipt holds.)
-            let txid: [u8; 32] = signing.id;
+            let txid: [u8; 32] = signing.id.into();
             Ok((
                 VaultClient::assemble_with(
                     signing.packed,
@@ -7387,6 +7586,226 @@ pub(crate) mod tests {
         }
     }
 
+    // THE SCHEMA THE AUTH-DELG QUERY SERVICE PUBLISHES, MET BY THIS HOST'S
+    // COMPILER (pql.rs) AND BY THE TEXTS [`verifiers_asked`] SENDS.
+    //
+    // The service's own test writes two files, and both are READ FROM THE
+    // TREE here, so that a schema or a text that changes there is met here
+    // with no copy to forget:
+    //   packages/system/AuthDelegate/schema.bin
+    //       what `GET /pql-schema` answers
+    //   packages/system/AuthDelegate/test/vectors/owner-pql.json
+    //       for each of the five texts sent to the service: the request
+    //       the text compiles to, and the whole answer of the service
+    // The browser's host is held to the same two files
+    // (packages/user/Supervisor/ui/src/host/auth-delg-schema.test.ts).
+    mod the_auth_delg_schema {
+        use super::*;
+        use crate::pql::{compile, published, Answer, Compiled, Text};
+        use serde_json::{json, Value};
+
+        const HELD: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/system/AuthDelegate"
+        );
+
+        /// A case of the held file: which of the five texts it is, the
+        /// names it asks for, the text, and its request and answer in hex.
+        struct Case {
+            shape: String,
+            accounts: Vec<String>,
+            query: String,
+            request: String,
+            answer: String,
+        }
+
+        fn held() -> Vec<Case> {
+            let file = std::fs::read(format!("{HELD}/test/vectors/owner-pql.json")).unwrap();
+            let file: Value = serde_json::from_slice(&file).unwrap();
+            let text = |case: &Value, member: &str| case[member].as_str().unwrap().to_string();
+            let names = |case: &Value| -> Vec<String> {
+                let names = case["accounts"].as_array().unwrap().iter();
+                names
+                    .map(|name| name.as_str().unwrap().to_string())
+                    .collect()
+            };
+            let cases = file["cases"].as_array().unwrap().iter();
+            cases
+                .map(|case| Case {
+                    shape: text(case, "shape"),
+                    accounts: names(case),
+                    query: text(case, "query"),
+                    request: text(case, "request"),
+                    answer: text(case, "answer"),
+                })
+                .collect()
+        }
+
+        fn case(shape: &str) -> Case {
+            held().into_iter().find(|case| case.shape == shape).unwrap()
+        }
+
+        /// `text` compiled against the held schema. A text that does not
+        /// compile fails the test with the compiler's words.
+        fn compiled(text: &str) -> Compiled {
+            let schema = std::fs::read(format!("{HELD}/schema.bin")).unwrap();
+            let schema = published(&schema).expect("the held file is a schema");
+            match compile(&schema, text) {
+                Ok(Text::Compiled(compiled)) => compiled,
+                Ok(Text::Answered(_)) => panic!("{text}: answered from the schema"),
+                Err(why) => panic!("{text}: {why}"),
+            }
+        }
+
+        #[test]
+        fn the_held_file_has_the_five_texts_one_of_each_shape() {
+            let shapes: Vec<String> = held().into_iter().map(|case| case.shape).collect();
+            assert_eq!(shapes, ["a", "b", "c", "d", "e"]);
+        }
+
+        /// What this host posts for each text is the held request, byte
+        /// for byte (as hex text: a failure shows where two differ).
+        #[test]
+        fn each_text_compiles_to_the_held_request() {
+            let (made, held): (Vec<_>, Vec<_>) = held()
+                .into_iter()
+                .map(|case| {
+                    let body = hex_text(&compiled(&case.query).body);
+                    ((case.shape.clone(), body), (case.shape, case.request))
+                })
+                .unzip();
+            assert_eq!(made, held);
+        }
+
+        /// The file's rule lines, as values: an account's owner and the
+        /// auth service of that owner; `None`: it has no owner.
+        fn said(account: &str) -> Option<(&'static str, &'static str)> {
+            match account {
+                "alice" => Some(("bob", "auth-sig")),
+                "carol" => Some(("alice", "auth-delg")),
+                "bob" | "nobody" => None,
+                other => panic!("the rule lines say nothing of {other}"),
+            }
+        }
+
+        /// Under which name each shape's text asks for its `n`th account's
+        /// owner, and for the auth service of that owner.
+        fn named(shape: &str, n: usize) -> (String, Option<String>) {
+            match shape {
+                "a" => ("owner".to_string(), Some("ownerAuth".to_string())),
+                "b" => (format!("o{n}"), Some(format!("a{n}"))),
+                "c" | "e" => ("owner".to_string(), None),
+                "d" => (format!("a{n}"), None),
+                other => panic!("the held file has no shape {other}"),
+            }
+        }
+
+        /// The GraphQL answer to a case's text, by the rule lines: a field
+        /// for each name asked.
+        fn answer_of(case: &Case) -> Value {
+            let mut data = serde_json::Map::new();
+            for (n, account) in case.accounts.iter().enumerate() {
+                let (owner, owner_auth) = named(&case.shape, n);
+                let said = said(account);
+                let record = said.map_or(Value::Null, |(owner, _)| json!({ "owner": owner }));
+                data.insert(owner, record);
+                if let Some(owner_auth) = owner_auth {
+                    data.insert(
+                        owner_auth,
+                        said.map_or(Value::Null, |(_, auth)| json!(auth)),
+                    );
+                }
+            }
+            json!({ "data": data })
+        }
+
+        /// What this host hands back for each held answer is the GraphQL
+        /// answer the rule lines describe.
+        #[test]
+        fn each_held_answer_is_read_as_the_rule_lines_say() {
+            let (read, said): (Vec<_>, Vec<_>) = held()
+                .into_iter()
+                .map(|case| {
+                    let json = match compiled(&case.query).answer(&unhex(&case.answer)) {
+                        Ok(Answer::Json(json)) => json,
+                        Ok(Answer::OtherSchema) => panic!("text {}: other definitions", case.shape),
+                        Err(why) => panic!("text {}: {why}", case.shape),
+                    };
+                    let read: Value = serde_json::from_slice(&json).unwrap();
+                    let said = answer_of(&case);
+                    ((case.shape.clone(), read), (case.shape, said))
+                })
+                .unzip();
+            assert_eq!(read, said);
+        }
+
+        /// What [`verifiers_asked`] asks `auth-delg` for `app`, in order, on
+        /// a chain where `root` owns every account under `auth-delg` and
+        /// one package of root's installs `installs`.
+        async fn asked_of_auth_delg(app: &str, installs: &[&str]) -> Vec<String> {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let ask = |service: &'static str, query: String| {
+                let answer: Result<Value> = Ok(match service {
+                    "packages" => json!({ "installed": {
+                        "edges": [{ "node": {
+                            "owner": "root",
+                            "accounts": installs,
+                            "services": installs
+                        } }],
+                        "pageInfo": { "hasNextPage": false }
+                    } }),
+                    "auth-delg" => {
+                        asked.borrow_mut().push(query);
+                        json!({ "owner": { "owner": "root" } })
+                    }
+                    _ => json!({ "getAccount": { "authService": "auth-delg" } }),
+                });
+                async move { answer }
+            };
+            verifiers_asked(ask, app).await.unwrap();
+            asked.into_inner()
+        }
+
+        /// The text this host asks an app's owner with is the held text c.
+        #[tokio::test]
+        async fn an_apps_owner_is_asked_with_the_held_text_c() {
+            let case = case("c");
+            let asked = asked_of_auth_delg(&case.accounts[0], &[]).await;
+            assert_eq!(asked, [case.query]);
+        }
+
+        /// The text this host asks the owners of a package's services with
+        /// is the held text d, with the held names in the places of the
+        /// services'. The host asks about the services ONE package
+        /// installs beside the app: each once, in the order of their
+        /// numbers. The held text asks about four names over and over. So
+        /// the package here installs as many services as the held text has
+        /// names, and the text the host makes is compared with the held one
+        /// after each service's name in it is swapped for the held name of
+        /// the same place.
+        #[tokio::test]
+        async fn a_packages_services_owners_are_asked_with_the_held_text_d() {
+            let case = case("d");
+            let letters = ["a", "b", "c", "d", "e", "f", "g", "h"];
+            let names: Vec<String> = (0..case.accounts.len())
+                .map(|n| format!("svc{}{}", letters[n / 8], letters[n % 8]))
+                .collect();
+            let mut installs = vec!["shop"];
+            installs.extend(names.iter().map(String::as_str));
+            // (The app's own owner first; the text after it is the one of the services.)
+            let asked = asked_of_auth_delg("shop", &installs).await;
+            let mut services: Vec<AccountNumber> = names.iter().map(|name| number(name)).collect();
+            services.sort();
+            let made = services.iter().zip(&case.accounts).fold(
+                asked.get(1).cloned().unwrap_or_default(),
+                |text, (service, held)| {
+                    text.replacen(&format!("\"{service}\""), &format!("\"{held}\""), 1)
+                },
+            );
+            assert_eq!(made, case.query);
+        }
+    }
+
     /// Hashed, as every name of 24 characters is.
     const LONG: &str = "abcdefghijklmnopqrstuvwx";
 
@@ -7921,6 +8340,369 @@ pub(crate) mod tests {
         (driver, plugin, one, two, home)
     }
 
+    // -----------------------------------------------------------------
+    // A pair that keeps itself going through the host
+
+    /// The app of such a pair, played.
+    pub(crate) const PAIR: &str = "pair";
+
+    /// The turns of one burst ([`Driver::settle`]): the broker's figure.
+    const BURST: u64 = psibase_broker::broker::MAX_IN_A_PASS as u64;
+
+    /// AN APP'S PLUGIN AND VIEW THAT KEEP EACH OTHER GOING THROUGH THE
+    /// HOST, played: the plugin answers each read and says an event with
+    /// it, and the view, run outside the broker for a terminal, reads
+    /// again at each event. One read, its answer and the event are one
+    /// turn of [`Driver::settle`], and no turn is the last. THE PAIR HAS
+    /// AN END OF ITS OWN: no read is made once `most` events came, so that
+    /// a case in which nothing else ends the pair ends too, and says so.
+    #[derive(Clone)]
+    pub(crate) struct Pair {
+        most: u64,
+        /// The number of each event the view was handed, as they came.
+        events: std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
+        /// Said when the last of them came.
+        over: std::rc::Rc<tokio::sync::Notify>,
+    }
+
+    impl Pair {
+        /// The pair under `driver`, its view on the terminal `seat`: it
+        /// goes round from the driver's next turn.
+        pub(crate) fn goes_round(driver: &mut Driver, seat: SeatId, most: u64) -> Pair {
+            let pair = Pair {
+                most,
+                events: Default::default(),
+                over: Default::default(),
+            };
+            assert!(driver
+                .broker
+                .add_plugin(PAIR, Box::new(PairPlugin { said: 0 })));
+            driver.open_view(seat, PAIR, Box::new(PairView(pair.clone())));
+            pair
+        }
+
+        /// How often the pair went round: the events its view was handed.
+        pub(crate) fn rounds(&self) -> u64 {
+            self.events.borrow().len() as u64
+        }
+
+        /// The pair's own end came.
+        async fn ended(&self) {
+            self.over.notified().await
+        }
+    }
+
+    struct PairPlugin {
+        said: u64,
+    }
+
+    impl psibase_broker::ModuleIo for PairPlugin {
+        fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+            // (Only a read is answered: not its login, not an answer.)
+            if envelope.request == 0 || envelope.in_reply_to.is_some() {
+                return Ok(vec![]);
+            }
+            self.said += 1;
+            Ok(vec![
+                Envelope {
+                    instance: envelope.instance,
+                    in_reply_to: Some(envelope.request),
+                    method: psibase_client_plugin::envelope::OK.to_string(),
+                    ..Envelope::default()
+                },
+                Envelope {
+                    instance: envelope.instance,
+                    to: VIEWS.to_string(),
+                    method: "changed".to_string(),
+                    body: psio::to_pssz(&self.said),
+                    ..Envelope::default()
+                },
+            ])
+        }
+    }
+
+    struct PairView(Pair);
+
+    impl psibase_broker::ModuleIo for PairView {
+        fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+            let Pair { most, events, over } = &self.0;
+            match (envelope.in_reply_to, envelope.method.as_str()) {
+                // (Its first read is made when it is started.)
+                (None, psibase_client_plugin::envelope::LOGIN) => {}
+                (None, "changed") => {
+                    let number =
+                        psio::from_pssz::<u64>(&envelope.body).map_err(|e| anyhow!("{e}"))?;
+                    events.borrow_mut().push(number);
+                    if events.borrow().len() as u64 == *most {
+                        over.notify_one();
+                    }
+                }
+                _ => return Ok(vec![]),
+            }
+            let came = events.borrow().len() as u64;
+            if came >= *most {
+                return Ok(vec![]);
+            }
+            Ok(vec![Envelope {
+                instance: envelope.instance,
+                request: came + 1,
+                to: PAIR.to_string(),
+                method: "read".to_string(),
+                ..Envelope::default()
+            }])
+        }
+    }
+
+    /// ONE BURST OF A PAIR THAT GOES ROUND IS THE BROKER'S MOST OF A PASS
+    /// IN TURNS, AND IT SAYS THAT WORK IS LEFT. The figure is the
+    /// broker's, by its name: psicl has none of its own.
+    ///
+    /// FAULTS CAUGHT: the count left out of the burst (it carries until
+    /// the pair's own end, and then says no work is left); a figure of
+    /// psicl's own in the broker's place (half of it).
+    #[tokio::test]
+    async fn a_burst_of_a_pair_that_goes_round_is_the_brokers_most_of_a_pass_and_leaves_work() {
+        let (mut driver, _plugin, _home) = a_driver("pair-burst", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let pair = Pair::goes_round(&mut driver, 1, 8 * BURST);
+        // (The first burst begins with the modules' start.)
+        driver.settle();
+        let before = pair.rounds();
+        assert!(
+            driver.settle(),
+            "a burst of a pair that goes round says that no work is left"
+        );
+        assert_eq!(pair.rounds() - before, BURST);
+    }
+
+    /// A STEP WHOSE FIRST BURST LEFT WORK CARRIES THAT BURST ALONE, AND
+    /// SAYS THAT WORK IS LEFT. The next step's first burst goes on from
+    /// there, and whoever steps the driver has come round in between.
+    ///
+    /// FAULTS CAUGHT: a second burst carried in such a step (the pair
+    /// goes round twice the figure in it); the step saying only whether
+    /// it handled something (`false` here, which its caller takes for
+    /// nothing having happened).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_left_work_carries_that_burst_alone_and_says_so() {
+        let (mut driver, _plugin, _home) = a_driver("pair-step", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let pair = Pair::goes_round(&mut driver, 1, 8 * BURST);
+        // (The first burst begins with the modules' start.)
+        driver.settle();
+        let before = pair.rounds();
+        let left = driver.step(Duration::ZERO).await;
+        assert_eq!((left, pair.rounds() - before), (true, BURST));
+    }
+
+    /// A PAIR THAT GOES ROUND ENDS WHERE ITS VIEW IS STARTED AGAIN: what
+    /// the view that ran asked and sent is dropped with it
+    /// (`Views::start`), and the plugin is asked nothing more. (A terminal
+    /// has no other close of one view: a view that is left for another
+    /// stays open behind it.)
+    ///
+    /// FAULT CAUGHT: the new start left out where a view runs there.
+    #[tokio::test]
+    async fn a_pair_that_goes_round_ends_where_its_view_is_started_again() {
+        let (mut driver, _plugin, _home) = a_driver("pair-again", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        Pair::goes_round(&mut driver, 1, 8 * BURST);
+        driver.settle();
+        // (The app's view on that terminal anew: one that reads nothing.)
+        driver.open_view(1, PAIR, Box::new(Fake::default()));
+        assert!(
+            !driver.settle(),
+            "the pair goes on though its view was started again"
+        );
+    }
+
+    /// A PAIR THAT GOES ROUND ENDS WHEN ITS TERMINAL LEAVES: the
+    /// terminal's views are over with it ([`Driver::detach`]).
+    ///
+    /// FAULT CAUGHT: the terminal's views not ended where it detaches.
+    #[tokio::test]
+    async fn a_pair_that_goes_round_ends_when_its_terminal_leaves() {
+        let (mut driver, _plugin, _home) = a_driver("pair-left", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        Pair::goes_round(&mut driver, 1, 8 * BURST);
+        driver.settle();
+        driver.detach(1);
+        assert!(
+            !driver.settle(),
+            "the pair goes on though its terminal left"
+        );
+    }
+
+    /// WHAT A TERMINAL HEARD DOES NOT GROW FROM BURST TO BURST. Every
+    /// event of a plugin's is every terminal's to hear, and is kept for
+    /// it until it takes it ([`Driver::heard`]). A terminal takes it at
+    /// each of its turns, and its turn comes after each step of the
+    /// driver (`tui::App::after`): stepped and taken so here, a terminal
+    /// is never kept more than one step said, however long the pair goes
+    /// round. AND ONE STEP SAYS LESS THAN TWO BURSTS: where its first
+    /// burst carried anything, that burst alone (so at each step of this
+    /// pair until its end); where it carried nothing, the one burst
+    /// after what the step handled.
+    ///
+    /// FAULT CAUGHT: the count left out of the burst (the first step
+    /// carries the pair to its own end, and the terminal is kept all of
+    /// it at once).
+    #[tokio::test]
+    async fn what_a_terminal_heard_of_a_pair_that_goes_round_does_not_grow_from_burst_to_burst() {
+        let (mut driver, _plugin, _home) = a_driver("pair-heard", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let pair = Pair::goes_round(&mut driver, 1, 16 * BURST);
+        let mut most_kept = 0;
+        for _ in 0..64 {
+            if pair.rounds() == pair.most {
+                break;
+            }
+            driver.step(Duration::ZERO).await;
+            most_kept = most_kept.max(driver.terminals[&1].heard.len() as u64);
+            let _ = driver.heard(1);
+        }
+        assert!(
+            most_kept <= 2 * BURST,
+            "a terminal was kept {most_kept} events at once"
+        );
+    }
+
+    /// A CHAIN LONGER THAN A BURST ARRIVES WHOLE AND IN ORDER, AND THE
+    /// DRIVER IS AT REST AFTER IT. The driver is stepped as a loop steps
+    /// it, with no limit, again and again: where a burst left work the
+    /// step waits for nothing, so the chain goes on with nothing from
+    /// outside; nothing of it is cut, refused or handed over out of its
+    /// turn; and when it is over the step waits, and nothing wakes the
+    /// loop. (The chain: a pair whose own end comes in its fourth burst.)
+    ///
+    /// FAULTS CAUGHT: the step's wait kept where its burst left work (the
+    /// chain stops after its first burst: nothing comes that ends the
+    /// wait); the step giving the thread up where no work is left (the
+    /// loop turns without end).
+    #[tokio::test]
+    async fn a_chain_longer_than_a_burst_arrives_whole_and_in_order_and_the_driver_rests_after_it()
+    {
+        let (mut driver, _plugin, _home) = a_driver("pair-chain", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let most = 3 * BURST + 7;
+        let pair = Pair::goes_round(&mut driver, 1, most);
+        let (stepped, polls) = Polled::of(async move {
+            loop {
+                driver.step(NO_LIMIT).await;
+            }
+        });
+        let outside = async {
+            let _stepped = tokio::task::spawn_local(stepped);
+            let whole = tokio::time::timeout(Duration::from_secs(20), pair.ended()).await;
+            let came = pair.events.borrow().clone();
+            assert!(
+                whole.is_ok() && came == (1..=most).collect::<Vec<u64>>(),
+                "{} of {most} events came (the last: {:?})",
+                came.len(),
+                came.last()
+            );
+            assert!(
+                at_rest(&polls).await,
+                "the driver's loop turns with no work left"
+            );
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// What `doing` comes to AT ITS FIRST POLL; none: it waits for
+    /// something there. (No clock is read and no time passes: whether a
+    /// step waits is seen from what one poll of it answers.)
+    pub(crate) async fn at_its_first_poll<F: std::future::Future>(doing: F) -> Option<F::Output> {
+        let mut doing = std::pin::pin!(doing);
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(match doing.as_mut().poll(cx) {
+                std::task::Poll::Ready(came) => Some(came),
+                std::task::Poll::Pending => None,
+            })
+        })
+        .await
+    }
+
+    /// A STEP WHOSE FIRST BURST CARRIED A CHAIN TO ITS END WAITS FOR
+    /// NOTHING, AND SAYS SO. The chain is a burst and a little long. One
+    /// burst is carried as a terminal's turn carries it, and leaves work;
+    /// then the driver is stepped ONCE, with no limit. That step's own
+    /// first burst carries the rest and leaves none: nothing comes after
+    /// it that ends a wait, and what it brought is the stepper's to look
+    /// at. The step is over at its first poll, and says `true`.
+    ///
+    /// FAULTS CAUGHT: the step waiting wherever its first burst left no
+    /// work (it is not over at its first poll); the count left out of
+    /// the burst (the one before the step leaves no work).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_carried_a_chain_to_its_end_waits_for_nothing() {
+        let (mut driver, _plugin, _home) = a_driver("chain-end", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let most = BURST + 7;
+        let pair = Pair::goes_round(&mut driver, 1, most);
+        assert!(
+            driver.settle(),
+            "a burst of a chain longer than it says that no work is left"
+        );
+        let stepped = at_its_first_poll(driver.step(NO_LIMIT)).await;
+        assert_eq!((stepped, pair.rounds()), (Some(true), most));
+    }
+
+    /// A STEP WHOSE FIRST BURST ONLY CARRIED WHAT WAITED IN THE BROKER
+    /// WAITS FOR NOTHING EITHER, AND TELLS THE TIME. The plugin is handed
+    /// something between two bursts (the host pokes it) and says an event
+    /// to whoever listens outside the modules; no burst follows before
+    /// the step. The step's first turn carries the event out and hands
+    /// the host no call: nothing moved here, and the burst has still
+    /// brought something. The step is over at its first poll, and says
+    /// `true`. AND A REQUEST FROM OUTSIDE WHOSE TIME CAME IS ENDED IN
+    /// THAT STEP, in the broker's words: a step that waits for nothing
+    /// tells the broker the time as every other does.
+    ///
+    /// FAULTS CAUGHT: the broker not asked whether it has something to
+    /// carry (the burst says it carried nothing, and the step waits); the
+    /// time not told in a step whose burst carried something and left no
+    /// work (the request is not ended in it).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_only_carried_what_waited_in_the_broker_waits_for_nothing() {
+        use psibase_broker::broker::REQUEST_TIMEOUT_MS;
+        let (mut driver, plugin, _home) = a_driver("queued", false);
+        driver.broker.listen("shop");
+        // (A request from outside, which the plugin does not answer.)
+        let asked = driver.broker.request_as(
+            &psibase_client_plugin::envelope::view_address("shop"),
+            "shop",
+            "buy",
+            vec![],
+        );
+        driver.settle();
+        driver.ahead_ms += REQUEST_TIMEOUT_MS + 1;
+        plugin.will_say(Envelope {
+            instance: plugin.instance(),
+            to: VIEWS.to_string(),
+            method: "changed".to_string(),
+            ..Envelope::default()
+        });
+        driver.broker.notify("shop", "poke", vec![]);
+        let stepped = at_its_first_poll(driver.step(NO_LIMIT)).await;
+        let came: Vec<(Option<u64>, String)> = driver
+            .broker
+            .take_outside()
+            .into_iter()
+            .map(|message| (message.in_reply_to, message.method))
+            .collect();
+        assert_eq!(
+            (stepped, came),
+            (
+                Some(true),
+                vec![
+                    (None, "changed".to_string()),
+                    (Some(asked), ERROR.to_string())
+                ]
+            )
+        );
+    }
+
     /// `seat`'s view asks its plugin something (the view's number 7);
     /// the plugin's number for that request.
     pub(crate) fn the_view_asks(
@@ -8088,6 +8870,79 @@ pub(crate) mod tests {
             left.kind() == kind::NEEDS_USER && left.is_no_terminal(),
             "{}",
             left.text()
+        );
+    }
+
+    /// A TERMINAL'S LEAVING COMES BACK THOUGH A PLUGIN ASKS AGAIN EACH
+    /// TIME ITS QUESTION ENDS, and the question asked after the terminal
+    /// left is refused in the words the one it left open is. The plugin,
+    /// played, serves a request of the terminal's view and asks the
+    /// person; whenever a question of its own is refused it asks the same
+    /// again. IT HAS AN END OF ITS OWN (`most` questions, three bursts of
+    /// them), so that a leaving that lasts as long as the plugin asks
+    /// ends too, and says so.
+    ///
+    /// FAULTS CAUGHT: the terminal's questions decided while it is still
+    /// there, with a burst after each (every new question is put before
+    /// the terminal that leaves, and the plugin asks to its own end); a
+    /// question asked after its terminal left refused in a script's
+    /// words (the second refusal reads "declined", a person's own no).
+    #[tokio::test]
+    async fn a_terminals_leaving_comes_back_though_a_plugin_asks_again_each_time_it_is_refused() {
+        const AGAIN: &str = "again";
+        let most = 3 * BURST;
+        let (mut driver, _plugin, _home) = a_driver("ask-again", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let (counted, kept) = (asked.clone(), told.clone());
+        let mut serving = None;
+        let plugin = Acting::of(move |instance, heard: &Envelope| {
+            match (heard.in_reply_to, heard.method.as_str()) {
+                // The view's request: what the plugin serves from now on.
+                (None, "buy") => serving = Some(heard.request),
+                // A question of its own was refused. (What the first two
+                // were told is kept.)
+                (Some(_), ERROR) => {
+                    if kept.borrow().len() < 2 {
+                        let words = psio::from_pssz::<String>(&heard.body).unwrap_or_default();
+                        kept.borrow_mut().push(words);
+                    }
+                }
+                _ => return vec![],
+            }
+            if counted.get() == most {
+                return vec![];
+            }
+            counted.set(counted.get() + 1);
+            let question = host::Question {
+                title: "Really?".to_string(),
+                text: "buy it".to_string(),
+                choices: vec!["Yes".to_string(), "No".to_string()],
+            };
+            vec![to_the_host(
+                instance,
+                serving,
+                counted.get(),
+                "ask",
+                psio::to_pssz(&(question,)),
+            )]
+        });
+        assert!(driver.broker.add_plugin(AGAIN, Box::new(plugin)));
+        let view = Fake::default();
+        driver.open_view(1, AGAIN, Box::new(view.clone()));
+        driver.settle();
+        view.will_send(AGAIN, 7, "buy", b"");
+        driver.tell_view(1, AGAIN, "poke", vec![]);
+        driver.settle();
+        let open = driver.question(1).is_some();
+        driver.detach(1);
+        let told = told.borrow();
+        assert_eq!(
+            (open, asked.get() < most, told.len(), told.get(1)),
+            (true, true, 2, told.first()),
+            "the plugin asked {} times of at most {most}",
+            asked.get()
         );
     }
 
@@ -8304,7 +9159,7 @@ pub(crate) mod tests {
         id[..4].copy_from_slice(&7u32.to_be_bytes());
         psibase::SigningHead::of_block(
             7,
-            &id,
+            &id.into(),
             TimePointSec::from_ticks(1_800_000_000),
             psibase::claim_gas::DEFAULT_PAIR,
         )
@@ -8638,7 +9493,7 @@ pub(crate) mod tests {
             );
             // THE KEY'S CLAIM names the checker the account's record holds
             // beside that key, which is not the default one of its type.
-            let claims: Vec<([u8; 32], Vec<u8>)> = stated
+            let claims: Vec<(psibase::Checksum256, Vec<u8>)> = stated
                 .claims
                 .iter()
                 .map(|claim| {
@@ -8719,7 +9574,7 @@ pub(crate) mod tests {
                 crate::checker::tests::record_holding(&key, "code B"),
                 crate::checker::tests::record_holding(&key, "code A"),
                 crate::checker::tests::record(
-                    crate::checker::tests::pair_hash(&key, [0; 32]),
+                    crate::checker::tests::pair_hash(&key, [0; 32].into()),
                     crate::checker::tests::pair(&another, "code A"),
                     Vec::new(),
                 ),
@@ -8786,7 +9641,7 @@ pub(crate) mod tests {
     fn first_claims(
         requests: &std::sync::Mutex<Vec<Vec<u8>>>,
         spki: &[u8],
-    ) -> Vec<([u8; 32], bool)> {
+    ) -> Vec<(psibase::Checksum256, bool)> {
         requests
             .lock()
             .unwrap()
@@ -8837,7 +9692,7 @@ pub(crate) mod tests {
                 // (The first: her key is the owner key, with nothing beside
                 // it; the active key is another, with its checker.)
                 crate::checker::tests::record(
-                    crate::checker::tests::pair_hash(&key, [0; 32]),
+                    crate::checker::tests::pair_hash(&key, [0; 32].into()),
                     crate::checker::tests::pair(&another, "code A"),
                     Vec::new(),
                 ),
@@ -8996,7 +9851,7 @@ pub(crate) mod tests {
     async fn alice_who_has_no_record_signs(
         name: &str,
         checkers: Vec<NodeSays>,
-    ) -> (Vec<([u8; 32], bool)>, Vec<String>, Vec<String>) {
+    ) -> (Vec<(psibase::Checksum256, bool)>, Vec<String>, Vec<String>) {
         let (mut driver, shop, _one, _two, home) = two_terminals(name);
         let mall = a_mall(&mut driver);
         alice_can_sign(&mut driver, &home);
@@ -9263,7 +10118,7 @@ pub(crate) mod tests {
         /// What was pushed so far: of each transaction, every claim (the
         /// 32 bytes it names its checker by, as they are packed, and its
         /// data), and every proof after the key's signature.
-        fn pushed(&self) -> Vec<(Vec<([u8; 32], Vec<u8>)>, Vec<Vec<u8>>)> {
+        fn pushed(&self) -> Vec<(Vec<(psibase::Checksum256, Vec<u8>)>, Vec<Vec<u8>>)> {
             self.requests
                 .lock()
                 .unwrap()
@@ -9340,7 +10195,7 @@ pub(crate) mod tests {
     async fn evidence_is_pushed_with_the_hash_of_the_code_its_account_holds() {
         use crate::checker::tests::{code_row, hash, hex, made_up, A_HASH};
         let other = made_up("other code");
-        let rows = [code_row(A_HASH, 0), code_row(&hex(&other), 0)];
+        let rows = [code_row(A_HASH, 0), code_row(&hex(&other[..]), 0)];
         let mut shop = a_shop("evidence-id", her_key_alone, vec![code_says(&rows)]).await;
         let answered = shop
             .sends_with(7, 71, vec![a_piece("shop", 7), a_piece("shop+255", 5)])
@@ -9371,7 +10226,7 @@ pub(crate) mod tests {
         use crate::checker::tests::{code_row, hex, made_up, A_HASH};
         let rows = [
             code_row(A_HASH, 0),
-            code_row(&hex(&made_up("other code")), 0),
+            code_row(&hex(&made_up("other code")[..]), 0),
         ];
         let mut shop = a_shop("evidence-once", her_key_alone, vec![code_says(&rows)]).await;
         let pieces = vec![
@@ -9393,7 +10248,7 @@ pub(crate) mod tests {
         use crate::checker::tests::{code_row, hex, made_up, A_HASH};
         let rows = [
             code_row(A_HASH, 0),
-            code_row(&hex(&made_up("other code")), 0),
+            code_row(&hex(&made_up("other code")[..]), 0),
         ];
         let mut shop = a_shop("evidence-query", her_key_alone, vec![code_says(&rows)]).await;
         let pieces = vec![
@@ -9421,12 +10276,12 @@ pub(crate) mod tests {
         let newer = made_up("newer code");
         let codes = vec![
             code_says(&[code_row(A_HASH, 0)]),
-            code_says(&[code_row(&hex(&newer), 0)]),
+            code_says(&[code_row(&hex(&newer[..]), 0)]),
         ];
         let mut shop = a_shop("evidence-anew", her_key_alone, codes).await;
         shop.sends_with(7, 71, vec![a_piece("shop", 7)]).await;
         shop.sends_with(8, 72, vec![a_piece("shop", 7)]).await;
-        let named: Vec<[u8; 32]> = shop
+        let named: Vec<psibase::Checksum256> = shop
             .pushed()
             .iter()
             .map(|(claims, _)| claims.last().unwrap().0)
@@ -9559,7 +10414,7 @@ pub(crate) mod tests {
                 vec![pair(&pem(&r1(0x22)), "code B")],
             )]
         };
-        let copy = code_says(&[code_row(&hex(&made_up("code B")), 0)]);
+        let copy = code_says(&[code_row(&hex(&made_up("code B")[..]), 0)]);
         let mut shop = a_shop("evidence-stored-code", once, vec![copy]).await;
         let told = shop.sends_with(7, 71, vec![a_piece("shop", 7)]).await;
         assert_eq!(
@@ -9969,8 +10824,8 @@ pub(crate) mod tests {
         let (mut driver, shop, _one, _two, home) = two_terminals("unasked-left");
         let mall = a_mall(&mut driver);
         let fuel = Fake::default();
-        assert!(driver.broker.add_plugin("vserver", Box::new(fuel.clone())));
-        driver.broker.set_fuel_app("vserver");
+        assert!(driver.broker.add_plugin("bank", Box::new(fuel.clone())));
+        driver.broker.set_fuel_app("bank");
         driver.settle();
         alice_can_sign(&mut driver, &home);
         let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
@@ -10035,7 +10890,7 @@ pub(crate) mod tests {
             method: OK.to_string(),
             ..Envelope::default()
         });
-        driver.broker.notify("vserver", "poke", vec![]);
+        driver.broker.notify("bank", "poke", vec![]);
         driver.settle();
         assert_eq!(refusal(&mall, 13), NO_LONGER_OPEN);
         nothing_was_signed(&driver);
@@ -10661,18 +11516,18 @@ pub(crate) mod tests {
         switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
         assert_eq!(judged(&driver, &with_fuel(0), &[EX]), Ok(1));
         assert_eq!(
-            judged(&driver, &with_fuel(2), &["tokens", "vserver", EX]),
+            judged(&driver, &with_fuel(2), &["tokens", "bank", EX]),
             Err(needs_fuel.to_string())
         );
         assert_eq!(
-            judged(&driver, &with_fuel(1), &["vserver", EX]),
+            judged(&driver, &with_fuel(1), &["bank", EX]),
             Err(needs_fuel.to_string())
         );
         // Said from the broker's count alone, before the switch is read: with the switch off it is still
         // what the plugin is told.
         switches(&driver).set(EX, false, None, 2).unwrap();
         assert_eq!(
-            tried(&mut driver, with_fuel(2), &["tokens", "vserver", EX]),
+            tried(&mut driver, with_fuel(2), &["tokens", "bank", EX]),
             not_sent(needs_fuel)
         );
     }

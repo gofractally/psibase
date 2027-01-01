@@ -88,7 +88,7 @@ const TEAM = (() => {
 })();
 const MATE = `mt${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
 const tag = `[${ENGINE} ${VIEW}]`;
-const { P, fuel } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host });
+const { P } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host });
 
 let failed = 0, passed = 0;
 const reds = [];
@@ -324,11 +324,8 @@ await step(`1. ${NAME} signs up by the host's invitation and is in Home`, async 
     // THE SHARED ACCOUNT of steps 7a and 7b, made now on the chain (its own socket lets a walk act as an account of the
     // walk's): MATE, an account of the walk's own, makes it and is its one member, and the person is INVITED. They are
     // no member until they accept, which only they can do: step 7a. Nothing of it is pressed here.
-    // (Fuel: MATE pays for what it sends; the shared account is given it as it was before.)
     P(["create", "-i", MATE]);
-    fuel(MATE);
     P(["push", "-"], JSON.stringify([{ sender: MATE, service: "auth-multi", method: "newAccount", data: { name: TEAM, needed: 1, control: 1, invited: [{ person: NAME, level: 3 }] } }]));
-    fuel(TEAM);
     return `in Home: ${kindOf(NAME)}; ${MATE} made the shared account ${TEAM} on the chain and invited ${NAME}`;
 });
 

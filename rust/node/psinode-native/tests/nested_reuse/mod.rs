@@ -642,7 +642,9 @@ impl Node {
         let bc = BlockContext::new_read_only(&self.system_context, revision.clone()).unwrap();
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         let id = psibase::sha256(trx.transaction.bytes());
-        bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap()
+        bc.signed_hash_of(trx.transaction.bytes(), &id)
+            .unwrap()
+            .into()
     }
 
     /// The action a node runs for claim `claim` of `trx` on this state:
@@ -655,7 +657,7 @@ impl Node {
         claim: usize,
     ) -> Action {
         let signed = self.signed_hash(revision, trx);
-        psibase::make_verify_for(trx, &signed, claim).unwrap()
+        psibase::make_verify_for(trx, &signed.into(), claim).unwrap()
     }
 
     /// [`verify_action_of`](Self::verify_action_of) the first claim.
@@ -726,12 +728,13 @@ impl Node {
         let bc = BlockContext::new_read_only(&self.system_context, revision.clone()).unwrap();
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         let before = claim_work().runs;
+        let tokens: Vec<psibase::Checksum256> = tokens.iter().copied().map(Into::into).collect();
         let (_traces, result) = bc.verify_proofs(
             trx.transaction.bytes(),
             &trx.proofs,
             None,
             None,
-            tokens,
+            &tokens,
             StatedGas::Held,
         );
         Checked {

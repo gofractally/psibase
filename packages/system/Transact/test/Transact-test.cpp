@@ -25,7 +25,6 @@
 #include <services/system/Transact.hpp>
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
-#include <services/system/VirtualServer.hpp>
 #include <services/test/AuthTest.hpp>
 #include <services/test/CheckerStub.hpp>
 #include <services/test/RemoveCode.hpp>
@@ -40,6 +39,7 @@
 #include <psio/json.hpp>
 #include <psio/json_value.hpp>
 #include <span>
+#include "PqlOnly.hpp"
 #include <cstdlib>
 #include <fcntl.h>
 #include <unistd.h>
@@ -4493,10 +4493,11 @@ TEST_CASE("Test transaction size")
       // a trace that is sent whole.
       //
       // What a root action is in the packed trace (`psio::to_pssz`), with
-      // `nop` actions of 8 bytes of arguments: its own trace; its entry in
-      // the argument of the billing service's `endTransaction` (one
-      // `StorageUsage` for every root action: gofractally/psibase#2445);
-      // and what `transact` records for each action it runs.
+      // `nop` actions of 8 bytes of arguments: its own trace, and what
+      // `transact` records for each action it runs. (Where a chain names
+      // a billing service there is its entry in the argument of that
+      // service's `endTransaction` too, one `StorageUsage` for every root
+      // action: gofractally/psibase#2445. This chain names none.)
       //
       // WHAT IS SENT WHOLE: a trace of at most 3,407,872 bytes (3.25 MiB),
       // packed. The limit is r-transact's (RTransact.cpp: maxFullTraceSize,
@@ -5209,6 +5210,13 @@ namespace
    }
 }  // namespace
 
+namespace
+{
+   // The billing stand-in of the cases further down (it is defined there,
+   // with its text): a new account, `biller`, with its code
+   AccountNumber addStandIn(DefaultTestChain& t);
+}  // namespace
+
 TEST_CASE("push_transaction at `block`: the reply carries the proof that the transaction is in "
           "that block")
 {
@@ -5217,7 +5225,15 @@ TEST_CASE("push_transaction at `block`: the reply carries the proof that the tra
    // different lengths in one tree
    const int        count = GENERATE(1, 2, 3, 5, 9);
    DefaultTestChain t;
-   const auto       trxs = accountMakers(t, count);
+   // A BILLING SERVICE IS NAMED HERE, the stand-in. A transaction has
+   // subjective data only where a billing service started it (the answer
+   // of the clock that its end is told of, as the block records it), and
+   // the default chain names none: without this the proof below would
+   // hold no subjective bytes to change. The stand-in says yes to the
+   // queue, so what is pushed below is handed to the block.
+   const auto biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
+   const auto trxs = accountMakers(t, count);
    // One block for all of them: left to itself the tester ends the open
    // block at every request, which would give each transaction its own
    t.setAutoBlockStart(false);
@@ -5276,8 +5292,12 @@ TEST_CASE("push_transaction at `block`: the reply carries the proof that the tra
       CHECK(!changed([](InclusionProof& p) { p.header[p.header.size() / 2] ^= 1; }));
       if (!proof.siblings.empty())
          CHECK(!changed([](InclusionProof& p) { p.siblings[p.siblings.size() / 2] ^= 1; }));
-      if (!proof.subjective.empty() && !proof.subjective[0].empty())
-         CHECK(!changed([](InclusionProof& p) { p.subjective[0][0] ^= 1; }));
+      // THE SUBJECTIVE DATA IS UNDER THE PROOF. There is some, because a
+      // billing service is named (the top of the case); a proof with none
+      // would leave the next line nothing to change.
+      REQUIRE(!proof.subjective.empty());
+      REQUIRE(!proof.subjective[0].empty());
+      CHECK(!changed([](InclusionProof& p) { p.subjective[0][0] ^= 1; }));
       CHECK(!changed([](InclusionProof& p) { p.subjective.push_back({}); }));
       auto otherId = id;
       otherId[0] ^= 1;
@@ -7484,6 +7504,113 @@ TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
    CHECK(takeApplied(t).size() == 2);
 }
 
+// THE BILLING SERVICE OF THE CASES BELOW IS A STAND-IN of 212 bytes, given
+// as its bytes (its text is beside them; their sha256 is
+// ebf61d1176bedb1cc39698bdda36a55f51f5e13888f3730c5423005b0dfd4561). It
+// takes every call. To the queue's `canPushTransaction` it answers one
+// byte, 1: yes, so while it is named the queue hands out what waits, and
+// a `next` that hands out nothing says something of the queue. To every
+// other call it answers one byte, 0, which for `startTransaction` is a
+// record of limits that names none. Called `endTransaction` it stores one
+// row of 100 bytes, the same row each time. A case gives the bytes to an
+// account of its own (`addStandIn`) and has the account `transact` name
+// it. (That the answer to the queue is yes is held by the case
+// "push_transaction at `block`: the reply carries the proof ...", whose
+// transactions wait in the queue while a stand-in is named.)
+namespace
+{
+   // (module
+   //   (import "env" "kvPut"
+   //     (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+   //   (import "env" "setRetval" (func $setRetval (param i32 i32)))
+   //   (memory (export "memory") 1)
+   //   (data (i32.const 16) "stored")
+   //   (data (i32.const 32) "\01")
+   //   (func (export "psibase_alloc") (param i32) (result i32)
+   //     (i32.const 1024))
+   //   (func (export "called")
+   //     (param $sender i64) (param $service i64) (param $method i64)
+   //     (param i32 i32)
+   //     ;; 751193765800050688 is the method `endTransaction`
+   //     (if (i64.eq (local.get $method) (i64.const 751193765800050688))
+   //       (then (drop (call $kvPut (i32.const 0) (i32.const 16)
+   //         (i32.const 6) (i32.const 256) (i32.const 100) (i32.const 0)))))
+   //     ;; 326819000312659968 is the method `canPushTransaction`: the answer
+   //     ;; to it is the byte at 32, which is 1; to any other call the byte
+   //     ;; at 900, which is 0
+   //     (if (i64.eq (local.get $method) (i64.const 326819000312659968))
+   //       (then (call $setRetval (i32.const 32) (i32.const 1)))
+   //       (else (call $setRetval (i32.const 900) (i32.const 1))))))
+   // clang-format off
+   const unsigned char storesInItsEnd[] = {
+       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1d, 0x04, 0x60,
+       0x06, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7e, 0x60, 0x02, 0x7f,
+       0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x05, 0x7e, 0x7e, 0x7e,
+       0x7f, 0x7f, 0x00, 0x02, 0x1d, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x05, 0x6b,
+       0x76, 0x50, 0x75, 0x74, 0x00, 0x00, 0x03, 0x65, 0x6e, 0x76, 0x09, 0x73,
+       0x65, 0x74, 0x52, 0x65, 0x74, 0x76, 0x61, 0x6c, 0x00, 0x01, 0x03, 0x03,
+       0x02, 0x02, 0x03, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x23, 0x03, 0x06,
+       0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0d, 0x70, 0x73, 0x69,
+       0x62, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02,
+       0x06, 0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x00, 0x03, 0x0a, 0x49, 0x02,
+       0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x41, 0x00, 0x20, 0x02, 0x42, 0x80,
+       0x80, 0x80, 0x80, 0x80, 0xd8, 0xb1, 0xb6, 0x0a, 0x51, 0x04, 0x40, 0x41,
+       0x00, 0x41, 0x10, 0x41, 0x06, 0x41, 0x80, 0x02, 0x41, 0xe4, 0x00, 0x41,
+       0x00, 0x10, 0x00, 0x1a, 0x0b, 0x20, 0x02, 0x42, 0x80, 0x80, 0xf0, 0x9b,
+       0xe3, 0x84, 0xc6, 0xc4, 0x04, 0x51, 0x04, 0x40, 0x41, 0x20, 0x41, 0x01,
+       0x10, 0x01, 0x05, 0x41, 0x84, 0x07, 0x41, 0x01, 0x10, 0x01, 0x0b, 0x0b,
+       0x0b, 0x12, 0x02, 0x00, 0x41, 0x10, 0x0b, 0x06, 0x73, 0x74, 0x6f, 0x72,
+       0x65, 0x64, 0x00, 0x41, 0x20, 0x0b, 0x01, 0x01};
+   // clang-format on
+   static_assert(sizeof(storesInItsEnd) == 212);
+
+   // A new account, `biller`, with the stand-in's code. Nobody has named
+   // it yet.
+   AccountNumber addStandIn(DefaultTestChain& t)
+   {
+      // (the stand-in's bytes name the two methods by their numbers)
+      REQUIRE(MethodNumber{"endTransaction"}.value == 751193765800050688ull);
+      REQUIRE(MethodNumber{"canPushTransaction"}.value == 326819000312659968ull);
+      auto       biller = t.addAccount("biller");
+      const auto stated = notCompressed(storesInItsEnd);
+      REQUIRE(t.from(biller)
+                  .to<SetCode>()
+                  .setCode(biller, 0, 0, stated.inflatedSize, stated.code)
+                  .succeeded());
+      return biller;
+   }
+
+   // The call of `method` at `service`, wherever it is in the trace
+   const ActionTrace* callOf(const ActionTrace& action, AccountNumber service, MethodNumber method)
+   {
+      if (action.action.service == service && action.action.method == method)
+         return &action;
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            if (auto* found = callOf(*below, service, method))
+               return found;
+      return nullptr;
+   }
+
+   // The methods `service` was called by in a trace, in the order of the
+   // calls
+   void methodsAt(const ActionTrace& action, AccountNumber service, std::vector<MethodNumber>& out)
+   {
+      if (action.action.service == service)
+         out.push_back(action.action.method);
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            methodsAt(*below, service, out);
+   }
+   std::vector<MethodNumber> methodsAt(const TransactionTrace& trace, AccountNumber service)
+   {
+      std::vector<MethodNumber> out;
+      for (const auto& action : trace.actionTraces)
+         methodsAt(action, service, out);
+      return out;
+   }
+}  // namespace
+
 // TRANSACT IS TOLD WHICH SERVICE BILLS (gofractally/psibase#3467). Its row
 // names the billing service's account, and no row means that nothing
 // bills. One action writes the row, `setBillingService`, with an account,
@@ -7509,9 +7636,8 @@ TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
 // `a_billing_service_sets_the_limits_of_a_transaction_it_was_started_with`
 // of rust/node/psinode-native/tests/system_services.rs.
 //
-// The chain is the default one, whose billing package names its own
-// service in its postinstall, as `transact`. The same rule is held for the
-// Rust build of the service, with which account is called read from the
+// The service named here is the stand-in above. The same rule is held for
+// the Rust build of the service, with which account is called read from the
 // traces, by four tests of rust/node/psinode-native/tests/system_services.rs:
 // `a_chain_that_set_no_billing_service_calls_none`,
 // `only_the_account_transact_sets_the_billing_service`,
@@ -7519,12 +7645,12 @@ TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
 // `the_call_back_is_refused_every_sender_but_the_service_the_transaction_started_with`.
 //
 // THE FIRST CALL. A set that names a service calls it once, in the same
-// action: `startBilling`. Here the service is the billing package's own,
-// which takes its start from `transact` alone, while it is named, and
-// once: so a second start is refused, and that refusal is how this case
-// sees whether the set made the call. Which call is made of which account,
-// and that what is stored up to the start's return is not told, is held
-// for the Rust build by four more tests of that file:
+// action: `startBilling`. The call is read from the trace of the set: a
+// transaction of that one action makes no other call of a billing service.
+// The start that fails here is that of an account with no code. Which call
+// is made of which account, and that what is stored up to the start's
+// return is not told, is held for the Rust build by four more tests of that
+// file:
 // `the_set_makes_the_first_call_to_the_service_it_names`,
 // `a_set_to_none_calls_nobody_and_a_set_to_another_tells_only_the_new_one`,
 // `a_start_action_that_fails_fails_the_set_whole` and
@@ -7533,7 +7659,7 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
 {
    DefaultTestChain t;
    auto             alice   = t.addAccount("alice");
-   const AccountNumber billing = VirtualServer::service;
+   const AccountNumber billing = addStandIn(t);
    // (the null account: none)
    const AccountNumber nobody{};
    auto                set = [&](AccountNumber sender, AccountNumber service)
@@ -7543,11 +7669,18 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
    // default limit again (no limit named)
    auto limits = [&](AccountNumber sender)
    { return t.from(sender).to<Transact>().setTransactionLimits(TransactionLimits{}); };
+   // How the stand-in was called in a set of the account `transact` that
+   // names it
+   auto calledInItsSet = [&]
+   {
+      auto named = set(Transact::service, billing);
+      REQUIRE(named.succeeded());
+      return methodsAt(named.trace(), billing);
+   };
+   const std::vector<MethodNumber> oneStart{MethodNumber{"startBilling"}};
 
-   auto start = [&](AccountNumber sender)
-   { return t.from(sender).to<VirtualServer>().startBilling(BillingInit{}); };
-
-   // The billing package named its service when it was installed
+   // Named by the account `transact`, and the set started it: one call
+   CHECK(calledInItsSet() == oneStart);
    CHECK(told() == billing);
    // (a transaction the billing service sends is started with it, like any
    // other: inside it, its call is taken, and answered with the limit in
@@ -7559,12 +7692,8 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
    }
    CHECK(limits(alice).failed("Wrong sender"));
    CHECK(limits(Transact::service).failed("Wrong sender"));
-   // and the set started it: nobody starts it by hand, and not twice
-   CHECK(start(alice).failed("[startBilling] Unauthorized"));
-   CHECK(start(Transact::service).failed("billing was started before"));
    // The same service named again: nothing changes and nobody is called
-   // (a second call of the start would be refused, and the set with it)
-   CHECK(set(Transact::service, billing).succeeded());
+   CHECK(calledInItsSet().empty());
    CHECK(told() == billing);
 
    // Nobody but `transact` says who bills: not the billing service itself
@@ -7581,16 +7710,16 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
    CHECK(limits(Transact::service).failed("Wrong sender"));
    CHECK(t.from(alice).to<Accounts>().exists(alice).returnVal() == true);
 
-   // While it is not named the service is started by nobody
-   CHECK(start(Transact::service).failed("transact has not named this service"));
-
-   // A START ACTION THAT FAILS FAILS THE SET WHOLE. Named again, the
-   // service is called, and it refuses a second start (its count was
-   // taken once): nothing is named, and transactions run.
-   CHECK(set(Transact::service, billing).failed("billing was started before"));
+   // A START ACTION THAT FAILS FAILS THE SET WHOLE. alice has no code, so
+   // the call of her start fails: nothing is named, and transactions run.
+   CHECK(set(Transact::service, alice).failed("unknown service account"));
    CHECK(told() == nobody);
-   CHECK(limits(billing).failed("Wrong sender"));
+   CHECK(limits(alice).failed("Wrong sender"));
    CHECK(t.from(alice).to<Accounts>().exists(alice).returnVal() == true);
+
+   // Named again after none, the service is started again
+   CHECK(calledInItsSet() == oneStart);
+   CHECK(told() == billing);
 }
 
 // NO BILLING SERVICE, NO CALL (gofractally/psibase#3467). A chain needs no
@@ -7600,8 +7729,8 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
 // which asks a billing service that is named whether the block has room),
 // and nothing is asked of `cpu-limit`.
 //
-// HOW THIS CASE SEES A CALL THAT SHOULD NOT BE MADE. The default chain's
-// billing package named its service. The service is set back to the null
+// HOW THIS CASE SEES A CALL THAT SHOULD NOT BE MADE. The stand-in above is
+// named first. The service is set back to the null
 // account, and the account that billed then lets go of its code. Whatever
 // called that account after this would fail: a block's start, a
 // transaction, the queue's `next`. All three go through here, and the
@@ -7624,7 +7753,9 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
 TEST_CASE("With no billing service named, nothing is called for billing")
 {
    DefaultTestChain t;
-   auto             alice = t.addAccount("alice");
+   auto             alice  = t.addAccount("alice");
+   auto             biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
    // How many calls of `service` a trace holds
    std::function<std::size_t(const ActionTrace&, AccountNumber)> within =
        [&](const ActionTrace& action, AccountNumber service) -> std::size_t
@@ -7645,21 +7776,20 @@ TEST_CASE("With no billing service named, nothing is called for billing")
    auto asks = [&](AccountNumber of)
    { return t.makeTransaction({transactor<Accounts>{alice, Accounts::service}.exists(of)}); };
 
-   // While the billing package's service is named it is called, and so
-   // is `cpu-limit`
+   // While the stand-in is named it is called, and so is `cpu-limit`
    auto billed = t.pushTransaction(asks(Accounts::service));
    REQUIRE(!billed.error);
-   CHECK(calls(billed, VirtualServer::service) > 0);
+   CHECK(calls(billed, biller) > 0);
    CHECK(calls(billed, CpuLimit::service) > 0);
 
    // Set back to the null account, and the account that billed lets go
    // of its code
    REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(AccountNumber{}).succeeded());
    CHECK(t.from(alice).to<Transact>().getBillingService().returnVal() == AccountNumber{});
-   transactor<SetCode> setCode{VirtualServer::service, SetCode::service};
+   transactor<SetCode> setCode{biller, SetCode::service};
 
    auto noCode = t.pushTransaction(
-       t.makeTransaction({setCode.setCode(VirtualServer::service, 0, 0, 0, std::vector<char>{})}));
+       t.makeTransaction({setCode.setCode(biller, 0, 0, 0, std::vector<char>{})}));
    INFO("the code let go: " << noCode.error.value_or("no error"));
    REQUIRE(!noCode.error);
 
@@ -7670,7 +7800,7 @@ TEST_CASE("With no billing service named, nothing is called for billing")
    auto direct = t.pushTransaction(asks(alice));
    INFO("pushed as it is: " << direct.error.value_or("no error"));
    REQUIRE(!direct.error);
-   CHECK(calls(direct, VirtualServer::service) == 0);
+   CHECK(calls(direct, biller) == 0);
    CHECK(calls(direct, CpuLimit::service) == 0);
 
    // A transaction offered by the queue
@@ -7679,7 +7809,7 @@ TEST_CASE("With no billing service named, nothing is called for billing")
                                             PsszBody{std::move(trx)}));
    INFO("offered by the queue: " << offered.error.value_or("no error"));
    REQUIRE(!offered.error);
-   CHECK(calls(offered, VirtualServer::service) == 0);
+   CHECK(calls(offered, biller) == 0);
    CHECK(calls(offered, CpuLimit::service) == 0);
 
    // and the blocks after it start
@@ -7696,8 +7826,8 @@ TEST_CASE("With no billing service named, nothing is called for billing")
 // names, whatever the checks used. A transaction with no claim states
 // nothing: 0 is handed.
 //
-// The chain is the default one. Its billing service is the billing
-// package's own, and what that service was handed is read from the trace
+// The billing service is the stand-in above, and what it was handed is
+// read from the trace
 // of the transaction. No pair was ever set on this chain, so the pair in
 // force is the default one whatever block is named.
 //
@@ -7712,33 +7842,20 @@ TEST_CASE("With no billing service named, nothing is called for billing")
 // What this case holds, that file's
 // `transact_hands_the_billing_service_the_gas_a_transaction_states` holds
 // for the Rust build.
-namespace
-{
-   // The call of `method` at `service`, wherever it is in the trace
-   const ActionTrace* callOf(const ActionTrace& action, AccountNumber service, MethodNumber method)
-   {
-      if (action.action.service == service && action.action.method == method)
-         return &action;
-      for (const auto& inner : action.innerTraces)
-         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
-            if (auto* found = callOf(*below, service, method))
-               return found;
-      return nullptr;
-   }
-}  // namespace
-
 TEST_CASE("Transact hands the billing service the gas a transaction states for its proofs")
 {
    DefaultTestChain t;
-   auto             alice = t.addAccount("alice", aliceKeys.first);
-   auto             bob   = t.addAccount("bob");
+   auto             alice  = t.addAccount("alice", aliceKeys.first);
+   auto             bob    = t.addAccount("bob");
+   auto             biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
 
    // What `startTransaction` was handed in a transaction: the record, with
    // the account that pays and the gas stated for the proofs
-   auto handed = [](const TransactionTrace& trace) -> std::optional<TransactionStart>
+   auto handed = [&](const TransactionTrace& trace) -> std::optional<TransactionStart>
    {
       for (const auto& action : trace.actionTraces)
-         if (auto* call = callOf(action, VirtualServer::service, MethodNumber{"startTransaction"}))
+         if (auto* call = callOf(action, biller, MethodNumber{"startTransaction"}))
             return std::get<0>(psio::from_pssz<std::tuple<TransactionStart>>(call->action.rawData));
       return std::nullopt;
    };
@@ -7794,10 +7911,9 @@ TEST_CASE("Transact hands the billing service the gas a transaction states for i
 // had for it, `setCpuLimit`, is gone (gofractally/psibase#3478), for the
 // billing service that is named as for anybody.
 //
-// The chain is the default one: its `cpu-limit` is the package's own, and
-// its billing service (`vserver`, named by its install) is not enabled,
-// so its answer names no limit: the default stays. What it answered is
-// read from a transaction's trace.
+// The chain is the default one: its `cpu-limit` is the package's own. Its
+// billing service is the stand-in above, whose answer names no limit: the
+// default stays. What it answered is read from a transaction's trace.
 //
 // WHAT THIS CASE DOES NOT HOLD: what a transaction's run was armed with (a
 // tester gives a test no way to read it), that a run over the limit is cut
@@ -7814,7 +7930,9 @@ TEST_CASE("Transact hands the billing service the gas a transaction states for i
 TEST_CASE("Transact has a default run limit, which the account transact alone sets")
 {
    DefaultTestChain t;
-   auto             alice = t.addAccount("alice");
+   auto             alice  = t.addAccount("alice");
+   auto             biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
    auto             limit = [&] { return t.from(alice).to<Transact>().getRunLimit().returnVal(); };
    auto             set   = [&](AccountNumber sender, std::uint64_t nanoseconds)
    { return t.from(sender).to<Transact>().setRunLimit(nanoseconds); };
@@ -7834,7 +7952,7 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
       REQUIRE(!trace.error);
       Seen out;
       for (const auto& action : trace.actionTraces)
-         if (auto* call = callOf(action, VirtualServer::service, MethodNumber{"startTransaction"}))
+         if (auto* call = callOf(action, biller, MethodNumber{"startTransaction"}))
          {
             out.started  = true;
             out.answered = psio::from_pssz<TransactionLimits>(call->rawRetval).runNs;
@@ -7843,8 +7961,8 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
    };
    const std::uint64_t longer = 350'000'000;
 
-   // No row: the starting value of the code. The billing service is not
-   // enabled, and its answer to the start names no limit
+   // No row: the starting value of the code. The stand-in's answer to the
+   // start names no limit
    CHECK(Transact::defaultRunLimitNs == std::uint64_t{200'000'000});
    CHECK(limit() == Transact::defaultRunLimitNs);
    {
@@ -7855,7 +7973,7 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
 
    // Nobody but `transact` sets it: not the billing service either
    CHECK(set(alice, longer).failed("Wrong sender"));
-   CHECK(set(VirtualServer::service, longer).failed("Wrong sender"));
+   CHECK(set(biller, longer).failed("Wrong sender"));
    // and a limit under the least is refused, whoever sends it
    CHECK(set(Transact::service, 0).failed("the default run limit is at least 50 ms"));
    CHECK(set(Transact::service, Transact::leastRunLimitNs - 1)
@@ -7882,8 +8000,8 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
           .method  = MethodNumber{"setCpuLimit"},
           .rawData = psio::to_pssz(std::tuple(std::optional<std::uint64_t>{1'000'000'000}))}}));
    };
-   REQUIRE(t.from(alice).to<Transact>().getBillingService().returnVal() == VirtualServer::service);
-   for (auto sender : {VirtualServer::service, Transact::service, alice})
+   REQUIRE(t.from(alice).to<Transact>().getBillingService().returnVal() == biller);
+   for (auto sender : {biller, Transact::service, alice})
    {
       const auto trace = asks(sender);
       INFO(sender.str() << ": " << trace.error.value_or("no error"));
@@ -7906,11 +8024,9 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
 // has called, and hands the answer on in `calledServices` of the end's
 // record: each service whose code ran in the transaction, once, the
 // lowest number first. Nothing is written for it and nothing is kept.
-// (The billing service of the package set takes the list and does nothing
-// with it.)
 //
-// The chain is the default one, so the list is read from the call of
-// `endTransaction` at `vserver` in a transaction's trace. The services of
+// The billing service is the stand-in above: the list is read from the call
+// of `endTransaction` at its account in a transaction's trace. The services of
 // the cases are `nest` and `nesta`, the same code at two accounts
 // (services/test/Nest.hpp): with a width of 1, `nest(n)` at `nest` calls
 // `nesta` where n is not 0, and `nesta` calls itself down to `nest(0)`.
@@ -7928,11 +8044,11 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
 namespace
 {
    // The list of called services that the `endTransaction` of a
-   // transaction's trace handed `vserver`
-   std::vector<AccountNumber> toldToHaveRun(const TransactionTrace& trace)
+   // transaction's trace handed `billing`
+   std::vector<AccountNumber> toldToHaveRun(const TransactionTrace& trace, AccountNumber billing)
    {
       for (const auto& action : trace.actionTraces)
-         if (auto* call = callOf(action, VirtualServer::service, MethodNumber{"endTransaction"}))
+         if (auto* call = callOf(action, billing, MethodNumber{"endTransaction"}))
             return std::get<0>(psio::from_pssz<std::tuple<TransactionUsage>>(call->action.rawData))
                 .calledServices;
       FAIL("no endTransaction in the trace");
@@ -7972,7 +8088,8 @@ TEST_CASE("The end names every service that ran, a nested call among them")
    auto             alice = t.addAccount("alice");
    t.addService(Nest::service, "Nest.wasm");
    t.addService(Nest::peer(0), "Nest.wasm");
-   REQUIRE(t.from(alice).to<Transact>().getBillingService().returnVal() == VirtualServer::service);
+   auto biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
 
    // alice's action goes to `nest`, which calls `nesta`: both are named,
    // the one alice never named among them
@@ -7981,11 +8098,10 @@ TEST_CASE("The end names every service that ran, a nested call among them")
    INFO("nested: " << nested.error.value_or("no error"));
    REQUIRE(!nested.error);
    CHECK(callsOf(nested, Nest::peer(0)) == 1);
-   const auto ran = toldToHaveRun(nested);
+   const auto ran = toldToHaveRun(nested, biller);
    CHECK(lowestFirst(ran));
    CHECK(ran.size() <= maxCalledServices);
-   for (auto account : {Transact::service, Accounts::service, VirtualServer::service, Nest::service,
-                        Nest::peer(0)})
+   for (auto account : {Transact::service, Accounts::service, biller, Nest::service, Nest::peer(0)})
    {
       INFO(account.str());
       CHECK(std::ranges::count(ran, account) == 1);
@@ -7997,9 +8113,9 @@ TEST_CASE("The end names every service that ran, a nested call among them")
        t.makeTransaction({transactor<Accounts>{alice, Accounts::service}.exists(alice)}));
    INFO("plain: " << plain.error.value_or("no error"));
    REQUIRE(!plain.error);
-   const auto without = toldToHaveRun(plain);
+   const auto without = toldToHaveRun(plain, biller);
    CHECK(lowestFirst(without));
-   for (auto account : {Transact::service, Accounts::service, VirtualServer::service})
+   for (auto account : {Transact::service, Accounts::service, biller})
    {
       INFO(account.str());
       CHECK(std::ranges::count(without, account) == 1);
@@ -8014,7 +8130,8 @@ TEST_CASE("The end names a service called twice once")
    auto             alice = t.addAccount("alice");
    t.addService(Nest::service, "Nest.wasm");
    t.addService(Nest::peer(0), "Nest.wasm");
-   REQUIRE(t.from(alice).to<Transact>().getBillingService().returnVal() == VirtualServer::service);
+   auto biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
 
    // Two root actions go to `nest`. In each, `nest` calls `nesta`, which
    // calls itself once: `nest` ran twice and `nesta` four times, and each
@@ -8027,7 +8144,7 @@ TEST_CASE("The end names a service called twice once")
    // (what is looked for is in the trace)
    CHECK(callsOf(twice, Nest::service) == 2);
    CHECK(callsOf(twice, Nest::peer(0)) == 4);
-   const auto ran = toldToHaveRun(twice);
+   const auto ran = toldToHaveRun(twice, biller);
    CHECK(lowestFirst(ran));
    CHECK(std::ranges::count(ran, Nest::service) == 1);
    CHECK(std::ranges::count(ran, Nest::peer(0)) == 1);
@@ -8592,8 +8709,8 @@ TEST_CASE("What another node sends is taken with no gateway named")
 // is a transaction like any other: its authority is checked, it is
 // recorded as applied, and the service it names is started.
 //
-// The chain is the default one, whose billing service is the billing
-// package's own and does not fail. So this case reads the traces: the one
+// The billing service is the stand-in above, which does not fail. So this
+// case reads the traces: the one
 // transaction holds no call of the billing service and none of
 // `cpu-limit`, where an ordinary transaction holds both (shown first), and
 // where the same action twice in one transaction, and an action of that
@@ -8624,7 +8741,8 @@ TEST_CASE("The transaction that names the billing service makes no billing call"
 {
    DefaultTestChain    t;
    auto                alice   = t.addAccount("alice");
-   const AccountNumber billing = VirtualServer::service;
+   const AccountNumber billing = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(billing).succeeded());
    // (the null account: none)
    const AccountNumber nobody{};
    // How many calls of `service` a trace holds
@@ -8703,13 +8821,21 @@ TEST_CASE("The transaction that names the billing service makes no billing call"
    CHECK(told() == nobody);
 
    // THE SERVICE IT NAMES IS STARTED, in the one transaction as in any
-   // other: named again, the billing package's service is called
-   // (`startBilling`) and refuses a second start, and the set fails with
-   // it
+   // other: named again, the stand-in is called once, `startBilling`, and
+   // it is named
    t.startBlock();
-   CHECK(Result<void>{t.pushTransaction(t.makeTransaction({transact.setBillingService(billing)}))}
-             .failed("billing was started before"));
-   CHECK(told() == nobody);
+   auto again = t.pushTransaction(t.makeTransaction({transact.setBillingService(billing)}));
+   INFO("named again: " << again.error.value_or("no error"));
+   REQUIRE(!again.error);
+   CHECK(methodsAt(again, billing) == std::vector<MethodNumber>{MethodNumber{"startBilling"}});
+   CHECK(calls(again, CpuLimit::service) == 0);
+   CHECK(told() == billing);
+   // and a set that names an account with no code fails with that
+   // account's start: the service that was named stays
+   t.startBlock();
+   CHECK(Result<void>{t.pushTransaction(t.makeTransaction({transact.setBillingService(alice)}))}
+             .failed("unknown service account"));
+   CHECK(told() == billing);
 
    // ITS AUTHORITY IS CHECKED AS ALWAYS. With `transact` under an auth
    // service that takes nobody, the one transaction is refused. (Last:
@@ -8769,7 +8895,7 @@ namespace
 // EVERY CALL: Transact's row is written to name an account that has no
 // code (no service of this build fails so, and none is made for it), which
 // is what `canPushTransaction` then calls too. An ordinary transaction was
-// queued before, while the billing service still answered. The one
+// queued before the row named that account. The one
 // transaction, queued after it, is handed out before it, is applied, and
 // takes the billing service away; the ordinary one follows.
 //
@@ -8796,11 +8922,10 @@ TEST_CASE(
    // (A push is looked at in the state of the head block.)
    t.startBlock();
    t.finishBlock();
-   REQUIRE(billingRow(t) == VirtualServer::service);
    REQUIRE(!billingSetEntry());
 
-   // AN ORDINARY TRANSACTION IS QUEUED, while the billing service is the
-   // billing package's own. No block takes it yet.
+   // AN ORDINARY TRANSACTION IS QUEUED FIRST, before the row names an
+   // account with no code. No block takes it yet.
    auto ordinary      = t.signTransaction(t.makeTransaction({nopOf(c.bob, 1)}, 6));
    auto ordinaryReply = pushAt(t, "block", PsszBody{ordinary});
    while (t.runQueueItem())
@@ -8871,12 +8996,12 @@ TEST_CASE(
 // itself, and the one where a sender's sequenced transactions change
 // places.
 //
-// The one transaction here names the billing package's service while that
-// service is named, so its trial changes nothing and passes. Then the
-// billing service is taken away (by a transaction pushed straight into the
-// block), and the hand-out of the one transaction fails in its block:
-// named again, the billing package's service refuses a second start. An
-// ordinary transaction was queued before it.
+// The one transaction here names the stand-in above while it is named, so
+// its trial changes nothing and passes. Then the billing service is taken
+// away and its account lets go of its code (by transactions pushed straight
+// into the block), and the hand-out of the one transaction fails in its
+// block: named again, the account has no code to start. An ordinary
+// transaction was queued before it.
 //
 // * NOT SEQUENCED: the one transaction is handed out first and fails; the
 //   ordinary one follows and is applied; and nothing more is handed out.
@@ -8903,13 +9028,15 @@ TEST_CASE(
    transactor<Transact> transact{Transact::service, Transact::service};
    const bool           sequenced = GENERATE(false, true);
    INFO("sequenced=" << sequenced);
+   const auto biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
    const auto now = secondsOf(t);
    t.setAutoBlockStart(true);
    t.setAutoRun(false);
    // (A push is looked at in the state of the head block.)
    t.startBlock();
    t.finishBlock();
-   REQUIRE(billingRow(t) == VirtualServer::service);
+   REQUIRE(billingRow(t) == biller);
    REQUIRE(!billingSetEntry());
 
    // THE ORDINARY ONE FIRST, THEN THE ONE TRANSACTION, which names the
@@ -8917,9 +9044,8 @@ TEST_CASE(
    auto ordinary = sequenced ? sequencedTrx(t, {nopOf(Transact::service, 1)}, now + 20)
                              : t.signTransaction(t.makeTransaction({nopOf(c.bob, 1)}, 6));
    auto one = sequenced
-                  ? sequencedTrx(t, {transact.setBillingService(VirtualServer::service)}, now + 10)
-                  : t.signTransaction(
-                        t.makeTransaction({transact.setBillingService(VirtualServer::service)}, 6));
+                  ? sequencedTrx(t, {transact.setBillingService(biller)}, now + 10)
+                  : t.signTransaction(t.makeTransaction({transact.setBillingService(biller)}, 6));
    auto ordinaryReply = pushAt(t, "block", PsszBody{ordinary});
    auto oneReply      = pushAt(t, "block", PsszBody{one});
    while (t.runQueueItem())
@@ -8930,20 +9056,26 @@ TEST_CASE(
    REQUIRE(!!entry);
    CHECK(entry->id == trxIdOf(one));
 
-   // THE BILLING SERVICE IS TAKEN AWAY, by a transaction pushed straight
-   // into the block
+   // THE BILLING SERVICE IS TAKEN AWAY, AND ITS ACCOUNT LETS GO OF ITS
+   // CODE, by two transactions pushed straight into the block
    auto away = t.pushTransaction(t.makeTransaction({transact.setBillingService(nobody)}, 6));
    INFO("taken away: " << away.error.value_or("no error"));
    REQUIRE(!away.error);
    REQUIRE(!billingRow(t).has_value());
+   auto noCode =
+       t.pushTransaction(t.makeTransaction({transactor<SetCode>{biller, SetCode::service}.setCode(
+                                               biller, 0, 0, 0, std::vector<char>{})},
+                                           6));
+   INFO("the code let go: " << noCode.error.value_or("no error"));
+   REQUIRE(!noCode.error);
 
-   // HANDED OUT FIRST, AND IT FAILS IN ITS BLOCK: the service it names
-   // refuses a second start. Its entry is gone; nothing is named.
+   // HANDED OUT FIRST, AND IT FAILS IN ITS BLOCK: the account it names has
+   // no code to start. Its entry is gone; nothing is named.
    auto first = t.pushNextTransaction();
    REQUIRE(!!first);
    REQUIRE(!!first->error);
    INFO("the first handed out: " << *first->error);
-   CHECK(first->error->find("billing was started before") != std::string::npos);
+   CHECK(first->error->find("unknown service account: biller") != std::string::npos);
    CHECK(!billingSetEntry());
    CHECK(!billingRow(t).has_value());
    if (!sequenced)
@@ -8997,13 +9129,15 @@ TEST_CASE(
    // (as in "Test push_transaction": an account under the key the claims
    // below are of)
    t.addAccount("alice", aliceKeys.first);
+   const auto biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
    t.setAutoRun(false);
    auto signedSetter = [&]
    {
       return t.signTransaction(t.makeTransaction({transact.setBillingService(nobody)}, 6),
                                {aliceKeys});
    };
-   REQUIRE(billingRow(t) == VirtualServer::service);
+   REQUIRE(billingRow(t) == biller);
    REQUIRE(!billingSetEntry());
 
    SECTION("a wrong signature: not queued, no entry, nothing handed out")
@@ -9017,10 +9151,12 @@ TEST_CASE(
       {
       }
       CHECK(!billingSetEntry());
+      // (The stand-in says yes to the queue: nothing is handed out because
+      // nothing waits, by the table above or as an ordinary row.)
       CHECK(!t.pushNextTransaction());
       CHECK(Result<void>(awaitTrace(t, reply)).failed("signature invalid"));
       CHECK(!billingSetEntry());
-      CHECK(billingRow(t) == VirtualServer::service);
+      CHECK(billingRow(t) == biller);
    }
    SECTION("a signature that is missing: refused at once, no entry, nothing handed out")
    {
@@ -9034,8 +9170,9 @@ TEST_CASE(
       {
       }
       CHECK(!billingSetEntry());
+      // (As above: the stand-in says yes, and nothing waits.)
       CHECK(!t.pushNextTransaction());
-      CHECK(billingRow(t) == VirtualServer::service);
+      CHECK(billingRow(t) == biller);
    }
    SECTION("signed rightly: an entry once it is queued, none once it is handed out")
    {
@@ -9080,6 +9217,8 @@ TEST_CASE(
    DefaultTestChain     t;
    const AccountNumber  nobody{};
    transactor<Transact> transact{Transact::service, Transact::service};
+   const auto           biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
    auto trx = t.signTransaction(t.makeTransaction({transact.setBillingService(nobody)}, 5));
    t.setAutoRun(false);
    auto reply = pushAt(t, "block", PsszBody{trx});
@@ -9107,9 +9246,10 @@ TEST_CASE(
    // ITS ROW IN THE QUEUE IS GONE, AND ITS ENTRY WITH IT
    CHECK(!billingSetEntry());
    // Nothing is handed out, and the billing service is the one that was
-   // named
+   // named. (It says yes to the queue: nothing is handed out because the
+   // row is gone, not because the queue was told to wait.)
    CHECK(!t.pushNextTransaction());
-   CHECK(billingRow(t) == VirtualServer::service);
+   CHECK(billingRow(t) == biller);
 }
 
 // WHAT A BLOCK'S START STORED IS KEPT FOR THE NEXT SETTLEMENT
@@ -9127,15 +9267,14 @@ TEST_CASE(
 // something net; it goes, told to nobody, when another service is named
 // or none is.
 //
-// This case holds THE LIFE OF THE ROW on the default chain. A start that
-// stores is made by a snapshot scheduled at every block's start
+// This case holds THE LIFE OF THE ROW, with the stand-in above named. A
+// start that stores is made by a snapshot scheduled at every block's start
 // (`setSnapTime`, 1 second: one row of the node's each time).
 //
 // WHAT THIS CASE DOES NOT HOLD: the numbers. That the row holds what the
 // starts stored and its own bytes, that a second start's bytes join the
-// first's, and that the settlement is told exactly what the starts stored
-// (the default chain's billing service stores rows of its own in the same
-// settlement, so this case cannot tell the two apart). Those are held for
+// first's, and that the settlement is told exactly what the starts stored.
+// Those are held for
 // the Rust build of Transact, with a stand-in that stores nothing, by two
 // tests of rust/node/psinode-native/tests/system_services.rs:
 // `what_blocks_starts_stored_is_handed_on_with_the_next_settlement` and
@@ -9165,7 +9304,15 @@ TEST_CASE("Transact keeps what a block's start stored for the next settlement")
       INFO("the transaction: " << trace.error.value_or("no error"));
       REQUIRE(!trace.error);
    };
-   REQUIRE(t.from(alice).to<Transact>().getBillingService().returnVal() == VirtualServer::service);
+   const auto biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
+   // (The stand-in makes its row in the first end it is called for, and
+   // that row waits for the end after it: both are behind this case once
+   // two transactions are settled.)
+   settle(alice);
+   REQUIRE(kept().has_value());
+   settle(biller);
+   REQUIRE(!kept().has_value());
 
    // Every block's start stores a row from here on
    REQUIRE(t.from(Transact::service).to<Transact>().setSnapTime(1).succeeded());
@@ -9218,13 +9365,11 @@ TEST_CASE("Transact keeps what a block's start stored for the next settlement")
 // own bytes; the next transaction's end is told of it in `systemStored`
 // and takes the row away; the end after that is told nothing of it.
 //
-// The billing service here is a stand-in of 183 bytes, given as its
-// bytes (its text is beside them): called `endTransaction` it stores one
+// The billing service here is the stand-in above: called `endTransaction`
+// it stores one
 // row of its own, 100 bytes under the key "stored", always the same row,
 // so only the first end stores something net; and it answers every call
-// with the one byte `00` (no limit named). The billing service of the
-// package set stores nothing net in an ordinary end, so it cannot show
-// this.
+// with the one byte `00` (no limit named).
 //
 // The three transactions are in one block: no start of a block comes
 // between them. What the second end is told is measured against the
@@ -9241,9 +9386,7 @@ TEST_CASE("Transact keeps what a block's start stored for the next settlement")
 // (rust/node/psinode-native/tests/system_services.rs).
 //
 // NOT RUN where it was written: this case was written by reading; the
-// Linux build is its first compile. No case of this file named another
-// billing service than the package set's before this one, nor gave an
-// account code from bytes of the case's own.
+// Linux build is its first compile.
 //
 // FAULTS this fails from: a call made after the end; the last reading
 // taken after the end, so that what a settlement stores is told to
@@ -9252,43 +9395,6 @@ TEST_CASE("Transact keeps what a block's start stored for the next settlement")
 // stored nothing net.
 namespace
 {
-   // (module
-   //   (import "env" "kvPut"
-   //     (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
-   //   (import "env" "setRetval" (func $setRetval (param i32 i32)))
-   //   (memory (export "memory") 1)
-   //   (data (i32.const 16) "stored")
-   //   (func (export "psibase_alloc") (param i32) (result i32)
-   //     (i32.const 1024))
-   //   (func (export "called")
-   //     (param $sender i64) (param $service i64) (param $method i64)
-   //     (param i32 i32)
-   //     ;; 751193765800050688 is the method `endTransaction`
-   //     (if (i64.eq (local.get $method) (i64.const 751193765800050688))
-   //       (then (drop (call $kvPut (i32.const 0) (i32.const 16)
-   //         (i32.const 6) (i32.const 256) (i32.const 100) (i32.const 0)))))
-   //     (call $setRetval (i32.const 900) (i32.const 1))))
-   // clang-format off
-   const unsigned char storesInItsEnd[] = {
-       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1d, 0x04, 0x60,
-       0x06, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7e, 0x60, 0x02, 0x7f,
-       0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x05, 0x7e, 0x7e, 0x7e,
-       0x7f, 0x7f, 0x00, 0x02, 0x1d, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x05, 0x6b,
-       0x76, 0x50, 0x75, 0x74, 0x00, 0x00, 0x03, 0x65, 0x6e, 0x76, 0x09, 0x73,
-       0x65, 0x74, 0x52, 0x65, 0x74, 0x76, 0x61, 0x6c, 0x00, 0x01, 0x03, 0x03,
-       0x02, 0x02, 0x03, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x23, 0x03, 0x06,
-       0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0d, 0x70, 0x73, 0x69,
-       0x62, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02,
-       0x06, 0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x00, 0x03, 0x0a, 0x32, 0x02,
-       0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x2a, 0x00, 0x20, 0x02, 0x42, 0x80,
-       0x80, 0x80, 0x80, 0x80, 0xd8, 0xb1, 0xb6, 0x0a, 0x51, 0x04, 0x40, 0x41,
-       0x00, 0x41, 0x10, 0x41, 0x06, 0x41, 0x80, 0x02, 0x41, 0xe4, 0x00, 0x41,
-       0x00, 0x10, 0x00, 0x1a, 0x0b, 0x41, 0x84, 0x07, 0x41, 0x01, 0x10, 0x01,
-       0x0b, 0x0b, 0x0c, 0x01, 0x00, 0x41, 0x10, 0x0b, 0x06, 0x73, 0x74, 0x6f,
-       0x72, 0x65, 0x64};
-   // clang-format on
-   static_assert(sizeof(storesInItsEnd) == 183);
-
    // What the end of a transaction handed `service` as the system's
    StorageUsage systemStoredAt(const TransactionTrace& trace, AccountNumber service)
    {
@@ -9299,38 +9405,13 @@ namespace
       FAIL("no endTransaction in the trace");
       return {};
    }
-
-   // The methods `service` was called by in a trace, in the order of the
-   // calls
-   void methodsAt(const ActionTrace& action, AccountNumber service, std::vector<MethodNumber>& out)
-   {
-      if (action.action.service == service)
-         out.push_back(action.action.method);
-      for (const auto& inner : action.innerTraces)
-         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
-            methodsAt(*below, service, out);
-   }
-   std::vector<MethodNumber> methodsAt(const TransactionTrace& trace, AccountNumber service)
-   {
-      std::vector<MethodNumber> out;
-      for (const auto& action : trace.actionTraces)
-         methodsAt(action, service, out);
-      return out;
-   }
 }  // namespace
 
 TEST_CASE("What an end stores is handed to the next end, and to nobody twice")
 {
    DefaultTestChain t;
    auto             alice  = t.addAccount("alice");
-   auto             biller = t.addAccount("biller");
-   // (the stand-in's bytes name the method by its number)
-   REQUIRE(MethodNumber{"endTransaction"}.value == 751193765800050688ull);
-   const auto stated = notCompressed(storesInItsEnd);
-   REQUIRE(t.from(biller)
-               .to<SetCode>()
-               .setCode(biller, 0, 0, stated.inflatedSize, stated.code)
-               .succeeded());
+   auto             biller = addStandIn(t);
    // Named by the account transact, in a transaction of that one action,
    // which makes neither of a transaction's two calls: the stand-in is
    // started, and has ended nothing yet
@@ -9866,15 +9947,16 @@ namespace who_bills
    };
 }  // namespace who_bills
 
-// THE FIELD IS PUBLISHED, AND EVERY DOOR ANSWERS IT THE SAME. The chain is
-// the default one, whose billing package named its own service when it was
-// installed: that account is answered, and none after the account
+// THE FIELD IS PUBLISHED, AND EVERY DOOR ANSWERS IT THE SAME. The stand-in
+// above is named: that account is answered, and none after the account
 // `transact` set the null account.
 TEST_CASE("r-transact publishes billingService in its pql schema and answers it at each door")
 {
    namespace pql = psio::graphql::pql;
    DefaultTestChain t;
-   auto             alice = t.addAccount("alice");
+   auto             alice  = t.addAccount("alice");
+   auto             biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
    who_bills::Doors doors{t};
 
    // IN THE SCHEMA, after the field the root had. (The engine leaves a
@@ -9897,7 +9979,7 @@ TEST_CASE("r-transact publishes billingService in its pql schema and answers it 
 
    // What the action answers is what the query answers
    const AccountNumber told = t.from(alice).to<Transact>().getBillingService().returnVal();
-   REQUIRE(told == VirtualServer::service);
+   REQUIRE(told == biller);
    CHECK(atEachDoor() == std::vector<std::string>(3, "\"" + told.str() + "\""));
 
    // NONE, where the row is taken away: null at each door
@@ -9907,8 +9989,7 @@ TEST_CASE("r-transact publishes billingService in its pql schema and answers it 
 
 // NONE, THE SERVICE THAT IS NAMED, NONE AGAIN. The chain is one of the
 // smallest package set (`Minimal`), which installs no billing package: a
-// fresh chain names nobody. The service named here is the stand-in of the
-// case "What an end stores is handed to the next end, and to nobody twice"
+// fresh chain names nobody. The service named here is the stand-in above
 // (it answers the start action a set calls, as a billing service must).
 //
 // The query's text, what it compiles to, and the answer's bytes with
@@ -9950,12 +10031,7 @@ TEST_CASE("r-transact answers which service bills: none, the one transact named,
    CHECK(billing(none) == "null");
 
    // THE SERVICE THE ACCOUNT `transact` NAMED
-   auto       biller = t.addAccount("biller");
-   const auto stated = notCompressed(storesInItsEnd);
-   REQUIRE(t.from(biller)
-               .to<SetCode>()
-               .setCode(biller, 0, 0, stated.inflatedSize, stated.code)
-               .succeeded());
+   auto biller = addStandIn(t);
    REQUIRE(set(biller).succeeded());
    REQUIRE(billingRow(t) == biller);
    const auto named = doors.post(request);
@@ -10001,6 +10077,8 @@ TEST_CASE("r-transact's snapshotInfo is the same JSON over HTTP as at its own te
 {
    namespace pql = psio::graphql::pql;
    DefaultTestChain t;
+   auto             biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
    who_bills::Doors doors{t};
    // (as the page that shows the time and the interval writes it)
    constexpr std::string_view snapshotQuery = "{ snapshotInfo { lastSnapshot snapshotInterval } }";
@@ -10092,10 +10170,10 @@ TEST_CASE("r-transact's snapshotInfo is the same JSON over HTTP as at its own te
    }
 
    // AND WHO BILLS, by the same way in: the account the row names, a string
-   REQUIRE(billingRow(t) == VirtualServer::service);
+   REQUIRE(billingRow(t) == biller);
    const auto billing = doors.nodeText("{ billingService }");
    std::printf("billingService, POST /graphql over HTTP, the body: %s\n", billing.c_str());
-   CHECK(who_bills::billingIn(billing) == "\"" + VirtualServer::service.str() + "\"");
+   CHECK(who_bills::billingIn(billing) == "\"" + biller.str() + "\"");
 }
 
 // TWO FILES HELD TO WHAT THE RUNNING QUERY SERVICE ANSWERS
@@ -10342,4 +10420,92 @@ TEST_CASE("r-transact answers the reads of transact-pql.json byte for byte")
       writeFile(vectorPath, laidOut);
       FAIL("PSIO_WRITE_FIXTURES=1: wrote " << vectorPath << "; run again without it to compare");
    }
+}
+
+// TEXT SENT TO A SERVICE THAT ANSWERS PREPARED QUERIES ONLY (`PqlOnly`: a
+// schema, `/pql`, and no reader of text). The node compiles the text
+// against the schema the service publishes, which it reads once for each
+// version of the service's code and keeps.
+namespace text_of_a_pql_only_service
+{
+   struct Chain
+   {
+      DefaultTestChain    t{std::vector<std::string>{"Minimal"}};
+      const AccountNumber service = t.addService(PqlOnly::service, "PqlOnly.wasm");
+
+      Chain() { REQUIRE(t.from(service).to<HttpServer>().registerServer(service).succeeded()); }
+
+      // The status and the body of what is answered to `body` POSTed to
+      // the service's `/graphql`
+      std::string posted(std::string             contentType,
+                         std::string_view        body,
+                         std::vector<HttpHeader> headers = {})
+      {
+         auto reply = t.http(HttpRequest{.host        = "pql-only.psibase.io",
+                                         .method      = "POST",
+                                         .target      = "/graphql",
+                                         .contentType = std::move(contentType),
+                                         .headers     = std::move(headers),
+                                         .body        = {body.begin(), body.end()}});
+         return std::to_string(static_cast<int>(reply.status)) + " " + replyText(reply);
+      }
+      std::string text(std::vector<HttpHeader> headers = {})
+      {
+         return posted("application/graphql", "{ word }", std::move(headers));
+      }
+      bool schemaReadFails(bool fails)
+      {
+         return t.from(service).to<PqlOnly>().failSchemaRead(fails).succeeded();
+      }
+   };
+   // The one field of the service, as the node writes a pql answer
+   const std::string answered = R"(200 {"data":{"word":"answered"}})";
+}  // namespace text_of_a_pql_only_service
+
+// Fails when the schema is read with the headers of the request that
+// happens to come first: a conditional one is then answered without a
+// schema, "no schema" is kept for the code, and every text after it is
+// passed to a door the service does not have (404, all three).
+TEST_CASE("Text sent first with If-None-Match is answered from the schema and so is the next")
+{
+   using namespace text_of_a_pql_only_service;
+   Chain c;
+   CHECK(c.text({HttpHeader{"If-None-Match", "*"}}) == answered);
+   CHECK(c.text() == answered);
+   c.t.finishBlock();
+   CHECK(c.text() == answered);
+}
+
+// Fails when a read of the schema that failed is kept as "no schema": the
+// text after it is then 404 although the service answers its schema again.
+TEST_CASE("A schema read that fails is not kept: the next text is asked of the schema again")
+{
+   using namespace text_of_a_pql_only_service;
+   Chain c;
+   REQUIRE(c.schemaReadFails(true));
+   // Nothing to compile against: the text goes to the service's own
+   // door, which it does not have.
+   CHECK(c.text().starts_with("404 "));
+   CHECK(c.text().starts_with("404 "));
+   REQUIRE(c.schemaReadFails(false));
+   CHECK(c.text() == answered);
+   // Once read, the schema is kept for this code: it is not read again.
+   REQUIRE(c.schemaReadFails(true));
+   CHECK(c.text() == answered);
+}
+
+// Fails when the content type is compared with its parameters: such a
+// body is then "not a query" and passed to the service's own door (404).
+TEST_CASE("A query posted with a charset parameter is compiled as a query")
+{
+   using namespace text_of_a_pql_only_service;
+   Chain                  c;
+   const std::string_view json = R"({"query":"{ word }"})";
+   CHECK(c.posted("application/json", json) == answered);
+   CHECK(c.posted("application/json; charset=utf-8", json) == answered);
+   CHECK(c.posted("application/json ;charset=utf-8", json) == answered);
+   CHECK(c.posted("application/graphql; charset=utf-8", "{ word }") == answered);
+   // What is no query stays the service's own
+   CHECK(c.posted("application/jsonl", json).starts_with("404 "));
+   CHECK(c.posted("text/plain; charset=utf-8", "{ word }").starts_with("404 "));
 }

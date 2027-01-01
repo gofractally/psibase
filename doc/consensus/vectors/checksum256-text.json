@@ -1,0 +1,217 @@
+{
+ "version": 1,
+ "_": "The text of a 32-byte hash (the type Checksum256; gofractally/psibase#3610), wherever a hash is written as text: JSON, GraphQL, an argument in text. Written by checksum256_text_vectors.py, beside. values: `bytes` are the 32 bytes, as numbers; a writer gives `text` for them (64 hex digits, two for each byte in the bytes' order, the letters as capitals); a reader gives `bytes` for `text` and for every text of `reads` (the same digits with their letters in lower case, and in both cases by turns). refused: texts that are no value, which every reader refuses; no reader shortens, pads, trims or skips. The packed form and the key are the 32 bytes themselves and are not this file's.",
+ "values": [
+  {
+   "name": "zero",
+   "bytes": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+   "text": "0000000000000000000000000000000000000000000000000000000000000000",
+   "reads": []
+  },
+  {
+   "name": "every bit set",
+   "bytes": [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255],
+   "text": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+   "reads": [
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "fFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfFfF"
+   ]
+  },
+  {
+   "name": "every digit, in its order",
+   "bytes": [1, 35, 69, 103, 137, 171, 205, 239, 1, 35, 69, 103, 137, 171, 205, 239, 1, 35, 69, 103, 137, 171, 205, 239, 1, 35, 69, 103, 137, 171, 205, 239],
+   "text": "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+   "reads": [
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "0123456789aBcDeF0123456789aBcDeF0123456789aBcDeF0123456789aBcDeF"
+   ]
+  },
+  {
+   "name": "digits that are no letters",
+   "bytes": [16, 50, 84, 118, 152, 7, 41, 65, 16, 50, 84, 118, 152, 7, 41, 65, 16, 50, 84, 118, 152, 7, 41, 65, 16, 50, 84, 118, 152, 7, 41, 65],
+   "text": "1032547698072941103254769807294110325476980729411032547698072941",
+   "reads": []
+  },
+  {
+   "name": "letters only",
+   "bytes": [171, 205, 239, 254, 220, 186, 175, 250, 171, 205, 239, 254, 220, 186, 175, 250, 171, 205, 239, 254, 220, 186, 175, 250, 171, 205, 239, 254, 220, 186, 175, 250],
+   "text": "ABCDEFFEDCBAAFFAABCDEFFEDCBAAFFAABCDEFFEDCBAAFFAABCDEFFEDCBAAFFA",
+   "reads": [
+    "abcdeffedcbaaffaabcdeffedcbaaffaabcdeffedcbaaffaabcdeffedcbaaffa",
+    "aBcDeFfEdCbAaFfAaBcDeFfEdCbAaFfAaBcDeFfEdCbAaFfAaBcDeFfEdCbAaFfA"
+   ]
+  },
+  {
+   "name": "a one in the first byte",
+   "bytes": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+   "text": "0100000000000000000000000000000000000000000000000000000000000000",
+   "reads": []
+  },
+  {
+   "name": "a one in the last byte",
+   "bytes": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+   "text": "0000000000000000000000000000000000000000000000000000000000000001",
+   "reads": []
+  },
+  {
+   "name": "the SHA-256 of no bytes",
+   "bytes": [227, 176, 196, 66, 152, 252, 28, 20, 154, 251, 244, 200, 153, 111, 185, 36, 39, 174, 65, 228, 100, 155, 147, 76, 164, 149, 153, 27, 120, 82, 184, 85],
+   "text": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+   "reads": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "e3B0c44298Fc1C149aFbF4c8996Fb92427Ae41E4649b934Ca495991B7852b855"
+   ]
+  },
+  {
+   "name": "the value of the leaf tests",
+   "bytes": [240, 247, 254, 5, 12, 19, 26, 33, 40, 47, 54, 61, 68, 75, 82, 89, 96, 103, 110, 117, 124, 131, 138, 145, 152, 159, 166, 173, 180, 187, 194, 201],
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9",
+   "reads": [
+    "f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9",
+    "f0F7fE050c131A21282f363D444b525960676E757c838A91989fA6aDb4BbC2c9"
+   ]
+  }
+ ],
+ "refused": [
+  {
+   "name": "no text",
+   "text": ""
+  },
+  {
+   "name": "62 digits (31 bytes)",
+   "text": "F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "63 digits",
+   "text": "0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "65 digits",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C90"
+  },
+  {
+   "name": "66 digits (33 bytes)",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C900"
+  },
+  {
+   "name": "128 digits (two hashes)",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a letter after F in place of the first digit",
+   "text": "G0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a letter after f in place of the last digit",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2Cg"
+  },
+  {
+   "name": "0x before the 64 digits",
+   "text": "0xF0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "0x in place of the first two digits",
+   "text": "0xF7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a space before the 64 digits",
+   "text": " F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a space after the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9 "
+  },
+  {
+   "name": "a space in place of the first digit",
+   "text": " 0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a space in place of the last digit",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C "
+  },
+  {
+   "name": "a line end after the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9\n"
+  },
+  {
+   "name": "a line end in place of the last digit",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C\n"
+  },
+  {
+   "name": "a plus sign in place of the first digit",
+   "text": "+0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a minus sign in place of the first digit",
+   "text": "-0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a colon between the bytes",
+   "text": "F0:F7:FE:05:0C:13:1A:21:28:2F:36:3D:44:4B:52:59:60:67:6E:75:7C:83:8A:91:98:9F:A6:AD:B4:BB:C2:C9"
+  },
+  {
+   "name": "a full-width digit as the last of 64 characters",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C\uff10"
+  },
+  {
+   "name": "a full-width digit after 61 digits: 64 bytes of UTF-8",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC\uff10"
+  },
+  {
+   "name": "an Arabic-Indic digit after 62 digits: 64 bytes of UTF-8",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2\u0660"
+  },
+  {
+   "name": "a NUL after 32 of the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B5259\u000060676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a NUL in place of the 33rd digit",
+   "text": "F0F7FE050C131A21282F363D444B5259\u00000676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a NUL after the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9\u0000"
+  },
+  {
+   "name": "a tab before the 64 digits",
+   "text": "\tF0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a tab after 32 of the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B5259\t60676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a tab after the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9\t"
+  },
+  {
+   "name": "a carriage return before the 64 digits",
+   "text": "\rF0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a carriage return after 32 of the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B5259\r60676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a carriage return after the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9\r"
+  },
+  {
+   "name": "a line end before the 64 digits",
+   "text": "\nF0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a line end after 32 of the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B5259\n60676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "0X before the 64 digits",
+   "text": "0XF0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "0X in place of the first two digits",
+   "text": "0XF7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  }
+ ]
+}

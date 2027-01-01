@@ -55,11 +55,11 @@ button { font: inherit; cursor: pointer; color: inherit; }
 .grow { flex: 1; min-width: 8px; }
 .dim { color: var(--dim); }
 
-/* ---- marks: an app's icon or letter, an account's letter ---- */
+/* ---- marks: an app's icon or letter, an account's letter, the signed-in person's own picture ---- */
 .mark, .avatar { flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; font-weight: 700; line-height: 1; color: #fff; background: hsl(var(--h, 210) 55% 42%); }
 .avatar { border-radius: 50%; }
 .mark.plain, .avatar.plain { background: var(--track); color: var(--text); font-weight: 400; }
-img.mark.icon { background: none; object-fit: cover; padding: 0; }
+img.mark.icon, img.avatar.icon { background: none; object-fit: cover; padding: 0; }
 .big { width: 34px; height: 34px; font-size: 16px; border-radius: 9px; }
 .avatar.big { border-radius: 50%; }
 /* An account's name, wherever the dock says one: the mark in front, one weight, never broken. */

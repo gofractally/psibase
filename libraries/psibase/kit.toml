@@ -41,7 +41,6 @@ services = [
     "packages/system/VerifyBr1/include",
     "packages/system/VerifyK1/include",
     "packages/system/VerifyR1/include",
-    "packages/system/VirtualServer/service/cpp/include",
     "packages/local/XAdmin/include",
     "packages/local/XDb/include",
     "packages/local/XEvents/include",

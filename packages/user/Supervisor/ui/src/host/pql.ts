@@ -35,7 +35,7 @@
 import { methodName, methodNumber } from "../method-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { accountResolver } from "../../../../../shared-ui/lib/account-resolver";
+import { accountResolver, namesQuery } from "../../../../../shared-ui/lib/account-resolver";
 import { cidFromText, cidText } from "../../../../CommonApi/common/packages/common-lib/src/cid";
 import { PQL } from "./door";
 import { viewDirectory } from "./view-accounts";
@@ -116,6 +116,7 @@ const decimalOf = (text: string): { quantity: { value: bigint }; precision: numb
     if (quantity > QUANTITY_MOST) throw new Error(`"${text}" is more than a quantity holds`);
     return { quantity: { value: quantity }, precision: fraction.length };
 };
+const HASH_DIGITS = /^[0-9a-fA-F]{64}$/;
 /** A token name's text: the name where the number is a name's code; else the number, `#<decimal digits>`. */
 const tokenNameText = (number: bigint): string => {
     const text = psio.numberToName(number);
@@ -166,6 +167,15 @@ export const leafTypes: psio.PsszCustomHandlers = {
     Volume: digits("a volume"),
     Tag: digits("a tag"),
     Seq: digits("a transfer's number"),
+    // A hash of 32 bytes: its 64 hex digits, capitals when written, either case when read. The texts of
+    // doc/consensus/vectors/checksum256-text.json, which the Rust and C++ tables are held to as well.
+    Checksum256: {
+        toText: (value) => psio.toHex(bytesOf(value)).toUpperCase(),
+        fromText: (text) => {
+            if (!HASH_DIGITS.test(text)) throw new Error(`"${text}" is not a hash's 64 hex digits`);
+            return psio.fromHex(text);
+        },
+    },
     // An amount with its decimal places: its decimal number (see `decimalText` above).
     Decimal: {
         toText: decimalText,
@@ -227,8 +237,10 @@ export const createPql = (deps: PqlDeps) => {
     // answer that needs no request to Accounts comes sooner than one that does, so with one store an app
     // could tell which accounts ANOTHER app had named. An app asking about a number another app already
     // asked about has the node asked again.
-    const lookup = async (query: string, block?: number) => {
-        const { body } = await deps.post("accounts", GRAPHQL, text(query), false, block);
+    // (The resolver hands the numbers; the text sent to Accounts for them is written here, with the resolver's
+    // own `namesQuery`.)
+    const lookup = async (ids: bigint[], block?: number) => {
+        const { body } = await deps.post("accounts", GRAPHQL, text(namesQuery(ids)), false, block);
         return JSON.parse(new TextDecoder().decode(body)).data?.accountNames;
     };
     let resolvers = new Map<string, ReturnType<typeof accountResolver>>();
@@ -258,12 +270,11 @@ export const createPql = (deps: PqlDeps) => {
     // schema already held) is followed by a wait that doubles, 1 s to a minute (`schemaHoldOff`):
     // within it nothing is fetched and the answer is what is held ("unasked" where nothing is).
     //
-    // Seen 2026-12-10, about 600 requests a second from one open tab for as long as it stayed open:
-    // `vserver`'s "not found" for `/pql-schema` comes without `Access-Control-Allow-Origin`, so
-    // from the supervisor's origin the fetch does not answer 404, it THROWS. The rejection was
-    // passed on, nothing was remembered, and the resource plugin, whose subscription failed with
-    // it, subscribed again at once: each time one more fetch. A thrown fetch now decides nothing
-    // (the text goes to `/graphql`, which that service has), and is not repeated before the wait.
+    // WHY: a service's "not found" for `/pql-schema` may come without `Access-Control-Allow-Origin`,
+    // and then from the supervisor's origin the fetch does not answer 404, it THROWS. Were the
+    // rejection passed on and nothing remembered, a plugin that subscribes again the moment its
+    // subscription fails would make one more fetch each time, as fast as it can ask. So a thrown
+    // fetch decides nothing (the text goes to `/graphql`), and is not repeated before the wait.
     const now = deps.now ?? (() => Date.now());
     const unchanged = new Map<string, { count: number; at: number }>();
     const held = (app: string): psio.PqlSchema | null | "unasked" => {

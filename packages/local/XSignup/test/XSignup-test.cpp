@@ -2,7 +2,7 @@
 // account lists, the service's own pages, a sign-up's first steps (its
 // ticket, the provider's round trip, the bound on tickets), the providers'
 // secrets and the configuration. The chain these cases run on has no
-// invite service and bills in no token, so a request for an invite is
+// invite service and no billing service, so a request for an invite is
 // answered "not inviting" where the node's inviting account is not there,
 // and "no invites to give" where it is.
 //
@@ -39,7 +39,6 @@
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/system/Spki.hpp>
-#include <services/system/VirtualServer.hpp>
 #include <services/user/Tokens.hpp>
 #include "Guest.hpp"
 
@@ -857,9 +856,9 @@ TEST_CASE("x-signup: a sign-up begun on the service's own page")
       CHECK(f.own("/invite", body).status == HttpStatus::badRequest);
    }
 
-   // THIS NETWORK BILLS IN NO TOKEN, and its inviting account does not
-   // exist: the first page is told the node is not inviting, and no invite
-   // is made, in words.
+   // THIS NETWORK HAS NO BILLING SERVICE, and its inviting account does
+   // not exist: the first page is told the node is not inviting, and no
+   // invite is made, in words.
    CHECK(!f.status().open);
    {
       auto asked = f.invite(begun.ticket, k);

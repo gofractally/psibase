@@ -5,9 +5,11 @@
 
 mod billing;
 mod demo;
+mod frozen_address;
 mod invites;
 mod owner;
 mod owner_change;
+mod owner_freeze;
 mod queries;
 mod site;
 mod story;

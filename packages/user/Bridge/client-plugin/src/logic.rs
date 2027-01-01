@@ -83,7 +83,7 @@ pub fn bridge_send(
     receiver: AccountNumber,
     days: u16,
 ) -> Act {
-    let to_chain: Checksum256 = *to_chain;
+    let to_chain: Checksum256 = (*to_chain).into();
     of_bridge(
         method!("send"),
         psio::to_pssz(&(token, Quantity::new(units), to_chain, receiver, days)),
@@ -157,14 +157,14 @@ pub fn receive(proven: &Proven, body: &[u8]) -> Act {
 /// `bridge.listen(chain)`: the bridge declares to relay the channel it
 /// listens on for a chain, the endorsed one. Anyone's to send.
 pub fn listen(chain: &[u8; 32]) -> Act {
-    let chain: Checksum256 = *chain;
+    let chain: Checksum256 = (*chain).into();
     of_bridge(method!("listen"), psio::to_pssz(&(chain,)))
 }
 
 /// `bridge.refund(channel, seq, body)`: a voided transfer, back into its
 /// sender's deposit. Anyone's to send.
 pub fn refund(channel: &[u8; 32], seq: u64, body: &[u8]) -> Act {
-    let channel: Checksum256 = *channel;
+    let channel: Checksum256 = (*channel).into();
     of_bridge(
         method!("refund"),
         psio::to_pssz(&(channel, seq, body.to_vec())),
@@ -176,7 +176,7 @@ pub fn refund(channel: &[u8; 32], seq: u64, body: &[u8]) -> Act {
 pub fn notice_body(seq: u64, body: &[u8]) -> Vec<u8> {
     bridge_core::payload::pack_voided(&bridge_core::payload::Voided {
         seq,
-        bodyHash: psibase::sha256(body),
+        bodyHash: psibase::sha256(body).into(),
     })
 }
 

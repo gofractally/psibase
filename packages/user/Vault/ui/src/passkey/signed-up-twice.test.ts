@@ -64,6 +64,10 @@ let request: Request;
 /** What a window's page wrote into the element of an id (the last to write). */
 let elements: Map<string, { textContent: string; hidden: boolean; replaceChildren: () => void }>;
 
+// THE CHAIN'S WORD ON THE NAME while neither sign-up's account exists: it has no such account. (The pages' one reader
+// of an account's record is stood in for: ../cli-login/chain-record.ts `readRecord`.)
+vi.mock("../cli-login/chain-record", async (original) => ({ ...(await original<typeof import("../cli-login/chain-record")>()), readRecord: async () => undefined }));
+
 /** The invitation's page answers the window `window` its question `n`. */
 const answered = (window: number, n: number, body: object) => {
     for (const hears of hearers.slice(opened[window], opened[window + 1] ?? hearers.length)) hears({ origin: INVITE, source: opener, data: { ...body, invite: 1, n } });
@@ -128,8 +132,7 @@ beforeEach(async () => {
     frame = await newRequestKey();
     request = { publicHalf: frame.publicHalf, nonce: frame.nonce, shared: false };
     const waiting = encodeRequest(request);
-    // THE NODE, as the pages' own host: as in signup-road.test.ts, and the chain's word on the name while neither
-    // sign-up's account exists (it has no such account).
+    // THE NODE, as the pages' own host: as in signup-road.test.ts. (The chain's word on the name is `readRecord`'s, above.)
     vi.stubGlobal("fetch", async (path: string, init?: { method?: string; body?: unknown }) => {
         switch (`${init?.method ?? "GET"} ${path}`) {
             case "GET /common/chainid":
@@ -140,8 +143,6 @@ beforeEach(async () => {
                 return new Response(fromHex(FILE_HEADS[0].packed) as BodyInit);
             case "GET /common/checkers":
                 return new Response(packCheckers(HOST_CHECKERS) as BodyInit, { headers: { "Content-Type": "application/octet-stream" } });
-            case "POST /proxy/auth-sig/graphql":
-                return new Response(JSON.stringify({ data: { account: null } }));
             case `POST /common/transit/otk/${APP}/peek`:
             case `POST /common/transit/otk/${APP}/take`:
                 return new Response(waiting);

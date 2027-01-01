@@ -9,8 +9,8 @@
 #
 # This test checks what a node alone can show: who is sent what. With
 # TOKENS_RECORDING set to a path it also writes a recording there, which is
-# replayed by the plugin's own code in
-# `cargo test -p tokens-plugin --test replay` (given the same path); that
+# replayed by the client plugin's own code in
+# `cargo test -p tokens-client-plugin --test replay` (given the same path); that
 # checks that applying the recorded events to the socket's answer gives the
 # last query. Without TOKENS_RECORDING no recording is written: the test
 # leaves no file behind.
@@ -78,7 +78,7 @@ TRUSTEE_PROVES, BENEFICIARY_PROVES, FROZEN = 1, 2, 4
 PROVE, WAIT = 1, 2
 
 # The query a view starts from, as the plugin writes it (`snapshot_query`,
-# plugin/src/logic.rs): the first page of each of an account's two lists,
+# client-plugin/src/logic.rs): the first page of each of an account's two lists,
 # each row with its token, and the watched tokens, all read at one block.
 # Nobody signed in: the watched tokens.
 TOKEN = 'id precision flags proxies mayProxy cancelled issuer issued retired maxIssued icon label'

@@ -102,7 +102,7 @@ pub const NODE_REFUSED_CODE: u32 = 8;
 pub const NODE_REFUSED: &str = "node-refused: ";
 /// What the network's resource service says, after an account, of an account that cannot pay for a
 /// transaction it is billed for
-/// (packages/system/VirtualServer/service/src/tx_cache/balance_cache.rs). It says the account as the
+/// (the billing service at `vserver`, which is not of this tree). It says the account as the
 /// text of its number: the name, or `#` and 13 characters for a name that does not fit its number.
 pub const NO_FUEL_WORDS: &str = " has insufficient resource balance";
 /// The kind this plugin's own error begins with where the account's send was refused because the
@@ -520,7 +520,7 @@ pub fn checker_of(value: &Value) -> Result<Checksum256, String> {
     if hash == [0; 32] {
         return Err(format!("its checker is {ZERO_HASH}"));
     }
-    Ok(hash)
+    Ok(hash.into())
 }
 
 /// A member's key as the query service answers it, if the member is a key: (its checker's hash, its
@@ -1431,7 +1431,7 @@ fn of(needed: u32, approvers: u32) -> String {
 fn rechecked_line(person: &Person, old: &Person) -> Line {
     let code = |who: &Who| {
         who.only_key()
-            .map(|(hash, _)| hex(hash))
+            .map(|(hash, _)| hex(&hash[..]))
             .unwrap_or_default()
     };
     Line {
@@ -1501,7 +1501,7 @@ fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Secti
                 .count()
                 > 1 =>
         {
-            format!("{} (checked by code {})", who.name(), hex(hash))
+            format!("{} (checked by code {})", who.name(), hex(&hash[..]))
         }
         _ => who.name(),
     };

@@ -914,11 +914,11 @@ fn reply_of(case: &Proves, proof: Option<InclusionProof>) -> PushReply {
     PushReply {
         level: "block".into(),
         outcome: "ok".into(),
-        id: hex(&case.transaction_id),
+        id: hex(&case.transaction_id[..]),
         head: None,
         block: Some(PushBlock {
             number: case.header_block_num,
-            id: hex(&case.block_id),
+            id: hex(&case.block_id[..]),
         }),
         trace: None,
         error: None,
@@ -944,16 +944,16 @@ fn reply_json(case: &Proves, digits: fn(&[u8]) -> String, proof: &str) -> String
                 .collect::<Vec<_>>()
                 .join(","),
             digits(&record.siblings),
-            digits(&record.proofHash),
+            digits(&record.proofHash[..]),
             digits(&record.header),
         ),
         other => other.to_string(),
     };
     format!(
         r#"{{"level":"block","outcome":"ok","id":"{}","head":null,"block":{{"number":{},"id":"{}"}},"trace":null,"error":null,"refusal":null{proof}}}"#,
-        hex(&case.transaction_id),
+        hex(&case.transaction_id[..]),
         case.header_block_num,
-        hex(&case.block_id),
+        hex(&case.block_id[..]),
     )
 }
 
@@ -1026,7 +1026,7 @@ fn the_reply_is_read_from_json_with_the_proof_and_without() {
     let case = the_case("the second of two");
     let good = reply_json(&case, hex, "the record");
     assert!(serde_json::from_str::<PushReply>(&good).is_ok());
-    let proof_hash = hex(&case.proof.proofHash);
+    let proof_hash = hex(&case.proof.proofHash[..]);
     let siblings = hex(&case.proof.siblings);
     for (what, from, to) in [
         (
@@ -1083,7 +1083,7 @@ fn the_reply_is_written_as_json_with_the_hex_psio_writes() {
     assert_eq!(proof["place"], 37);
     assert_eq!(proof["leaves"], 40);
     assert_eq!(proof["siblings"], upper(&case.proof.siblings));
-    assert_eq!(proof["proofHash"], upper(&case.proof.proofHash));
+    assert_eq!(proof["proofHash"], upper(&case.proof.proofHash[..]));
     assert_eq!(proof["header"], upper(&case.proof.header));
     assert_eq!(
         proof["subjective"],
@@ -1290,11 +1290,11 @@ fn reply_for(block: &Block, id: &Checksum256, proof: Option<InclusionProof>) -> 
     PushReply {
         level: "block".into(),
         outcome: "ok".into(),
-        id: hex(id),
+        id: hex(&id[..]),
         head: None,
         block: Some(PushBlock {
             number: block.header.blockNum,
-            id: hex(&block_id(&block.header)),
+            id: hex(&block_id(&block.header)[..]),
         }),
         trace: None,
         error: None,
@@ -1351,7 +1351,7 @@ fn the_client_takes_a_reply_whose_proof_is_of_what_it_sent_and_a_reply_without_o
                 .unwrap_or_else(|e| panic!("{place} of {count}: {e}"));
             // The block's id in upper case names the same block.
             let mut shouted = reply.clone();
-            shouted.block.as_mut().unwrap().id = upper(&block_id(&block.header));
+            shouted.block.as_mut().unwrap().id = upper(&block_id(&block.header)[..]);
             check_push_reply_proof(&id, &shouted).unwrap();
             // A node that gives no proof: nothing to check.
             check_push_reply_proof(&id, &reply_for(&block, &id, None)).unwrap();
@@ -1389,8 +1389,8 @@ fn the_client_refuses_a_reply_whose_proof_is_of_another_transaction() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("block 700"), "{error}");
-    assert!(error.contains(&hex(&block_id)), "{error}");
-    assert!(error.contains(&hex(&mine)), "{error}");
+    assert!(error.contains(&hex(&block_id[..])), "{error}");
+    assert!(error.contains(&hex(&mine[..])), "{error}");
 
     // The reply names the transaction it proves, in its `id` word: what
     // was sent is still not shown to be in the block.
@@ -1400,7 +1400,7 @@ fn the_client_refuses_a_reply_whose_proof_is_of_another_transaction() {
     // And the other way round: a reply that proves what was sent is
     // taken whatever its `id` word says.
     for word in [
-        hex(&theirs),
+        hex(&theirs[..]),
         "00".repeat(32),
         String::new(),
         "not an id".into(),
@@ -1441,9 +1441,15 @@ fn the_client_refuses_a_reply_whose_proof_is_of_another_block() {
     let reply = reply_for(&named, &id, Some(proof_of(&other, 3)));
     let error = check_push_reply_proof(&id, &reply).unwrap_err().to_string();
     assert!(error.contains("block 700"), "{error}");
-    assert!(error.contains(&hex(&block_id(&named.header))), "{error}");
+    assert!(
+        error.contains(&hex(&block_id(&named.header)[..])),
+        "{error}"
+    );
     // (and it says which block the proof is of)
-    assert!(error.contains(&hex(&block_id(&other.header))), "{error}");
+    assert!(
+        error.contains(&hex(&block_id(&other.header)[..])),
+        "{error}"
+    );
 
     // A header changed in one bit of its time: a proof of a block that
     // does not exist.
@@ -1477,7 +1483,7 @@ fn the_client_refuses_a_proof_in_a_reply_that_names_no_block_for_it() {
     reply.block = None;
     assert!(check_push_reply_proof(&id, &reply).is_err());
 
-    let whole = hex(&block_id(&block.header));
+    let whole = hex(&block_id(&block.header)[..]);
     for word in [
         String::new(),
         whole[2..].to_string(),

@@ -53,9 +53,10 @@ what modules log. A key is P-256 (a PEM file) or secp256k1 (a PEM file, or a
 file holding WIF): the two curves the chain's signature service accepts.
 `$PSICL_MODULE_CHECK_MS` is how often a running module is compared with what
 its app has now (a minute; a changed one is started again).
-`$PSICL_FUEL_APP` names the app whose client plugin is asked, before a
-transaction is signed, to keep the payer's fuel up (default `vserver`, the
-network's resource service; empty: nobody is asked). For tests,
+Which app's client plugin is asked, before a transaction is signed, to keep
+the payer's fuel up is the chain's answer and no variable's: psicl asks
+`transact` which account bills (`billingService`) when a session's first
+transaction needs it (names none: nobody is asked). For tests,
 `$PSICL_BREAK_QUERY=<service>:<n>` sends that service's next `n`
 subscriptions with a query it does not answer.
 psicl does not start while a variable that begins `CLPSI_` is set: it says of
@@ -181,7 +182,6 @@ cd rust && cargo test -p psicl -p psibase_client_plugin -p psibase_broker -p psi
 # Under packages/ a native test NEEDS the host as its target: packages/.cargo/config.toml
 # builds for wasm by default, and without --target the tests are built as wasm and do not run.
 cd packages/user && cargo test -p tokens-client-plugin -p tokens-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # the plugin and the view against a scripted host
-cd packages/system/VirtualServer/client-plugin && cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # the fuel plugin's rule (a workspace of its own)
 rust/psicl/tests/wallet_test.py [--tcp]                    # against a real node; see its header
 rust/psicl/tests/pty_test.py                               # the interactive terminal in a real pseudo-terminal, against a real node; see its header
 ```
@@ -321,31 +321,37 @@ which waits for the process's answer as long as every request does
 (30 s): where none has come by then it ends with status 1 and says that
 whether the process ended is not known. A home has one: the process
 holds a lock on `~/.psicl/vault.process.lock` (0600) from its start as
-long as it lives, and one that is started while another holds it (one
-that runs, is starting, or is ending) says so in one line and ends.
-Where nothing answers at the socket although a process holds the lock,
-that process has to be ended before a new one of this psicl can serve.
-`psicl vault stop`, `vault lock` and `vault status` say it of such a
-home (nothing answers at the socket, the lock is held): what may hold
-the lock (a vault process that is starting or ending, one that runs
-without its socket, another program), to do it again in a moment, and
-where it says the same, to end the process that holds the file. `stop`
-and `lock` end with status 1 there, and `lock` does not say that the
-vault is locked; `status` prints the line and ends with status 0;
-`reset` stops first, so it fails the same way and drops nothing. A
-process that answered a `vault stop` holds the lock until it has ended:
-for that moment a `vault` command that follows the stop can read the
-same of its home, and done again once that process is gone it finds
-none. Where nothing answers and the lock could not be looked at (its
+long as it serves, and one that is started while something else holds
+the lock says so in one line and ends. What holds it may be a vault
+process of the home that runs, is starting or is ending, or a psicl
+looking at the lock at that moment: a vault process that is started
+while a psicl looks at the lock ends too, and the command that needed
+it is run again. The line itself says to run the command again and,
+if it ends the same way, that `psicl vault status` says what answers
+at the home's socket. Where nothing answers at the socket and the lock
+is held, `psicl vault stop`, `vault lock` and `vault status` say so:
+what may hold the lock (a vault process that is starting or ending,
+one that runs without its socket, another program), that no new vault
+process of this psicl can serve the home while it is held, to do it
+again in a moment, and where it says the same, to end the process
+that holds the file. `stop` and `lock` end with status 1 there, and
+`lock` does not say that the vault is locked; `status` prints the line
+and ends with status 0; `reset` stops first, so it fails the same way
+and drops nothing. `vault stop` says that the process ended once that
+process has let the lock go; after the stop of a vault process of an
+older psicl, a command that follows can say once that the lock is
+held. Where nothing answers and the lock could not be looked at (its
 file cannot be opened, for another reason than that there is none, or
 the lock is refused for another reason than that it is held), the four
 say that in one sentence, with the failure in the system's words, and
 that whether a vault process holds a key open is not known: `stop`,
 `lock` and `reset` end with status 1 and `status` prints it; nothing is
 said to be locked and nothing is dropped. With the lock free, or no
-lock's file, they say that no vault process runs; a vault process of a
-psicl made before there was a lock holds none, so one whose socket's
-file is gone is not seen by them.
+lock's file, `stop` and `status` say that no vault process runs, `lock`
+that the vault is locked, and `reset` drops the vault's password; a
+vault process that holds no lock (one of a psicl made before there was
+a lock, or one whose start was given none) and whose socket's file is
+gone is not seen by them.
 
 The process runs the module only if it is this psicl's. The module answers
 which vault it is (its export `form`: `psibase_vault::FORM`, written in that
@@ -567,8 +573,9 @@ request waits in the other app.
 
 `psicl` with no app opens its home screen: the apps that have a terminal
 view (asked of each candidate's site: those named with `--dev`, and
-tokens, ipfs, vserver, accounts, auth-sig; the chain keeps no list of such
-apps yet), and the accounts whose keys the vault holds. Any other app is
+tokens, ipfs, accounts, auth-sig; the chain keeps no list of such apps
+yet, and no name is fixed here for the account that bills), and the
+accounts whose keys the vault holds. Any other app is
 opened by naming it (`psicl <app>`), or listed where it is named with
 `--dev`: that is the road meanwhile. A row reads the name a person knows
 the app by, where the one list of names has one
@@ -697,9 +704,8 @@ them. A refusal of the send itself is said after "Nothing was sent: "
 only where the status is `1`, and in its own words alone otherwise. Where
 that refusal is the end at the hold and the status is `3` or `4`, the
 hold's words are not said (`--details` shows them): the send says "No
-answer came on this network, so the send was not finished from here:
-`psicl bridge` shows under Sent what was sent.", and its run says an
-unknown outcome as after any other failure. A
+answer came on this network, so the send was not finished from here.",
+and its run says an unknown outcome as after any other failure. A
 send that comes to its end (it arrived; or nobody is signed in on the
 other network, psicl said so before it asked, and the link is printed)
 ends `0` and says none of those lines, and no send writes a block down
@@ -804,22 +810,35 @@ the request the opener was serving.
 - **`host.ask` still carries two decisions about an app's data**: tokens'
   `request_permission` and `balances_of_user`. They are to become the same
   redirect to the wallet's own view that profiles uses.
-- **Fuel is refilled only where `vserver` has a client plugin.** Before a
-  transaction is signed the broker asks the fuel app's plugin (see `Fuel`
-  in the design page). The `VirtualServer` package serves that plugin
-  (`/client/client-plugin.wasm`, and the terminal view `/cli/cli.wasm`)
-  from `vserver`'s site; `--dev vserver=<dir>` names a directory in its
-  place. Where the site's answer is about the file and gives no module
-  (404, or any status but 401, 403 and 5xx; a file that is no module),
-  psicl logs once that fuel is not kept up and asks nobody again in that
-  run. Where the fetch got no answer about the file (the sign-in not
-  taken, 401 or 403, 5xx, the node not reached) psicl logs that once and
-  asks again at each transaction. What the plugins add leads the
-  transaction; where it holds an account-control service's action, none
-  of it does and the log names the service. A chain of the `Minimal` set
-  installs no `VirtualServer` and bills nothing. Where a network bills
-  and fuel is not kept up, an account that only ever uses psicl runs dry
-  in the end (its transactions then fail with the kind `out-of-fuel`).
+- **Fuel is refilled only where the account that bills has a client
+  plugin.** Before a transaction is signed the broker asks the fuel app's
+  plugin (see `Fuel` in the design page). WHICH APP THAT IS, IS THE
+  CHAIN'S ANSWER: psicl names none, and asks `transact`'s query service
+  (`billingService`) when a transaction first needs it. The answer is
+  kept for the life of the process that runs the broker (a terminal's
+  own, or the user's broker process): while it lives, a change of the
+  chain's answer is not read. Where the chain names nobody, nobody is
+  asked and nothing is said. WHERE THE READ FAILS (the node refuses, or
+  does not answer within the 8 s the broker waits; the answer has errors,
+  lacks the field, or holds no account's name) A PERSON SEES NOTHING: no
+  line on the screen and none on the terminal. The transaction goes on
+  with nobody asked for fuel, and the next transaction asks the chain
+  again. The one line is the broker's, once a process, in the file
+  `$PSICL_LOG` names (nowhere where that is not set): "fuel is not kept
+  up while the host cannot say who bills: it is asked again at each
+  transaction". The plugin is fetched from the site of the account the
+  chain names (`/client/client-plugin.wasm`); `--dev <account>=<dir>`
+  names a directory in its place. Where the site's answer is about the
+  file and gives no module (404, or any status but 401, 403 and 5xx; a
+  file that is no module), psicl logs once that fuel is not kept up and
+  asks nobody again in that run. Where the fetch got no answer about the
+  file (the sign-in not taken, 401 or 403, 5xx, the node not reached)
+  psicl logs that once and asks again at each transaction. What the
+  plugins add leads the transaction; where it holds an account-control
+  service's action, none of it does and the log names the service.
+  Where a network bills and fuel is not kept up, an account that only
+  ever uses psicl runs dry in the end (its transactions then fail with
+  the kind `out-of-fuel`).
 - **No hash to ask the node for**: a module is fetched each start; `cache/`
   only keeps what ran.
 - Sign-in is by a key in the vault; the hand-off from a browser is not built.

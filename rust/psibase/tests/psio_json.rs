@@ -237,7 +237,7 @@ fn a_variant_is_an_object_of_one_member() {
         producers: vec![Producer {
             name: account("prod"),
             auth: psibase::Claim {
-                verifier: [0xc5; 32],
+                verifier: [0xc5; 32].into(),
                 rawData: vec![0x30],
             },
             finality: None,
@@ -266,7 +266,7 @@ fn an_accounts_owner_and_a_call_frame() {
     // one with no owner.
     let owned = Ownership {
         owner: Some(Owner::Key(psibase::Claim {
-            verifier: [0xab; 32],
+            verifier: [0xab; 32].into(),
             rawData: vec![1, 2, 0xab],
         })),
         ownerSequence: 1,
@@ -298,6 +298,7 @@ fn an_accounts_owner_and_a_call_frame() {
 #[test]
 fn a_request_for_an_account_and_its_terms() {
     use psibase::services::accounts::{Owner, Recovery, Request, REQUEST_OWNER_CHANGE};
+    use psibase::TimePointSec32;
     // What `accounts::requestsOf` answers, a request at a time: one its
     // key has accepted, and the same while its account is held. The hash
     // in the new owner's claim is its 64 hex digits.
@@ -306,10 +307,10 @@ fn a_request_for_an_account_and_its_terms() {
         id: 3,
         kind: REQUEST_OWNER_CHANGE,
         newOwner: Owner::Key(psibase::Claim {
-            verifier: [0xab; 32],
+            verifier: [0xab; 32].into(),
             rawData: vec![1, 2, 0xab],
         }),
-        due: TimePointSec::from_ticks(1795342530),
+        due: TimePointSec32::from_ticks(1795342530),
         accepted: true,
         heldAt: None,
     };
@@ -321,15 +322,20 @@ fn a_request_for_an_account_and_its_terms() {
         )
     };
     pinned(&request, &text("null"));
-    request.heldAt = Some(TimePointSec::from_ticks(1795342470));
+    request.heldAt = Some(TimePointSec32::from_ticks(1795342470));
     pinned(&request, &text(r#""2026-11-22T10:14:30Z""#));
 
     // What `accounts::recoveryOf` answers of an account that has set no
-    // terms.
-    pinned(
-        &Recovery::of(account("alice")),
-        r#"{"account":"alice","partner":null,"changeDelay":604800,"noticeDelay":2592000,"frozenNoticeDelay":7776000}"#,
-    );
+    // terms, and of the same account once its owner froze it.
+    let terms = |frozen: bool| {
+        format!(
+            r#"{{"account":"alice","partner":null,"changeDelay":604800,"noticeDelay":2592000,"frozenNoticeDelay":7776000,"frozen":{frozen}}}"#
+        )
+    };
+    let mut recovery = Recovery::of(account("alice"));
+    pinned(&recovery, &terms(false));
+    recovery.frozen = true;
+    pinned(&recovery, &terms(true));
 }
 
 #[test]

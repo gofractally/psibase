@@ -25,9 +25,10 @@ export const NO_LIVE_UPDATES = failure("host", "the network does not send this p
 /**
  * WHAT A PLUGIN IS ANSWERED WHERE IT IS ONLY ASKED SOMETHING and does what only a press of the person, or a page of
  * its own, has done (../../../DOCK-APPS.md, section 14): a transaction, a use of the person's key, a request to an
- * outside host, a page or a question put before the person. The host's own failure (`host: ...`), in the one
- * sentence, from both places that keep the rule: the host of the client plugins (host.ts `Open.reads`) and the
- * legacy path's calls of this frame's own that only ask (../supervisor.ts `ownReads`).
+ * outside host, a page or a question put before the person. The host's own failure (`host: ...`), as the legacy
+ * path's calls of this frame's own that only ask say it (../supervisor.ts `ownReads`). For the client plugins the
+ * rule and this sentence, word for word, are the broker's (rust/psibase_broker/src/show.rs `OnlyReads::Dock`): the
+ * host hands the broker the word that a call only reads (host.ts `ClientHost.call`) and passes its refusal on.
  */
 export const MAY_ONLY_READ = "this call may only read: the dock asked for itself, with no press of the person behind it";
 

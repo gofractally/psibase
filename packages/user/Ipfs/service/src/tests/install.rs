@@ -171,7 +171,7 @@ fn look(chain: &Chain) -> Seen {
     let reply = ask("/");
     let script = ask("/js/app.js");
     Seen {
-        code,
+        code: code.map(Into::into),
         page: (reply.status == 200).then(|| body(&reply)),
         version: header(&reply, VERSION),
         script_version: header(&script, VERSION),
@@ -405,7 +405,7 @@ fn code_hash(install: &Install, wasm: &[u8]) -> [u8; 32] {
                 .unwrap()
                 .codeHash
         ),
-        (account!("site-app"), hash),
+        (account!("site-app"), hash.into()),
         "the transaction that sets the app's code names the code that was staged"
     );
     hash
@@ -901,7 +901,7 @@ fn code_of(chain: &Chain) -> Option<[u8; 32]> {
         .kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account!("site-app")))
         .unwrap()
         .filter(|row| row.codeHash != [0u8; 32])
-        .map(|row| row.codeHash)
+        .map(|row| row.codeHash.into())
 }
 
 fn site_folder(chain: &Chain) -> Cid {

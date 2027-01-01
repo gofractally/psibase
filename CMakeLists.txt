@@ -70,6 +70,12 @@ endif()
 set(USER_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/user/target)
 set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/target)
 
+# Goes before every command that builds a Rust module a chain sends to its
+# clients: the module then names no folder of this machine
+# (gofractally/psibase#3752; the script says how). The ctest entry
+# built-modules-hold-no-home-path holds the build's packages to it.
+set(PSIBASE_WITHOUT_MACHINE_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/tools/without-machine-paths.sh ${CMAKE_BINARY_DIR})
+
 # The names of the node and of the tester. A program is named by the
 # language it is written in: psinoder and psitestr are written in Rust
 # (rust/node), psinodec and psitestc in C++ (programs/psinode,
@@ -923,7 +929,7 @@ ExternalProject_Add(SupervisorWasm
     # settings are given to THIS command only. Without them the module is
     # cargo's default release build and carries its name section:
     # 836,685 bytes (187,570 brotli -q 11) against 656,801 (162,289).
-    BUILD_COMMAND       cargo build -r -p psibase_broker --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
+    BUILD_COMMAND       ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r -p psibase_broker --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
                         --config "profile.release.opt-level=\"s\"" --config profile.release.lto=true --config profile.release.strip=true --config profile.release.codegen-units=1
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/rust/wasm32-unknown-unknown/release/psibase_broker.wasm ${SUPERVISOR_WASM}
     BUILD_BYPRODUCTS    ${SUPERVISOR_WASM}
@@ -968,7 +974,7 @@ ExternalProject_Add(VerifyP384Signer
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
 set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots Explorer:explorer ../system/Accounts:accounts ../system/Producers:producers)
-set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
+set(CLIENT_PLUGIN_BUILD ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
 foreach(APP_TUPLE ${CLIENT_PLUGIN_APPS})
@@ -992,7 +998,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # no page of the base runs one. Each goes beside its app's client
 # plugin (gofractally/psibase#2439).
 set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Hosts:hosts ../system/Accounts:accounts)
-set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
+set(CLI_VIEW_BUILD ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
 foreach(APP_TUPLE ${CLI_VIEW_APPS})
@@ -1008,30 +1014,11 @@ ExternalProject_Add(ClientPlugins
     CONFIGURE_COMMAND   ""
     BUILD_COMMAND       ${CLIENT_PLUGIN_BUILD}
     ${CLIENT_PLUGIN_COPIES}
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ipfs-cli-view
+    COMMAND             ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ipfs-cli-view
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/ipfs_cli_view.wasm ${IPFS_CLI_VIEW_FILE}
     COMMAND             ${CLI_VIEW_BUILD}
     ${CLI_VIEW_COPIES}
     BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES}
-    BUILD_ALWAYS        1
-    INSTALL_COMMAND     ""
-)
-
-# vserver's `/client/client-plugin.wasm` (fuel: every client keeps the payer's fuel up
-# through it). Its crate is a workspace of its own and packs no service's
-# actions itself, so it is a plain wasm32-unknown-unknown module.
-set(VSERVER_CLIENT_PLUGIN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VirtualServer/client-plugin)
-set(VSERVER_CLIENT_PLUGIN_FILE ${VSERVER_CLIENT_PLUGIN_DIR}/dist/client/client-plugin.wasm)
-ExternalProject_Add(VServerClientPlugin
-    SOURCE_DIR          ${VSERVER_CLIENT_PLUGIN_DIR}
-    CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${VSERVER_CLIENT_PLUGIN_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin
-    COMMAND             ${CMAKE_COMMAND} -E make_directory ${VSERVER_CLIENT_PLUGIN_DIR}/dist
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin/wasm32-unknown-unknown/release/vserver_client_plugin.wasm ${VSERVER_CLIENT_PLUGIN_FILE}
-    # Its terminal view (`/cli/cli.wasm`, ../cli-view: a workspace of its own), beside the plugin.
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${VSERVER_CLIENT_PLUGIN_DIR}/../cli-view/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin/wasm32-unknown-unknown/release/vserver_cli_view.wasm ${VSERVER_CLIENT_PLUGIN_DIR}/dist/cli/cli.wasm
-    BUILD_BYPRODUCTS    ${VSERVER_CLIENT_PLUGIN_FILE} ${VSERVER_CLIENT_PLUGIN_DIR}/dist/cli/cli.wasm
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -1054,9 +1041,7 @@ add_rs_component_workspace(packages/:Plugins
     kvtests
     setcode
     clientdata
-    packages
     permissions
-    sites
     host-accounts
     host-client
     host-http
@@ -1086,7 +1071,7 @@ set(AUTH_DELG_CLIENT_PLUGIN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Aut
 ExternalProject_Add(AuthDelegateClientPlugin
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p auth-delg-client-plugin
+    BUILD_COMMAND       ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p auth-delg-client-plugin
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/client-plugin/dist/client
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/auth_delg_client_plugin.wasm ${AUTH_DELG_CLIENT_PLUGIN_FILE}
     BUILD_BYPRODUCTS    ${AUTH_DELG_CLIENT_PLUGIN_FILE}
@@ -1104,7 +1089,7 @@ set(TRANSACTION_MAKER_WASM ${COMPONENT_BIN_DIR}/transaction-maker.wasm)
 ExternalProject_Add(TransactionMakerWasm
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p transaction-maker
+    BUILD_COMMAND       ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p transaction-maker
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/transaction_maker.wasm ${TRANSACTION_MAKER_WASM}
     BUILD_BYPRODUCTS    ${TRANSACTION_MAKER_WASM}
     BUILD_ALWAYS        1
@@ -1119,6 +1104,9 @@ include(libraries/psibase/sdk/pack_service.cmake)
 set(SERVICE_DIR ${CMAKE_CURRENT_BINARY_DIR}/share/psibase/packages)
 # A package that left the tree leaves its .psi in an older build folder: removed here, by name.
 include(cmake/RetiredPackages.cmake)
+# Read by the ctest entry client-state-audit (rust/CMakeLists.txt), which names the same path.
+include(cmake/DeclaredPackages.cmake)
+cmake_language(DEFER CALL psibase_write_declared_packages ${SERVICE_DIR} ${CMAKE_BINARY_DIR}/declared-packages.txt)
 
 set(PSIBASE_VERSION 0.29)
 
@@ -1410,27 +1398,6 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/VirtualServer.psi
-    PATH packages/system/VirtualServer
-    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
-    DEPENDS ${VServer_js_DEP} VServerClientPlugin
-)
-# cargo_psibase_package takes ONE value after DEPENDS (the page's target, the
-# Resources page of gofractally/psibase#2445); the client plugin and the
-# terminal view are taken from VirtualServer/client-plugin/dist, so the
-# package waits for them by this line.
-add_dependencies(VirtualServer_ext VServerClientPlugin)
-
-# The test service of storage billing (gofractally/psibase#2437): rows of a
-# size a test names. In the package index, so that a test chain can install
-# it; in no default set and not installed.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/TestStorage.psi
-    PATH packages/system/VirtualServer/test-storage
-    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
-)
-
 # Shared accounts (gofractally/psibase#2536): `roles`, the registry auth
 # services publish to; `auth-multi`, the basic auth service of a shared
 # account; and the test definer of its tests. Built and in the package
@@ -1449,8 +1416,8 @@ cargo_psibase_package(
     DEPENDS RolesUiClientPlugins
 )
 # Their sites carry modules built outside cargo-psibase (packages/system/MultiAuth/ui/roles-ui.cmake:
-# the registry's client plugin; auth-multi's plugin and client plugin), taken from <package>/*/dist. As
-# with VirtualServer above, the packages wait for them by these lines.
+# the registry's client plugin; auth-multi's plugin and client plugin), taken from <package>/*/dist. The
+# packages wait for them by these lines.
 add_dependencies(Roles_ext RolesUiClientPlugins)
 add_dependencies(MultiAuth_ext RolesUiClientPlugins RolesUiAuthMultiPlugin)
 add_dependencies(MultiAuth RolesUiAuthMultiPlugin)
@@ -2120,10 +2087,8 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Sites.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Sites-schema.json
         SERVER sites
-        DATA ${Plugins_OUTPUT_FILE_sites} /plugin.wasm
         DATA ${ClientPlugin_FILE_sites} /client/client-plugin.wasm
     DEPENDS wasm
-    DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "BrotliSvc(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2268,16 +2233,13 @@ psibase_package(
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/site-settings/_spa /_spa
     DEPENDS ${Explorer_js_DEP} ClientPlugins
     DEPENDS wasm
-    # THE LIST HEAD HAD, not the four packages Explorer needs since its page moved onto its
-    # client plugin (Accounts Host HttpServer Ipfs). Tests that boot with Explorer have
-    # VirtualServer through this list and lean on it (gofractally/psibase#3646). Shown for
-    # two: the C++ tester's default chain (t-psibase-tests and t-Transact-test came up with
-    # no billing in force; that list names VirtualServer itself now) and
-    # rust/node/psinode/live/delta_join_live.py (its first wait ends at its limit). The
-    # other boot lists that name Explorer are counted in
+    # THE LIST HEAD HAD, less the billing package, which is not of the base: not the four
+    # packages Explorer needs since its page moved onto its client plugin (Accounts Host
+    # HttpServer Ipfs). Tests that boot with Explorer have the others through this list
+    # (gofractally/psibase#3646). The boot lists that name Explorer are counted in
     # tools/basesdk/ties-to-billing-and-wallet.txt and not yet run with the four. The list
     # is cut when each of them names what it needs.
-    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -2338,11 +2300,10 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Packages.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Packages-schema.json
         SERVER packages+1
-        SITE ${Plugins_OUTPUT_FILE_packages} /plugin.wasm
     SERVICE packages+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RPackages.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RPackages-schema.json
-    DEPENDS wasm ${Plugins_DEP}
+    DEPENDS wasm
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Nop(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2605,7 +2566,7 @@ psibase_package(
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db Merkle Relay
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
 )
 
@@ -2629,7 +2590,7 @@ psibase_package(
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
 )
 
@@ -2646,7 +2607,7 @@ psibase_package(
     # network adds its own setup package to it.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact Home AppStore
 )
 
 # BaseNames: THE ACCOUNTS THAT CODE OF THE BASE ANSWERS TO BY NAME. A plugin lets a caller of
@@ -2689,9 +2650,6 @@ psibase_package(
         # for as long as a caller of it is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
         #   packages/system/Transact/plugin/transact/src/lib.rs:300
-        #   packages/system/VirtualServer/plugin/src/lib.rs:61
-        #   packages/user/Branding/plugin/src/lib.rs:38
-        #   packages/user/Packages/plugin/src/lib.rs:211
         config
         # The dock. Let through by the plugins at
         #   packages/system/AuthDelegate/plugin/src/logic.rs:25
@@ -2699,24 +2657,25 @@ psibase_package(
         #   packages/system/MultiAuth/plugin/src/lib.rs:129
         # and the broker's name for the dock, rust/psibase_broker/src/broker.rs:255
         home
-        # Let through by packages/system/VirtualServer/plugin/src/lib.rs:181
+        # KEPT: the account of the Explorer app (packages/user/Explorer), which a chain of the
+        # smallest set does not install: the name stays held for that app. No plugin of this
+        # tree lets a caller of that name through today.
         explorer
-        # Let through by packages/user/Sites/plugin/src/lib.rs:66; named by the dock's page,
+        # Pages only: named by the dock's page,
         #   packages/user/Home/ui/src/asks.ts:20
         profiles
-        # Let through by packages/user/Sites/plugin/src/lib.rs:66
+        # Pages only: the plugin host's page asks this account for the network's name,
+        #   packages/user/Supervisor/ui/src/utils.ts:133
         branding
         # Let through by the plugins at
         #   packages/system/SetCode/plugin/src/lib.rs:48
         #   packages/system/Transact/plugin/transact/src/lib.rs:280
-        #   packages/user/Sites/plugin/src/lib.rs:66
-        # (made by Packages, which is in this set: none of the three packages names it)
+        # (made by Packages, which is in this set: neither of the two packages names it)
         packages
         # Let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:29
         #   packages/system/AuthSig/plugin/src/lib.rs:205
         #   packages/system/Transact/plugin/admin/src/lib.rs:56
-        #   packages/system/VirtualServer/plugin/src/lib.rs:295
         #   packages/user/Host/plugin/login/src/lib.rs:36
         #   packages/user/Host/LoginPrompt/plugin/src/interfaces/admin.rs:32
         # (made by Supervisor, which this set reaches through two dependency lines only)
@@ -2731,11 +2690,12 @@ psibase_package(
     NAME Minimal
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Minimum packages for a functional chain"
-    # NO BILLING SERVICE AND NO WALLET: neither this set nor any package it
-    # names, itself or through what that names, installs VirtualServer,
-    # Tokens or Nft. A chain of this set bills nothing: the transaction
-    # service calls a billing service only where its own row says to, and
-    # nothing here sets that row. A network that bills adds the packages.
+    # NO BILLING SERVICE AND NO WALLET: the base has no billing service, and
+    # neither this set nor any package it names, itself or through what
+    # that names, installs Tokens or Nft. A chain of this set bills
+    # nothing: the transaction service calls a billing service only where
+    # its own row says to, and nothing here sets that row. A network that
+    # bills adds its own package for that, and the wallet's.
     PACKAGE_DEPENDS Accounts AuthDelegate AuthAny AuthNone CpuLimit CommonApi Db Packages Producers HttpServer
                     SetCode Transact BaseNames
 )
@@ -2745,12 +2705,13 @@ psibase_package(
     NAME TestDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Packages used in the tester"
-    # VirtualServer, Tokens, Nft: not of the smallest set, and named here
-    # one by one. Tests of what a launched network adds are still booted
-    # with this set and use them (the wallet's own tests and Relay's use
-    # the account `vserver`). VirtualServer was here through Minimal until
-    # Minimal stopped naming it: this set installs what it did before.
-    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens VirtualServer
+    # Tokens, Nft: not of the smallest set, and named here one by one.
+    # Tests of what a launched network adds are still booted with this set
+    # and use them. NO BILLING SERVICE: the base has none, and a chain of
+    # this set names none. A test about billing gives an account a
+    # stand-in and has the transaction service name it
+    # (packages/system/Transact/test/Transact-test.cpp, `addStandIn`).
+    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens
 )
 
 psibase_package(
@@ -2792,6 +2753,7 @@ function(write_package_index target dir reserve)
     if (reserve)
         set(extra-commands COMMAND ${CMAKE_CURRENT_BINARY_DIR}/rust/release/reserved-names -o ${dir}/ReservedNames.psi --name ReservedNames --version ${PSIBASE_VERSION}.0 --names ${CMAKE_CURRENT_SOURCE_DIR}/rust/reserved-names/generic-names.txt ${package-files})
         set(extra-packages ReservedNames)
+        set_property(GLOBAL APPEND PROPERTY PSIBASE_DECLARED_PACKAGE_FILES ${dir}/ReservedNames.psi)
         list(APPEND deps reserved-names ${CMAKE_CURRENT_BINARY_DIR}/rust/release/reserved-names ${CMAKE_CURRENT_SOURCE_DIR}/rust/reserved-names/generic-names.txt)
     endif()
     add_custom_command(
@@ -2808,7 +2770,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 BaseNames Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer Home Vault
+    Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 Home Vault
     XAdmin XCommonApi XDb XDefault XEvents XFiles XIndex XIntro XHttp XIpfs XKeys XNotify XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2881,7 +2843,6 @@ install(
           ${SERVICE_DIR}/VerifyP384.psi
           ${SERVICE_DIR}/VerifyP384Listing.psi
           ${SERVICE_DIR}/VerifyR1.psi
-          ${SERVICE_DIR}/VirtualServer.psi
           ${SERVICE_DIR}/XAdmin.psi
           ${SERVICE_DIR}/XCommonApi.psi
           ${SERVICE_DIR}/XDb.psi

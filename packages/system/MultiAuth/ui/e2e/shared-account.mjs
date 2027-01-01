@@ -36,61 +36,21 @@
 //         no passkey prompt; the page says "Approved. 2 of 3 have approved."; the chain says 2 of 3, not complete
 //      5c the same once more in a phone's window (390x844), for a second proposal that also changes how long
 //         proposals stay open: the changed figure with what it is now, and the controls in the window
-//      THE SEND OF WHAT IS APPROVED: THE ACCOUNT PAYS FIRST, A MEMBER PAYS ONLY BY THE PAGE'S OFFER
-//      (gofractally/psibase#2711). The first shared account (step 3: made on the page, and NOBODY GAVE IT FUEL; this
-//      chain bills) needs 2 of 2 throughout. Each proposal changes how long its proposals stay open (asked of the
-//      plugin from the proposer's page's own document, as in 5b), so that what a send did is read from the chain.
+//      THE SEND OF WHAT IS APPROVED. The first shared account (step 3: made on the page) needs 2 of 2 throughout.
+//      The proposal of 5f changes how long the account's proposals stay open (asked of the plugin from the
+//      proposer's page's own document, as in 5b), so that what the send did is read from the chain.
 //      A PERSON'S BROWSER PUSHES TWO KINDS OF TRANSACTION HERE, and both are counted as its pushes: the person's
-//      own, which their key signs, and the account's own send, which carries no key and which the account is billed
-//      for. No press here asks the passkey.
-//      5d THE LAST APPROVAL MEETS THE OFFER. ONE proposes; TWO's notice, "Review"; the proposal's page offers
-//         "Reject" and "Approve and send", says "Sending uses the fuel of <account>." and nothing of TWO's fuel.
-//         ONE press of "Approve and send": TWO's approval (applied) and the account's own send (REFUSED BY THE
-//         NODE: the account cannot pay; the node's answer is printed as it came). The page shows the offer, a sheet
-//         in the window: "@<account> is out of fuel" / "Approved. 2 of 2 have approved. Not sent." / "Pay for
-//         sending it from @TWO, including the space it uses?" with "Not now" and "Pay from TWO". Nothing of TWO's
-//         was sent for the send yet; the chain has it approved, open, and nothing changed. ONE press of "Pay from
-//         TWO": ONE transaction, TWO's own; "Sent. Paid from @TWO."; closed as executed BY TWO, and what it
-//         proposed is so
-//      5e "NOT NOW", THEN "SEND NOW" BY THE OTHER PERSON. ONE proposes; TWO presses "Approve and send" (the
-//         approval applied, the account's send refused), then "Not now": NO transaction; the page says "Approved.
-//         2 of 2 have approved. Not sent: @<account> is out of fuel." and offers "Send now" alone. The command
-//         line's account, no member, asks the chain to send it as itself: refused ("only a member who may propose
-//         or approve may send"). ONE, on a page nobody loaded again, has the notice by itself; "Review"; ONE's page
-//         offers "Withdraw" (ONE proposed it) and "Send now". ONE press of "Send now": the ACCOUNT'S send again
-//         (refused: it has no fuel still), and the same sheet, for ONE: "Pay for sending it from @ONE, including
-//         the space it uses?". ONE press of "Pay from ONE": one transaction of ONE's; "Sent. Paid from @ONE.";
-//         closed as executed BY ONE
-//      5e2 WHOSE DISK THE SEND'S SPACE IS. Whoever pays for a transaction pays for what its actions store, and that
-//         space is then theirs: it does not come back to them when the account removes the rows. THE ACCOUNT'S
-//         ACTION HERE WRITES ROWS: it invites three accounts (SET-UP, not walked: the command line's account makes
-//         two more shared accounts to be invited). The account has no fuel and never had disk of its own. ONE
-//         proposes; TWO presses "Approve and send" (the approval applied, the account's send refused), then "Not
-//         now". TWO opens Resources (Home's account menu, its row "Fuel") and reads "Disk in use" and the list of
-//         what each transaction did to their disk; goes back by the account menu: THE NOTICE IS BEFORE THE FORM, ITS
-//         "REVIEW" IN THE WINDOW AS THE PAGE OPENS, in a phone's window (390x844) and in a desk's (1280x800), with
-//         nothing scrolled: it has its approvals and is TWO's to send, and what waits for the person's own press
-//         comes first (as what was TWO's to approve did in 5b). "Review", "Send now" (the account's send
-//         again, refused), "Pay from TWO": ONE transaction of TWO's, THE ONLY ONE OF TWO'S BETWEEN THE TWO
-//         READINGS. On Resources again, which nobody loaded: the list has ONE more line, that
-//         transaction's, and it says what it stored and removed and what of it was a use of TWO's disk (THE NET OF
-//         THE ONE ACTION: the proposal's own row leaves in it); "Disk in use" is higher by that. The three are
-//         invited; closed as executed BY TWO. THE ACCOUNT'S OWN DISK IS NOT READ: nobody signs in as the account,
-//         and no page shows it to its people
-//      5f THE ACCOUNT HAS FUEL (SET-UP, not walked: the command line's account buys fuel for it, as anybody may
-//         for any account). ONE proposes; TWO presses "Approve and send": TWO's approval and the account's own
-//         send, BOTH APPLIED, no passkey prompt; "Approved and sent."; NO SHEET, nothing offered, nothing asked;
-//         closed as executed with NOBODY NAMED: the account's own send is recorded as it always was (a person is
-//         named only where a person sent it and paid)
-//      5g "NOT SENT", AND WHY: A SEND THE CHAIN REFUSES FOR ANOTHER REASON (the account has fuel). ONE proposes
+//      own, which their key signs, and the account's own send, which carries no key. No press here asks the passkey.
+//      5f ONE proposes; TWO presses "Approve and send": TWO's approval and the account's own send, BOTH APPLIED, no
+//         passkey prompt; "Approved and sent."; NO SHEET, nothing offered, nothing asked; closed as executed with
+//         NOBODY NAMED: the account's own send is recorded as it always was
+//      5g "NOT SENT", AND WHY: A SEND THE CHAIN REFUSES FOR ANOTHER REASON. ONE proposes
 //         that the account invite a name that no account has (the service asks the chain for it when the
 //         invitation is made, which is at the send). TWO presses "Approve and send": the approval applied, the
 //         account's send refused; NO SHEET; the page says "Approved. 2 of 2 have approved. Not sent: " and the
 //         chain's reason, and offers "Send now". ONE press of "Send now": the account's send, refused again; "Not
 //         sent: " and the reason; "Send now" stays. ONE then withdraws it (asked of the plugin)
-//      THE FUEL ITSELF IS NOT READ HERE (an account's fuel is told to that account alone): who is billed for which
-//      send is the service's billing test, and 5e2 reads what the payer's own Resources page says of their disk. A
-//      SEND REFUSED BECAUSE THE PROPOSAL RAN OUT between the approval and the press is not walked (the page offers
+//      A SEND REFUSED BECAUSE THE PROPOSAL RAN OUT between the approval and the press is not walked (the page offers
 //      no press for a proposal it knows has run out; a press in the seconds before it knows would be a race, not a
 //      walk): the service's tests hold that refusal, the page's that it is said.
 //   6  A NAME THAT IS TAKEN is refused in the page's words and the form stays
@@ -113,7 +73,7 @@
 // to be seen failing its own step.)
 import { ROOT, handOff, pushAsProducer } from "./chain-lib.mjs";
 import {
-    ENGINE, T, accountMenu, askPlugin, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, homeState, inView, notes, onePrimary, person, plainWords, press, reads, red, reds,
+    ENGINE, T, accountMenu, askPlugin, check, closeBrowser, costs, counted, counts, frameOf, freeName, homeState, inView, notes, onePrimary, person, plainWords, press, reads, red, reds,
     refusedNames, shot, signUp, step, tally, type, until, words,
 } from "./walk-lib.mjs"; // prettier-ignore
 
@@ -125,8 +85,8 @@ const stopAt = Number(process.env.STOP ?? 99);
 const producer = handOff().chain.producer;
 let one, two;
 try {
-    const ONE = freeName("w1"), TWO = freeName("w2"), A = freeName("sa"), B = freeName("sb"), C = freeName("sc"), D = freeName("sd"), E = freeName("se"), F = freeName("sf"), GHOST = freeName("gh"); // prettier-ignore
-    console.log(`the walk: ${ENGINE}; ${ONE} and ${TWO}; shared accounts ${A}, ${B}, and ${C}, ${D}, ${E} and ${F} (the command line's) at https://home.${ROOT}`);
+    const ONE = freeName("w1"), TWO = freeName("w2"), A = freeName("sa"), B = freeName("sb"), C = freeName("sc"), D = freeName("sd"), GHOST = freeName("gh"); // prettier-ignore
+    console.log(`the walk: ${ENGINE}; ${ONE} and ${TWO}; shared accounts ${A}, ${B}, and ${C} and ${D} (the command line's) at https://home.${ROOT}`);
     one = await person("one", { width: 1280, height: 800 });
     two = await person("two", { width: 1280, height: 800 });
     /** ONE's page and TWO's page of "New shared account". Each is opened once and stays: what changes on it later came by itself. */
@@ -522,24 +482,6 @@ try {
             check((await said.count()) === 1, `the page says nothing beside its controls (looked for "${kind}"); it offers ${JSON.stringify(await buttonsOf(own))}${(await own.locator("#offer").count()) ? ", under a sheet" : ""}`);
             return { words: words(await said.innerText()), kind: await said.getAttribute("data-kind") };
         };
-        /**
-         * THE OFFER, read from the page of `p`: a sheet in the window, over the proposal's page. Its words, its two
-         * controls, which of them is the quiet one; and that the one primary control of the screen is its "Pay from".
-         */
-        const offerOn = async (p, own, who, approved) => {
-            const sheet = own.locator("#offer .sheet");
-            await sheet.waitFor({ state: "visible", timeout: T });
-            await inView(p.page, sheet, "the offer");
-            const read = { title: await text(sheet, "h3"), says: (await sheet.locator("p").allInnerTexts()).map(words), controls: await sheet.locator("button").evaluateAll((all) => all.map((b) => ({ text: b.textContent.trim(), quiet: b.classList.contains("quiet") }))) };
-            const want = { title: `@${A} is out of fuel`, says: [`${approved} Not sent.`, `Pay for sending it from @${who}, including the space it uses?`], controls: [{ text: "Not now", quiet: true }, { text: `Pay from ${who}`, quiet: false }] };
-            check(same(read, want), `the offer says ${JSON.stringify(read)}, not ${JSON.stringify(want)}`);
-            await inView(p.page, sheet.locator('[data-do="not-now"]'), "Not now");
-            await inView(p.page, sheet.locator('[data-do="pay"]'), `Pay from ${who}`);
-            // (Nothing is said beside the controls behind it yet: the sheet says it.)
-            check((await own.locator("#said").count()) === 0, `behind the offer the page says "${words(await own.locator("#said").innerText().catch(() => ""))}"`);
-            await plainWords(p, own, `the offer on the page of ${A}`);
-            return read;
-        };
         /** No sheet, and no word of an offer, on the page. */
         const noOffer = async (own, when) => {
             check((await own.locator("#offer").count()) === 0, `${when} the page shows the offer`);
@@ -564,23 +506,6 @@ try {
             return { status: refused.status, outcome: body?.outcome, error: typeof body?.error === "string" ? body.error : JSON.stringify(body?.error ?? null), text: body?.refusal?.text ?? body?.text ?? null, cause: body?.refusal?.cause ?? body?.cause ?? null, action: body?.refusal?.error?.actionIndex ?? null, raw: words(refused.text).slice(0, 400) };
         };
         const asNode = (r) => `status ${r.status}, outcome ${JSON.stringify(r.outcome)}, error ${JSON.stringify(r.error)}, refusal: cause ${JSON.stringify(r.cause)}, text ${JSON.stringify(r.text)}`;
-        /**
-         * SET-UP, NOT WALKED: the command line's account buys fuel for `account` out of its own PSI, as anybody who
-         * holds the network's token may for any account: an ordinary payment of the token to the account's fuel at
-         * the billing service (what the boot does for the producers, and tools/roles-demo/roles-demo.sh for its
-         * people). The first producer holds the network's treasury (packages/user/Genesis): that it does is asked
-         * of the chain here, not taken for granted.
-         */
-        const FUEL = 1000 * 10000; // 1,000 PSI, in the token's units (4 decimal places)
-        const fuel = async (account) => {
-            const token = await reads("genesis", "get_token", {});
-            check(Number.isInteger(token), `this chain names no token to buy fuel with (genesis::get_token: ${JSON.stringify(token)})`);
-            const held = await reads("tokens", "getBalance", { token_id: token, account: producer });
-            check(Number(held?.value ?? held) >= FUEL, `${producer} holds too little of token ${token} to buy fuel (tokens::getBalance: ${JSON.stringify(held)})`);
-            const bought = await pushAsProducer([{ sender: producer, service: "tokens", method: "transfer", data: { token_id: token, from: { trustee: producer, beneficiary: producer, kind: 0, tag: "0" }, to: { trustee: "vserver", beneficiary: account, kind: 31, tag: "0" }, amount: { value: FUEL }, memo: "fuel for the walk", data: "", flags: 0, terms: 0 } }]);
-            check(bought.code === 0, `${producer} could not buy fuel for ${account}: ${words(bought.said).slice(-300)}`);
-            return `${producer} paid ${FUEL / 10000} PSI (token ${token}) into the fuel of ${account}, in one transaction of its own from the command line`;
-        };
         /**
          * UP TO THE LAST APPROVAL: `proposer` proposes (on `frame`), `p` finds the notice on `scope` by itself, presses
          * "Review", and the proposal's page says what it would do and offers "Reject" and "Approve and send". Answers
@@ -625,281 +550,8 @@ try {
             if (!onNew(two, page2)) page2 = await backToNew(two);
         };
 
-        await step(two, `5d. THE LAST APPROVAL MEETS THE OFFER: ${A} was made on the page and nobody gave it fuel; ${ONE} proposes; ${TWO}'s notice, "Review", ONE press of "Approve and send": ${TWO}'s approval is applied, ${A}'s own send is refused by the node; the sheet "@${A} is out of fuel", "Not now" and "Pay from ${TWO}"; ONE press of "Pay from ${TWO}": one transaction of ${TWO}'s; "Sent. Paid from @${TWO}."; closed as executed by ${TWO}`, async () => {
-            // THE CHAIN BILLS, AND A HAS NOTHING TO PAY WITH: it was made on the page in step 3 and no step so far
-            // bought fuel for it. (An account's fuel is told to that account alone: A's cannot be read here.)
+        await step(two, `5f. ${ONE} proposes; ${TWO}'s notice, "Review", ONE press of "Approve and send": ${TWO}'s approval and ${A}'s own send, both applied, no prompt; "Approved and sent."; no sheet, nothing offered; closed as executed with nobody named: the account's own send`, async () => {
             await fromNew();
-            const bills = await reads("vserver", "is_billing_enabled", {});
-            check(bills === true, `this chain does not bill (is_billing_enabled: ${JSON.stringify(bills)}): the step would show nothing about who pays`);
-            const WHY = "Three days are enough to decide";
-            const { id, was, next, cost: proposal } = await proposeDays(one, page1, ONE, WHY);
-            const { own, waits, looking, stay, offers, pays } = await toTheLastApproval(two, page2, TWO, ONE, id, was, next, WHY);
-            await shot(two, two.page, "5d-last-approval");
-            // ONE PRESS: TWO's approval (TWO's own transaction, applied), then the account's own send, which the
-            // node refuses: the account cannot pay. No passkey prompt.
-            const pressing = counted(two);
-            await press(two, two.page, own, own.locator('.decide [data-do="approve"]'), "the proposal's page: Approve and send");
-            const sheet = await offerOn(two, own, TWO, APPROVED);
-            const cost = await costs(two, pressing, { pushes: 2, refused: 1 }, "Approve and send");
-            const node = await refusedSince(two, pressing);
-            await shot(two, two.page, "5d-offer");
-            // THE CHAIN: approved by both, open, and nothing of it was done; nobody sent it.
-            const has = await openOf(page1, id);
-            check(same(has, { complete: true, approvals: 2, needed: 2, by: sorted([ONE, TWO]) }), `the chain says of proposal ${id}, under the offer: ${JSON.stringify(has)}`);
-            check((await lifetimeOf(page1)) === was, `${A}'s proposals stay open ${await lifetimeOf(page1)} s before anybody paid for the send`);
-            // ONE PRESS OF "PAY FROM": TWO's own transaction, the send. No passkey prompt.
-            const paying = counted(two);
-            await press(two, two.page, own, own.locator('#offer [data-do="pay"]'), `the offer: Pay from ${TWO}`);
-            const after = await saidOn(own, "sent-paid");
-            const paid = await costs(two, paying, { pushes: 1 }, `Pay from ${TWO}`);
-            check(same(after, { words: `Sent. Paid from @${TWO}.`, kind: "sent-paid" }), `after "Pay from ${TWO}" the page says ${JSON.stringify(after)}`);
-            await inView(two.page, own.locator("#said"), `what the page says after "Pay from ${TWO}"`);
-            const done = await sentOn(own, id);
-            await plainWords(two, own, `the page of ${A} after the send`);
-            await shot(two, two.page, "5d-paid");
-            // THE CHAIN: closed as executed, BY TWO (who sent it, and paid); and what it did.
-            const ended = await endOf(page1, id);
-            check(same(ended, { outcome: "executed", by: TWO }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)}`);
-            check((await lifetimeOf(page1)) === next, `${A}'s proposals stay open ${await lifetimeOf(page1)} s after the send, not ${next}`);
-            check(!page1.isDetached() && frameOf(one.page, APP) === page1, `${ONE}'s page was loaded again`);
-            page2 = await backToNew(two);
-            await until(`nothing waiting in ${A} on ${TWO}'s page`, async () => (await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0);
-            return `the chain bills; ${A} was given no fuel; proposed by ${ONE}: ${proposal}; the notice: ${waits.line}, [${waits.offers.join(", ")}]; Review: ${looking}; ${stay.name}: ${stay.value} (${stay.now}); the page offers [${offers.join(", ")}] and says "${pays}"; "Approve and send": ${cost} (${TWO}'s approval applied; ${A}'s own send refused); THE NODE'S ANSWER TO ${A}'S SEND: ${asNode(node)}; THE SHEET, AS READ: "${sheet.title}" / "${sheet.says.join('" / "')}" / [${sheet.controls.map((c) => `${c.text}${c.quiet ? " (quiet)" : ""}`).join(", ")}]; under it the chain: ${has.approvals} of ${has.needed}, open, nothing changed; "Pay from ${TWO}": ${paid}; the page: "${after.words}", under Done "${done}"; the chain: ${ended.outcome} by ${ended.by}; ${A}'s proposals stay open ${days(next)}`;
-        });
-
-        await step(two, `5e. "NOT NOW", THEN "SEND NOW" BY THE OTHER PERSON: ${ONE} proposes; ${TWO} presses "Approve and send" (approval applied, ${A}'s send refused), then "Not now": no transaction, the page says it is approved and not sent because ${A} is out of fuel, "Send now" alone; ${ONE}, from the notice on a page nobody loaded again: "Review", "Send now": ${A}'s send again (refused), the same sheet for ${ONE}; "Pay from ${ONE}": one transaction of ${ONE}'s; "Sent. Paid from @${ONE}."; closed as executed by ${ONE}`, async () => {
-            await fromNew();
-            const WHY = "Two days are enough to decide";
-            const { id, was, next, cost: proposal } = await proposeDays(one, page1, ONE, WHY);
-            const { own } = await toTheLastApproval(two, page2, TWO, ONE, id, was, next, WHY);
-            const pressing = counted(two);
-            await press(two, two.page, own, own.locator('.decide [data-do="approve"]'), "the proposal's page: Approve and send");
-            await offerOn(two, own, TWO, APPROVED);
-            const cost = await costs(two, pressing, { pushes: 2, refused: 1 }, "Approve and send");
-            // "NOT NOW": nothing is sent. The page says how it stands, and "Send now" is the one control.
-            const leaving = counted(two);
-            await press(two, two.page, own, own.locator('#offer [data-do="not-now"]'), "the offer: Not now");
-            const left = await saidOn(own, "approved-not-sent");
-            const notNow = await costs(two, leaving, { pushes: 0 }, "Not now");
-            check(same(left, { words: `${APPROVED} Not sent: @${A} is out of fuel.`, kind: "approved-not-sent" }), `after "Not now" the page says ${JSON.stringify(left)}`);
-            check((await own.locator("#offer").count()) === 0, 'the sheet is still up after "Not now"');
-            await inView(two.page, own.locator("#said"), 'what the page says after "Not now"');
-            const stays = await buttonsOf(own);
-            check(same(stays, ["Send now"]), `after "Not now" the proposal's page offers ${JSON.stringify(stays)}`);
-            await inView(two.page, own.locator('.decide [data-do="send"]'), "Send now");
-            await plainWords(two, own, `the page of proposal ${id} of ${A}, approved and not sent`);
-            await shot(two, two.page, "5e-not-now");
-            // (Asked from TWO's page as it is now, the proposal's own: the frame of "New shared account" is gone.)
-            const has = await openOf(own, id);
-            check(same(has, { complete: true, approvals: 2, needed: 2, by: sorted([ONE, TWO]) }), `the chain says of proposal ${id} after "Not now": ${JSON.stringify(has)}`);
-            // WHO IS NOT ONE OF ITS PEOPLE CANNOT SEND IT, approved as it is: the chain, asked directly as the command
-            // line's account (its own signed transaction; it is no member of this account), refuses, and it waits.
-            const outsider = await pushAsProducer([{ sender: producer, service: APP, method: "sendPreApproved", data: { id } }]);
-            check(outsider.code !== 0 && /only a member who may propose or approve may send/.test(outsider.said), `the chain took sendPreApproved(${id}) from ${producer}, who is no member of ${A}: ${words(outsider.said).slice(-300)}`);
-            check(same(await openOf(own, id), has), `after ${producer}'s refused send, proposal ${id} on the chain: ${JSON.stringify(await openOf(own, id))}`);
-            // THE OTHER PERSON, ONE, who proposed it: the notice is on ONE's page BY ITSELF (nobody loaded it again),
-            // with both approvals; "Review"; the page offers "Withdraw" (the proposer's) and "Send now".
-            const mine = page1.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
-            await mine.waitFor({ state: "visible", timeout: T });
-            check(!page1.isDetached() && frameOf(one.page, APP) === page1, `${ONE}'s page was loaded again`);
-            await until(`${ONE}'s page saying 2 of 2 approved of proposal ${id}`, async () => (await notice(mine)).line === `@${ONE} · 2 of 2 approved`);
-            const theirs = await notice(mine);
-            check(same(theirs.offers, ["Review"]), `${ONE}'s page offers ${JSON.stringify(theirs.offers)} for it`);
-            const { own: ones, cost: looking } = await review(one, page1, mine, id, `Your shared accounts: Review what waits in @${A}`);
-            const offers = await buttonsOf(ones);
-            check(same(offers, ["Withdraw", "Send now"]), `${ONE}'s page of the proposal offers ${JSON.stringify(offers)}`);
-            await noOffer(ones, `before ${ONE} pressed anything`);
-            await inView(one.page, ones.locator('.decide [data-do="send"]'), "Send now");
-            await shot(one, one.page, "5e-ready");
-            // ONE PRESS OF "SEND NOW": the ACCOUNT'S send first, again (refused: it has no fuel still); then the same
-            // offer, for the person who pressed.
-            const sending = counted(one);
-            await press(one, one.page, ones, ones.locator('.decide [data-do="send"]'), "the proposal's page: Send now");
-            const sheet = await offerOn(one, ones, ONE, APPROVED);
-            const sent = await costs(one, sending, { pushes: 1, refused: 1 }, "Send now");
-            const node = await refusedSince(one, sending);
-            await shot(one, one.page, "5e-offer");
-            check(same(await openOf(own, id), has), `under ${ONE}'s offer, proposal ${id} on the chain: ${JSON.stringify(await openOf(own, id))}`);
-            const paying = counted(one);
-            await press(one, one.page, ones, ones.locator('#offer [data-do="pay"]'), `the offer: Pay from ${ONE}`);
-            const after = await saidOn(ones, "sent-paid");
-            const paid = await costs(one, paying, { pushes: 1 }, `Pay from ${ONE}`);
-            check(same(after, { words: `Sent. Paid from @${ONE}.`, kind: "sent-paid" }), `after "Pay from ${ONE}" the page says ${JSON.stringify(after)}`);
-            const done = await sentOn(ones, id);
-            await shot(one, one.page, "5e-paid");
-            const ended = await endOf(own, id);
-            check(same(ended, { outcome: "executed", by: ONE }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)}`);
-            check((await lifetimeOf(own)) === next, `${A}'s proposals stay open ${await lifetimeOf(own)} s after the send, not ${next}`);
-            // BOTH BACK TO "NEW SHARED ACCOUNT", by the account menu: the walk goes on from there.
-            page1 = await backToNew(one);
-            page2 = await backToNew(two);
-            await until(`nothing waiting in ${A} on ${TWO}'s page`, async () => (await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0);
-            return `proposed by ${ONE}: ${proposal}; ${TWO}: "Approve and send": ${cost}; "Not now": ${notNow}; the page: "${left.words}", offers [${stays.join(", ")}]; the chain: ${has.approvals} of ${has.needed}, open; ${producer}, no member of ${A}, from the command line: refused, "only a member who may propose or approve may send"; ${ONE}'s notice, by itself: ${theirs.line}, [${theirs.offers.join(", ")}]; Review: ${looking}; ${ONE}'s page offers [${offers.join(", ")}]; "Send now": ${sent} (${A}'s own send, refused); THE NODE'S ANSWER: ${asNode(node)}; THE SHEET, AS READ: "${sheet.title}" / "${sheet.says.join('" / "')}" / [${sheet.controls.map((c) => `${c.text}${c.quiet ? " (quiet)" : ""}`).join(", ")}]; "Pay from ${ONE}": ${paid}; the page: "${after.words}", under Done "${done}"; the chain: ${ended.outcome} by ${ended.by}; ${A}'s proposals stay open ${days(next)}`;
-        });
-
-        // ------------------------------------------------------------ whose disk the send's space is (gofractally/psibase#2711)
-        /** Who is invited to A by now, as the chain says it at the end of 5e2 (5g holds the record whole). */
-        let invitedToA = [];
-        /**
-         * AN AMOUNT OF DISK AS THE RESOURCES APP WRITES IT: to the byte under 1,000 bytes ("0.000254 MB"), in
-         * thousandths of a megabyte above that ("0.002 MB"), in tenths from a tenth on ("1.5 MB", "2.0 GB"); nothing
-         * at all is "0.0 MB". The bytes it says, and how far the bytes it stands for may be from them (`within`).
-         */
-        const diskOf = (written) => {
-            const m = /^([\d,]+)\.(\d+) (MB|GB)$/.exec(written);
-            check(m, `"${written}" is not an amount of disk as the Resources page writes one`);
-            const unit = m[3] === "GB" ? 1e9 : 1e6;
-            const bytes = Math.round(Number(`${m[1].replace(/,/g, "")}.${m[2]}`) * unit);
-            const finest = unit / 10 ** m[2].length;
-            return { bytes, within: bytes === 0 || finest === 1 ? 0 : finest / 2 };
-        };
-        /** The app that says an account's fuel and disk ("Resources"); the store adds it for every account. */
-        const RESOURCES = "vserver";
-        const IN_USE = '[data-testid="position-in-use"] td[data-label="Amount"]';
-        /**
-         * THE PERSON'S OWN RESOURCES PAGE, opened as a person opens it: Home's account menu, its one row "Fuel". It
-         * is under the dock, with "Disk in use" (under "Your positions") brought into the window. THE PAGE STAYS AS
-         * IT IS BEHIND ANOTHER APP: opened again by the same row it is the same page, not loaded again.
-         */
-        const diskOn = async (p, who) => {
-            const frame = await fromAccountMenu(p, "#me-fuel", RESOURCES, 'the account menu: "Fuel"');
-            const amount = frame.locator(IN_USE);
-            await amount.waitFor({ state: "visible", timeout: T });
-            await amount.scrollIntoViewIfNeeded();
-            await inView(p.page, amount, `"Disk in use" on ${who}'s Resources page`);
-            return frame;
-        };
-        /**
-         * WHAT THAT PAGE SAYS OF THE PERSON'S DISK, read from it: "Disk in use", and under "History" one line for
-         * each transaction of theirs that touched their disk SINCE THE PAGE WAS OPENED, newest first (the network
-         * keeps no history for an account that did not ask for one, and the page says so): what it did ("Use",
-         * "Free", ...), the figures after it, and a sentence of what it stored and removed and what became of it.
-         */
-        const diskRead = async (frame) => ({
-            inUse: await text(frame, IN_USE),
-            lines: await frame.locator('[data-testid="history-row"]').evaluateAll((all) => all.map((row) => ({ kinds: (row.dataset.kind ?? "").split(" ").filter(Boolean), ...Object.fromEntries([...row.querySelectorAll("td[data-label]")].map((cell) => [cell.dataset.label, cell.textContent.trim()])), says: row.querySelector("td:last-child").textContent.trim() }))),
-        });
-
-        await step(two, `5e2. WHOSE DISK THE SEND'S SPACE IS: ${A} has no fuel and never had disk; ${ONE} proposes that it invite ${D}, ${E} and ${F} (rows that the account's action writes); ${TWO}: "Approve and send" (approval applied, ${A}'s send refused), "Not now"; Resources by the account menu's "Fuel": "Disk in use" and the list of what each transaction did to ${TWO}'s disk; back by the account menu, the notice before the form, its "Review" in the window as the page opens (a phone's window and a desk's, nothing scrolled), "Review", "Send now" (${A}'s send refused again), "Pay from ${TWO}": the one transaction of ${TWO}'s between the two readings; Resources again, the same page: ONE more line, that transaction's, a use of ${TWO}'s disk, and "Disk in use" higher by it; the three are invited; closed as executed by ${TWO}`, async () => {
-            await fromNew();
-            // SET-UP, NOT WALKED: two more accounts to be invited. The command line's account makes them, as it made
-            // D (5a); nobody but it is in them, and nothing else is done with them.
-            const made = await pushAsProducer([E, F].map((name) => ({ sender: producer, service: APP, method: "newAccount", data: { name, needed: 1, control: 1, invited: [] } })));
-            check(made.code === 0, `${producer} could not make ${E} and ${F}: ${words(made.said).slice(-300)}`);
-            const INVITED = [D, E, F];
-            const before = await recordOf(page1, A);
-            check(same(before, { members: sorted([`${ONE}:approve`, `${TWO}:approve`]), invited: [], needed: 2, approvers: 2, control: 2, public: false }), `the record of ${A} before the proposal: ${JSON.stringify(before)}`);
-            // ONE PROPOSES THE INVITATIONS (asked of the plugin from ONE's page's own document: one transaction of
-            // ONE's). WHAT THE ACCOUNT'S ACTION WRITES WHEN IT IS SENT: a row for each of the three.
-            const WHY = "Three teams that should see our books";
-            const proposing = counted(one);
-            const proposed = await askPlugin(page1, "propose_invite_members", { account: A, invites: INVITED.map((person) => ({ person, level: "view" })), reason: WHY }, ONE);
-            check(proposed.ok, `the proposal was not taken: ${proposed.error}`);
-            const id = Number(proposed.value);
-            const proposal = await costs(one, proposing, { pushes: 1 }, "the proposal");
-            // TWO: the notice, "Review", ONE press of "Approve and send": TWO's approval is applied and the account's
-            // own send refused (it has no fuel: 5d); the offer; "Not now". (What the sheet says is 5d's and 5e's.)
-            const row = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
-            await row.waitFor({ state: "visible", timeout: T });
-            const { own } = await review(two, page2, row, id, `Your shared accounts: Review what waits in @${A}`);
-            const title = await text(own, ".told .big-title");
-            const pressing = counted(two);
-            await press(two, two.page, own, own.locator('.decide [data-do="approve"]'), "the proposal's page: Approve and send");
-            await offerOn(two, own, TWO, APPROVED);
-            const approval = await costs(two, pressing, { pushes: 2, refused: 1 }, "Approve and send");
-            const leaving = counted(two);
-            await press(two, two.page, own, own.locator('#offer [data-do="not-now"]'), "the offer: Not now");
-            await saidOn(own, "approved-not-sent");
-            await costs(two, leaving, { pushes: 0 }, "Not now");
-            // THE FIRST READING: TWO's own disk as TWO's Resources page says it, before anybody paid for the send.
-            const resources = await diskOn(two, TWO);
-            const was = await diskRead(resources);
-            await shot(two, two.page, "5e2-disk-before");
-            const between = counted(two);
-            // BACK TO THE PROPOSAL, as a person goes: the account menu's row, the notice (2 of 2 by now), "Review".
-            page2 = await backToNew(two);
-            const waits = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
-            await waits.waitFor({ state: "visible", timeout: T });
-            // WHERE THE NOTICE IS NOW: the page was opened anew, and nothing on it waits for TWO's approval any more
-            // (TWO approved). IT WAITS FOR TWO'S OWN PRESS ALL THE SAME: it has its approvals and is TWO's to send. So
-            // "Your shared accounts" is BEFORE the form, and the notice's "Review" is in the window as the page
-            // opens: NOTHING IS SCROLLED, in a phone's window or in this step's own (which the walk goes on in).
-            const lies = [];
-            try {
-                for (const [width, height] of [[390, 844], [1280, 800]]) {
-                    await two.page.setViewportSize({ width, height });
-                    const box = await inView(two.page, waits.locator("button", { hasText: /^Review$/ }), "Review").catch((not) => {
-                        throw new Error(`${not.message}, in a window of ${width}x${height}, as "New shared account" opens`);
-                    });
-                    lies.push(`at y ${Math.round(box.y)} of ${height} in a window ${width} wide`);
-                    await shot(two, two.page, `5e2-ready-${width}`);
-                }
-            } finally {
-                await two.page.setViewportSize({ width: 1280, height: 800 });
-            }
-            const says = await notice(waits);
-            const { own: ready } = await review(two, page2, waits, id, `Your shared accounts: Review what waits in @${A}`);
-            // "SEND NOW": the account's own send again, refused (no fuel still); the same offer; "PAY FROM TWO": TWO's
-            // own transaction, the send. No passkey prompt.
-            const sending = counted(two);
-            await press(two, two.page, ready, ready.locator('.decide [data-do="send"]'), "the proposal's page: Send now");
-            await offerOn(two, ready, TWO, APPROVED);
-            const sent = await costs(two, sending, { pushes: 1, refused: 1 }, "Send now");
-            const paying = counted(two);
-            await press(two, two.page, ready, ready.locator('#offer [data-do="pay"]'), `the offer: Pay from ${TWO}`);
-            const after = await saidOn(ready, "sent-paid");
-            const paid = await costs(two, paying, { pushes: 1 }, `Pay from ${TWO}`);
-            check(same(after, { words: `Sent. Paid from @${TWO}.`, kind: "sent-paid" }), `after "Pay from ${TWO}" the page says ${JSON.stringify(after)}`);
-            await sentOn(ready, id);
-            // (Who is invited by now, as the chain says it to ONE: read here and kept for the steps after, before
-            // anything of this step is held to anything. It is held to what was proposed at the step's end.)
-            const record = await recordOf(page1, A);
-            invitedToA = record.invited;
-            // THE SECOND READING, on the same page, which nobody loaded again. BETWEEN THE TWO READINGS TWO'S BROWSER
-            // PUSHED TWO TRANSACTIONS AND NO OTHER: the account's own send, refused (nobody is billed for it), and
-            // TWO's paid send. So what changed on TWO's disk between them is that one transaction's.
-            const span = await costs(two, between, { pushes: 2, refused: 1 }, `between the two readings of ${TWO}'s disk`);
-            const there = await diskOn(two, TWO);
-            check(there === resources && !resources.isDetached(), `${TWO}'s Resources page was loaded again: its list starts anew`);
-            const now = await until(
-                `a line more in ${TWO}'s list on the Resources page, of what each transaction did to their disk (it had ${was.lines.length})`,
-                async () => {
-                    const read = await diskRead(resources);
-                    return read.lines.length > was.lines.length ? read : undefined;
-                },
-                30000,
-            );
-            check(now.lines.length === was.lines.length + 1 && same(now.lines.slice(1), was.lines), `${TWO}'s list did not gain exactly one line, on top: ${JSON.stringify(now.lines.map((l) => l.says))}, from ${JSON.stringify(was.lines.map((l) => l.says))}`);
-            // THAT LINE: what the one transaction stored and removed, and what of it was a use of TWO's disk (from what
-            // TWO held reserved, or bought). THE NET OF THE ONE ACTION: the proposal's own rows leave in it, and the
-            // rows of the three invitations and of the proposal's end come.
-            const line = now.lines[0];
-            const bytes = (pattern) => Number((pattern.exec(line.says)?.[1] ?? "0").replace(/,/g, ""));
-            const used = bytes(/([\d,]+) B from your reserved disk/) + bytes(/([\d,]+) B bought/);
-            check(used > 0 && line.kinds.some((kind) => kind === "useReserved" || kind === "useMarket") && !line.kinds.includes("free"), `the line of the paid send is no use of ${TWO}'s disk: ${JSON.stringify(line)}`);
-            // "DISK IN USE" IS HIGHER BY THAT (to the byte where the page writes bytes; within what it rounds where
-            // it writes thousandths of a megabyte), and is what the line says it is after it.
-            const [low, high] = [diskOf(was.inUse), diskOf(now.inUse)];
-            check(line["In use after"] === now.inUse && Math.abs(high.bytes - low.bytes - used) <= low.within + high.within, `"Disk in use" went from ${was.inUse} to ${now.inUse}; the line says ${used} B used and "${line["In use after"]}" in use after it`);
-            const drawn = resources.locator('[data-testid="history-row"]').first().locator("td").last();
-            await drawn.scrollIntoViewIfNeeded();
-            await inView(two.page, drawn, `the line of the paid send in ${TWO}'s list`);
-            await shot(two, two.page, "5e2-disk-after");
-            // WHAT THE ACCOUNT'S ACTION WROTE, on the chain: the three are invited, each to view, and its people are
-            // who they were.
-            check(same(record.invited.map((invite) => invite.split(":").slice(0, 2).join(":")), sorted(INVITED.map((name) => `${name}:view`))) && same(record.members, before.members), `the record of ${A} after the send: ${JSON.stringify(record)}`);
-            // THE CHAIN: closed as executed, BY TWO (as in 5d: a person is named where a person sent it and paid).
-            const ended = await endOf(page1, id);
-            check(same(ended, { outcome: "executed", by: TWO }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)}`);
-            check(!page1.isDetached() && frameOf(one.page, APP) === page1, `${ONE}'s page was loaded again`);
-            page2 = await backToNew(two);
-            await until(`nothing waiting in ${A} on ${TWO}'s page`, async () => (await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0);
-            return `SET-UP: ${producer} made ${E} and ${F} from the command line; proposed by ${ONE}: ${proposal}; "${title}"; "Approve and send": ${approval} (${TWO}'s approval applied; ${A}'s own send refused); "Not now"; ${TWO}'S RESOURCES PAGE, BEFORE: Disk in use ${was.inUse}, ${was.lines.length} line(s) in its list; back on "New shared account" the notice ("${says.what}", "${says.line}") is before the form, its "Review" in the window with nothing scrolled, ${lies.join(" and ")}; "Send now": ${sent} (${A}'s own send); "Pay from ${TWO}": ${paid}; between the two readings: ${span}; AFTER, the same page: Disk in use ${now.inUse}; THE ONE NEW LINE, AS READ: ${line.Action} / Disk ${line.Disk} / Tokens ${line.Tokens} / Reserved after ${line["Reserved after"]} / In use after ${line["In use after"]} / "${line.says}"; so ${used} B of ${TWO}'s disk were used: the net of the one action (the proposal's own rows leave in it); the chain: ${ended.outcome} by ${ended.by}; invited to ${A}: ${record.invited.join(", ")}; ${A}'s own disk is shown to nobody and is not read`;
-        });
-
-        await step(two, `5f. THE ACCOUNT HAS FUEL (set-up: ${producer}, from the command line, buys fuel for ${A}): ${ONE} proposes; ${TWO}'s notice, "Review", ONE press of "Approve and send": ${TWO}'s approval and ${A}'s own send, both applied, no prompt; "Approved and sent."; no sheet, nothing offered; closed as executed with nobody named: the account's own send`, async () => {
-            await fromNew();
-            const fuelled = await fuel(A);
             const WHY = "Five days, so that nobody is hurried";
             const { id, was, next, cost: proposal } = await proposeDays(one, page1, ONE, WHY);
             const { own, offers, pays } = await toTheLastApproval(two, page2, TWO, ONE, id, was, next, WHY);
@@ -910,28 +562,26 @@ try {
             const cost = await costs(two, pressing, { pushes: 2 }, "Approve and send");
             check(same(after, { words: "Approved and sent.", kind: "approved-and-sent" }), `after "Approve and send" the page says ${JSON.stringify(after)}`);
             await inView(two.page, own.locator("#said"), 'what the page says after "Approve and send"');
-            // NO SHEET, NOTHING OFFERED, NOTHING ASKED: the account paid.
+            // NO SHEET, NOTHING OFFERED, NOTHING ASKED.
             await noOffer(own, "after the account's own send went through");
             const done = await sentOn(own, id);
             await plainWords(two, own, `the page of ${A} after the account's own send`);
             await shot(two, two.page, "5f-sent");
-            // THE CHAIN: closed as executed, and NOBODY IS NAMED: the account's own send, which the account paid for,
-            // is recorded as it always was. (A person is named only where a person sent it and paid: 5d, 5e.)
+            // THE CHAIN: closed as executed, and NOBODY IS NAMED: the account's own send is recorded as it always was.
             const ended = await endOf(page1, id);
             check(same(ended, { outcome: "executed", by: "" }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)} (the account's own send names nobody)`);
             check((await lifetimeOf(page1)) === next, `${A}'s proposals stay open ${await lifetimeOf(page1)} s after the send, not ${next}`);
             check(!page1.isDetached() && frameOf(one.page, APP) === page1, `${ONE}'s page was loaded again`);
             page2 = await backToNew(two);
             await until(`nothing waiting in ${A} on ${TWO}'s page`, async () => (await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0);
-            return `SET-UP: ${fuelled}; proposed by ${ONE}: ${proposal}; the page offers [${offers.join(", ")}] and says "${pays}"; "Approve and send": ${cost} (${TWO}'s approval, then ${A}'s own send); the page: "${after.words}", no sheet, under Done "${done}"; the chain: ${ended.outcome}, nobody named (the account's own send); ${A}'s proposals stay open ${days(next)}`;
+            return `proposed by ${ONE}: ${proposal}; the page offers [${offers.join(", ")}] and says "${pays}"; "Approve and send": ${cost} (${TWO}'s approval, then ${A}'s own send); the page: "${after.words}", no sheet, under Done "${done}"; the chain: ${ended.outcome}, nobody named (the account's own send); ${A}'s proposals stay open ${days(next)}`;
         });
 
-        await step(two, `5g. "NOT SENT", AND WHY (the account has fuel): ${ONE} proposes that ${A} invite ${GHOST}, a name no account has; ${TWO}'s notice, "Review", ONE press of "Approve and send": the approval is applied, ${A}'s own send is refused by the chain; no sheet; the page says the approval counted, why it was not sent, and offers "Send now"; ONE press of "Send now": refused again, said, and it stays; ${ONE} withdraws it`, async () => {
+        await step(two, `5g. "NOT SENT", AND WHY: ${ONE} proposes that ${A} invite ${GHOST}, a name no account has; ${TWO}'s notice, "Review", ONE press of "Approve and send": the approval is applied, ${A}'s own send is refused by the chain; no sheet; the page says the approval counted, why it was not sent, and offers "Send now"; ONE press of "Send now": refused again, said, and it stays; ${ONE} withdraws it`, async () => {
             await fromNew();
             check((await reads("accounts", "exists", { name: GHOST })) === false, `${GHOST} is an account on this chain: the send would not be refused`);
-            // (Who is invited to it by now: those of 5e2, as the chain said them there.)
             const before = await recordOf(page1, A);
-            check(same(before, { members: sorted([`${ONE}:approve`, `${TWO}:approve`]), invited: invitedToA, needed: 2, approvers: 2, control: 2, public: false }), `the record of ${A} before the proposal: ${JSON.stringify(before)}`);
+            check(same(before, { members: sorted([`${ONE}:approve`, `${TWO}:approve`]), invited: [], needed: 2, approvers: 2, control: 2, public: false }), `the record of ${A} before the proposal: ${JSON.stringify(before)}`);
             // ONE PROPOSES THE INVITATION (asked of the plugin from ONE's page's own document: one transaction of ONE's).
             // Nothing asks the chain whether the name is an account's until the invitation is made: at the send.
             const WHY = "A new colleague";
@@ -1003,7 +653,8 @@ try {
 
     if (stopAt >= 6)
         await step(one, `6. a name that is taken (${A}) is refused in the page's words; the form stays with what was typed; nothing was made`, async () => {
-            // (ONE came back to "New shared account" by the account menu in 5e: its form is up, empty.)
+            // (ONE's page still shows the account made in step 3: the card's own button gives a fresh form.)
+            await press(one, one.page, page1, "#created #another", 'Shared account created: "＋ New shared account"');
             await page1.locator("#new-shared #handle").waitFor({ state: "visible", timeout: T });
             check((await page1.locator("#handle").inputValue()) === "", `the form's name holds "${await page1.locator("#handle").inputValue()}" before anything was typed`);
             await type(one, one.page, page1, "#handle", A, "New shared account: the name, again");

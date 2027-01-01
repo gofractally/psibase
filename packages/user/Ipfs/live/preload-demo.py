@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The account `demo` with a small example site in its `site` folder, so that the Files page's
 first screen is not empty (demo-chain.sh, DEMO=1). Over the node's socket, with the `psibase`
-command: the account is made with no key (nobody signs in as it), given fuel from the treasury
-the boot gave `prod`, its three files are stored as an uploader stores them, and the folder they
+command: the account is made with no key (nobody signs in as it),
+its three files are stored as an uploader stores them, and the folder they
 are in is published as a tool publishes it (the account's own setcode.setEntry and the file
 store's followEntry, in one transaction: a folder at `/site` alone is nobody's site).
 
@@ -93,11 +93,6 @@ run = psibase('create', '-i', 'demo')
 # (Made already, by a run that stopped after it: go on.)
 if run.returncode != 0 and 'exists' not in (run.stdout + run.stderr):
     sys.exit(f'the account demo was not made: {(run.stdout + run.stderr).strip()[-400:]}')
-token = int(open(f'{DIR}/psi-token').read().strip())
-push('prod', 'tokens', ('transfer', {
-    'token_id': token, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'},
-    'to': {'trustee': 'vserver', 'beneficiary': 'demo', 'kind': 31, 'tag': '0'},
-    'amount': {'value': 1000000}, 'memo': 'fuel from the treasury', 'data': '', 'flags': 0, 'terms': 0}))
 push('demo', 'ipfs', ('mkdir', {'path': '/site'}))
 for path, data in FILES.items():
     digest = hashlib.sha256(data).digest()

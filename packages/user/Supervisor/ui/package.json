@@ -5,7 +5,7 @@
     "scripts": {
         "dev": "vite",
         "queries": "node prepare-queries.mjs",
-        "build": "node prepare-queries.mjs && node ../../../if-build-needed.mjs ../../../../external/psio/js/src 'tsc -b --noEmit && vite build'",
+        "build": "node prepare-queries.mjs && node ../../../if-build-needed.mjs ../../../../external/psio/js/src ../../../system/Accounts/schema.bin ../../Branding/schema.bin ../../Vault/ui/prepare-queries.mjs ../../Vault/ui/src/queries ../../Vault/ui/src/generated ../../Vault/ui/src/auth-record.ts 'tsc -b --noEmit && vite build'",
         "typecheck": "node prepare-queries.mjs && tsc -b --noEmit --force",
         "lint": "eslint .",
         "preview": "vite preview",

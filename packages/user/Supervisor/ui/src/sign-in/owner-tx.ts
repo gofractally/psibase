@@ -15,10 +15,15 @@
 // (These two modules of the shared library, from their source: they import nothing. The header and the head come
 // from the library's entry `./tapos`, which reads the head with the format library's reader and so brings that
 // library to the sign-in pages; beside it, the one module of the refusals' words. The method's number is this
-// package's ../method-number.ts, which brings the name codec of psio and nothing else of it.)
+// package's ../method-number.ts, which brings the name codec of psio and nothing else of it. The account's last
+// sequence is asked by a query prepared when the page is built, ../generated/accounts/tx-sequence.pql, which brings
+// the small run time of prepared queries and none of the compiler; ../host/door imports nothing.)
+// (../generated/** is not in the checkout: `yarn queries` makes it (../../prepare-queries.mjs), and `yarn test`, `yarn typecheck` and `yarn build` run that first.)
 import { accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { fetchHead, isSequenceRefusal, raiseSequence, sequencedTapos, signedElsewhereText } from "@psibase/common-lib/tapos";
+import { txSequenceQuery } from "../generated/accounts/tx-sequence.pql";
+import { PQL } from "../host/door";
 import { noteResponse, noteSending } from "../host/signed-log";
 import { actionMethod } from "../method-number";
 import { storedChecker } from "../stored-checker";
@@ -88,16 +93,26 @@ export interface TxSigner {
     sign(digest: Uint8Array): string | Promise<string>;
 }
 
-/** The chain's last sequence of `account` (`Accounts::getAccount(account).txSequence`); undefined if it cannot be read. */
-const chainSequence = async (net: { siblingOrigin: (service: string) => string; token: string }, account: string): Promise<number | undefined> => {
+/**
+ * The chain's last sequence of `account` (`Accounts::getAccount(account).txSequence`); undefined if it cannot be read.
+ *
+ * ONE PREPARED QUERY at the accounts service's `/pql` (../queries/accounts/tx-sequence.graphql), past every cache,
+ * with the token of who asks. UNDEFINED, and nothing more is made of it, for every end that is no number: a name
+ * that is no account's (the service answers that there is none), an answer that failed, a refusal, a query prepared
+ * for other definitions than the service has, a field that failed, bytes that are no answer, and a request that did
+ * not reach the node.
+ */
+export const chainSequence = async (net: { siblingOrigin: (service: string) => string; token: string }, account: string): Promise<number | undefined> => {
     try {
-        const res = await fetch(`${net.siblingOrigin("accounts")}/graphql`, {
+        const res = await fetch(`${net.siblingOrigin("accounts")}/pql`, {
             method: "POST",
-            headers: { "Content-Type": "application/graphql", ...(net.token ? { Authorization: `Bearer ${net.token}` } : {}) },
-            body: `query { getAccount(accountName: "${account}") { txSequence } }`,
+            headers: { "Content-Type": PQL, ...(net.token ? { Authorization: `Bearer ${net.token}` } : {}) },
+            body: txSequenceQuery.request({ name: new TextEncoder().encode(account) }) as BodyInit,
             cache: "no-store",
         });
-        const last = ((await res.json()) as { data?: { getAccount?: { txSequence?: unknown } | null } }).data?.getAccount?.txSequence;
+        if (!res.ok) return undefined;
+        const read = txSequenceQuery.read(new Uint8Array(await res.arrayBuffer()));
+        const last = read.kind === "data" && read.errors.length === 0 ? read.data?.getAccount?.txSequence : undefined;
         return typeof last === "number" ? last : undefined;
     } catch {
         return undefined;

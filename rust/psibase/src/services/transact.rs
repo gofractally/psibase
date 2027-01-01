@@ -558,7 +558,7 @@ mod service {
     /// * it is one of the transaction's own actions, called by nobody
     /// * `action.sender` is the sender of `asOwner`
     /// * that account has an owner, whose claim the transaction carries
-    /// * that account is not held (`accounts::freeze`)
+    /// * that account is not held (`accounts::freeze`) nor frozen by its owner
     ///
     /// A sub-account that acts as its primary account does not reach
     /// it, whatever its transaction carries: no action of this service

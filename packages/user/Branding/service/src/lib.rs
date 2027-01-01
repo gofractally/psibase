@@ -172,7 +172,6 @@ pub const REPUBLISH_AFTER: i64 = 7 * 86_400;
 #[psibase::service(name = "branding", tables = "tables", query = "Query")]
 mod service {
     use crate::tables::*;
-    use async_graphql::Object;
     use psibase::services::auth_delegate::Wrapper as AuthDelegate;
     use psibase::services::http_server::Wrapper as HttpServer;
     use psibase::*;
@@ -241,7 +240,7 @@ mod service {
         let id = ipfs_core::Cid::of_chunk(&content);
         ipfs::Wrapper::call().putChunks(
             vec![ipfs::ChunkIn {
-                hash: id.digest,
+                hash: id.digest.into(),
                 data: content,
             }],
             0,
@@ -442,15 +441,14 @@ mod service {
     #[event(history)]
     pub fn networkNameChanged(name: String) {}
 
-    #[derive(Default)]
     struct Query;
 
-    #[Object]
+    #[psio::graphql_object]
     impl Query {
         /// The content id of the network's profile document, in text
         /// (`bafkrei…`): the document is `ipfs.<this network>/ipfs/<id>`.
         /// Null: it has none.
-        async fn network_profile(&self) -> Option<String> {
+        fn network_profile(&self) -> Option<String> {
             ProfileTable::read()
                 .get_index_pk()
                 .get(&())
@@ -458,20 +456,20 @@ mod service {
                 .map(|id| id.to_string())
         }
 
-        async fn network_name(&self) -> String {
+        fn network_name(&self) -> String {
             let curr_val = NetworkNameTable::read().get_index_pk().get(&());
             curr_val.unwrap_or_default().name
         }
 
         /// Where the network's logo is served on this service's own site
-        /// (`/network_logo`); EMPTY: the network has none. A page asks
-        /// this before it asks for the logo: most networks have none, and
-        /// the logo's address then answers "not found", which every page
-        /// that shows the network's name logged as an error on every load
-        /// (seen 2026-12-10). The logo is a file of this account's site
-        /// (the plugin's `set_logo`), so whether there is one is read
-        /// from the site's rows.
-        async fn logo(&self) -> String {
+        /// (`/network_logo`); EMPTY: the network has none.
+        // A page asks this before it asks for the logo: most networks have
+        // none, and the logo's address then answers "not found", which
+        // every page that shows the network's name logged as an error on
+        // every load (seen 2026-12-10). The logo is a file of this
+        // account's site, so whether there is one is read from the site's
+        // records.
+        fn logo(&self) -> String {
             let path = "/network_logo";
             match psibase::services::sites::Wrapper::call()
                 .getProps(SERVICE, path.to_string().into())
@@ -490,7 +488,7 @@ mod service {
         socket: Option<i32>,
         user: Option<AccountNumber>,
     ) -> Option<HttpReply> {
-        None.or_else(|| serve_graphql(&request, Query))
+        serve_pql(&request, &Query)
     }
 }
 

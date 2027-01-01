@@ -1,7 +1,6 @@
 export const queryKeys = {
     config: ["config"] as const,
     configUpdate: ["configUpdate"] as const,
-    configNetworkVariables: ["config", "networkVariables"] as const,
     configServerSpecs: ["config", "serverSpecs"] as const,
     connect: ["connect"] as const,
     localPackages: ["localPackages"] as const,
@@ -14,6 +13,7 @@ export const queryKeys = {
     producers: ["producers"] as const,
     statuses: ["statuses"] as const,
     adminAccounts: ["adminAccounts"] as const,
+    billingService: ["billingService"] as const,
     setAdminAccount: ["setAdminAccount"] as const,
 
     // the node's keys

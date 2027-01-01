@@ -175,7 +175,7 @@ LOG = os.environ.get('PSICL_WALK_LOG')
 # Where an account stands with the network's token, as the tokens service says: no row until it accepts it.
 BALANCE = 'query { address(tokenId: 1, trustee: "%s", beneficiary: "%s", kind: 0, tag: "0") { amount } }'
 # What an account's auth-sig record holds beside its owner key and beside its active key: `checker`, the 32 bytes each is
-# stored with (the hash of the code that checks its signatures; in a text answer a list of 32 numbers). The walk asks in
+# stored with (the hash of the code that checks its signatures; in a text answer its 64 hex digits). The walk asks in
 # text: it has no compiler for the prepared question psicl posts to /pql. psicl's own asking is what steps 1 to 5 run.
 RECORD = 'query { account(name: "%s") { owner { checker } active { checker } } }'
 # psicl's line in its own log for every claim it makes for a key (rust/psicl/src/checker.rs, `TakenFrom`): whose claim,
@@ -372,7 +372,7 @@ class Walk:
         None where the answer is no record with them."""
         try:
             record = json.loads(answer.split(' ', 1)[1])['data']['account']
-            return [bytes(record[place]['checker']).hex() for place in ('owner', 'active')]
+            return [bytes.fromhex(record[place]['checker']).hex() for place in ('owner', 'active')]
         except (IndexError, KeyError, TypeError, ValueError):
             return None
 
@@ -476,12 +476,34 @@ class Walk:
         if '"amount"' not in after:
             raise Failed('the node does not show the balance the transaction of %s makes: %s' % (account, after))
 
+    def bills(self):
+        """The account the chain names as billing, asked of the node by the walk itself as nobody (`billingService` of
+        transact's query service: the answer psicl's own read takes); '' where the chain names none. The walk holds
+        no name of its own for it, and an answer that does not say it ends the walk."""
+        status, body = self.ask('transact', 'POST', '/graphql', body=b'query { billingService }', headers={'Content-Type': 'application/graphql'})
+        try:
+            answer = json.loads(body)
+            said = 0 if answer.get('errors') else answer['data']['billingService']
+        except (ValueError, KeyError, TypeError, AttributeError):
+            said = 0
+        if said is not None and not isinstance(said, str):
+            raise Failed('the node did not say who bills: %d %s' % (status, body.decode(errors='replace').strip()[:300]))
+        return said or ''
+
     def fuel(self, account):
+        """Fuel for `account` from the treasury, into what the account the chain names as billing holds for it. WHERE
+        THE CHAIN NAMES NOBODY, nobody bills: nothing is sent, and the setup says so. Whether fuel was sent. (`bills`
+        and this were TURNED BY READING, NOT RUN, when the walk stopped naming the billing account.)"""
+        bills = self.bills()
+        if not bills:
+            say('  set up: no fuel for %s: the chain names no billing service' % account)
+            return False
         fuel = [{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
                  'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'},
-                          'to': {'trustee': 'vserver', 'beneficiary': account, 'kind': 31, 'tag': '0'},
+                          'to': {'trustee': bills, 'beneficiary': account, 'kind': 31, 'tag': '0'},
                           'amount': {'value': 1000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}]
         self.must(self.tool('push', '-', stdin=json.dumps(fuel)), 'fuel for %s, from the treasury' % account)
+        return True
 
     def vault_key(self, name):
         """A P-256 key made in the scratch vault under `name`: kept as an action's JSON writes it, its public text in
@@ -976,11 +998,12 @@ class Walk:
             raise Failed('alice\'s record does not hold, beside both keys, the hash of the code verify-r1 holds: this step has nothing to show')
         # WHO PAYS is not this step's subject. An account the chain's own packages made has nothing to pay with for a
         # transaction of its own (the node refuses it: "verify-r1 has insufficient resource balance"), so the walk sends
-        # it fuel from the treasury first, as it does for every account it makes.
-        self.fuel('verify-r1')
-        say('   (THE WALK PAID for what follows: verify-r1 was sent fuel from the treasury, as every account the walk makes is. An')
-        say('   account the chain\'s own packages made has nothing to pay with for a transaction of its own, and the node refuses')
-        say('   it then; who pays is not this step\'s subject.)')
+        # it fuel from the treasury first, as it does for every account it makes. (Where the chain names no billing
+        # service nothing is sent, and nothing is said of paying: nobody bills.)
+        if self.fuel('verify-r1'):
+            say('   (THE WALK PAID for what follows: verify-r1 was sent fuel from the treasury, as every account the walk makes is. An')
+            say('   account the chain\'s own packages made has nothing to pay with for a transaction of its own, and the node refuses')
+            say('   it then; who pays is not this step\'s subject.)')
         # The tool, as the account itself and with no key: the chain was booted with none, so anybody acts for the accounts
         # its own packages made.
         self.must(self.tool('deploy', 'verify-r1', MIRROR + '.wasm', MIRROR + '-schema.json'),

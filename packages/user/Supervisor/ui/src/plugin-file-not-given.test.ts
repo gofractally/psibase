@@ -29,6 +29,8 @@
 // kept, and the status and the `WWW-Authenticate` the frame is handed are each test's.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { heldName } from "./test/held-name";
+
 /** The sign as the node writes it (packages/local/XHttp/src/XHttp.cpp `passedOverValue`). */
 const SIGN = 'Bearer error="invalid_token"';
 /** A plugin's file at its service's own host on this network. */
@@ -57,10 +59,13 @@ vi.mock("./component-loading", async (actual) => ({
     loadBasic: async () => ({ exports: "the parser" }),
 }));
 
-/** The browser's request, played. (What the frame's modules ask as they load, the chain's id and the network's name, is answered so that they load.) */
+/**
+ * The browser's request, played. (What the frame's modules ask as they load, the chain's id and the network's name,
+ * is answered so that they load: the name by the branding service's own packed answer, test/held-name.ts.)
+ */
 const answered = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (!url.endsWith(".wasm")) return { ok: true, status: 200, json: async () => (url.endsWith("/common/chainid") ? "c0ffee" : { data: { networkName: "psibase" } }) };
+    if (!url.endsWith(".wasm")) return { ok: true, status: 200, json: async () => "c0ffee", arrayBuffer: async () => heldName.unset.answer().buffer };
     played.left.push({ url, authorization: new Headers(init?.headers).get("Authorization") });
     const { status, challenges, etag } = played.node;
     const said: Record<string, string | null> = { "www-authenticate": challenges, etag };

@@ -104,7 +104,7 @@ fn body_of(from: &TestChain, to: &ChainId, seq: u64) -> Vec<u8> {
         ECHO,
         &format!(
             "relayBody(toChain: \"{}\", seq: \"{seq}\")",
-            relay_core::hex(to)
+            relay_core::hex(&to[..])
         ),
     );
     reply["relayBody"]
@@ -191,7 +191,7 @@ fn held(on: &TestChain, channel: ChannelId, seq: u64) -> (bool, bool) {
         relay::SERVICE,
         &format!(
             "processed(channel: \"{}\", seq: \"{seq}\") {{ processed voided }}",
-            relay_core::hex(&channel)
+            relay_core::hex(&channel[..])
         ),
     );
     (
@@ -205,7 +205,7 @@ fn has_checkpoint(on: &TestChain, of: &ChainId, number: u32) -> bool {
         relay::SERVICE,
         &format!(
             "hasCheckpoint(chain: \"{}\", number: {number})",
-            relay_core::hex(of)
+            relay_core::hex(&of[..])
         ),
     )["hasCheckpoint"]
         .as_bool()
@@ -363,17 +363,17 @@ fn a_message_is_accepted_once(_chain: psibase::Chain) -> Result<(), psibase::Err
     // What the queries say.
     assert_eq!(
         b.query(relay::SERVICE, "chainId")["chainId"],
-        relay_core::hex(&b.id)
+        relay_core::hex(&b.id[..])
     );
     assert_eq!(
         b.query(
             relay::SERVICE,
             &format!(
                 "listening(service: \"rly-echo\", chain: \"{}\")",
-                relay_core::hex(&a.id)
+                relay_core::hex(&a.id[..])
             )
         )["listening"],
-        relay_core::hex(&a_on_b)
+        relay_core::hex(&a_on_b[..])
     );
     let times = b.query(
         relay::SERVICE,
@@ -540,7 +540,7 @@ fn what_is_not_proven_is_refused(_chain: psibase::Chain) -> Result<(), psibase::
     // another key.
     let mut bad = proofs.clone();
     if let RelayProof::Checkpoint(proof) = &mut bad[0].1 {
-        proof.confirm.commits[0].signature = relay_testing::Key::new(9).sign(&[7u8; 32]);
+        proof.confirm.commits[0].signature = relay_testing::Key::new(9).sign(&[7u8; 32].into());
     }
     assert!(
         tried(&bad).ok().is_err(),
@@ -994,11 +994,11 @@ fn a_message_counts_only_for_its_service_on_its_declared_channel(
             .listen(chain, channel)
             .get()
     };
-    assert!(declare(a.id, [9u8; 32])
+    assert!(declare(a.id, [9u8; 32].into())
         .unwrap_err()
         .to_string()
         .contains("there is no such channel"));
-    assert!(declare([9u8; 32], x)
+    assert!(declare([9u8; 32].into(), x)
         .unwrap_err()
         .to_string()
         .contains("that channel is of another chain"));
@@ -1576,7 +1576,7 @@ fn state_holds_claims_and_no_proof(_chain: psibase::Chain) -> Result<(), psibase
     sent.iter().for_each(|row| state.extend(psio::to_pssz(row)));
     let within = |needle: &[u8]| state.windows(needle.len()).any(|window| window == needle);
     assert!(
-        within(&claimed.rangeRoot),
+        within(&claimed.rangeRoot[..]),
         "the range root, which is the claim's"
     );
     let mut parts = 0;
@@ -1598,7 +1598,7 @@ fn state_holds_claims_and_no_proof(_chain: psibase::Chain) -> Result<(), psibase
                     .chain(proof.paths.iter().flat_map(|path| &path.siblings))
                     .filter(|hash| **hash != [0u8; 32])
                 {
-                    assert!(!within(sibling), "a hash of a path");
+                    assert!(!within(&sibling[..]), "a hash of a path");
                     parts += 1;
                 }
             }
@@ -1838,6 +1838,61 @@ fn a_channel_is_brought_current_by_a_checkpoint_alone(
     Ok(())
 }
 
+/// A billing service that answers every call, as its bytes. Mirrored: the
+/// stand-in `storesInItsEnd` of
+/// packages/system/Transact/test/Transact-test.cpp, byte for byte (its text
+/// is beside the bytes there): 212 bytes, sha256
+/// ebf61d1176bedb1cc39698bdda36a55f51f5e13888f3730c5423005b0dfd4561.
+const BILLING_STAND_IN: [u8; 212] = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1d, 0x04, 0x60, 0x06, 0x7f, 0x7f, 0x7f,
+    0x7f, 0x7f, 0x7f, 0x01, 0x7e, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60,
+    0x05, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x00, 0x02, 0x1d, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x05, 0x6b,
+    0x76, 0x50, 0x75, 0x74, 0x00, 0x00, 0x03, 0x65, 0x6e, 0x76, 0x09, 0x73, 0x65, 0x74, 0x52, 0x65,
+    0x74, 0x76, 0x61, 0x6c, 0x00, 0x01, 0x03, 0x03, 0x02, 0x02, 0x03, 0x05, 0x03, 0x01, 0x00, 0x01,
+    0x07, 0x23, 0x03, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0d, 0x70, 0x73, 0x69,
+    0x62, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02, 0x06, 0x63, 0x61, 0x6c,
+    0x6c, 0x65, 0x64, 0x00, 0x03, 0x0a, 0x49, 0x02, 0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x41, 0x00,
+    0x20, 0x02, 0x42, 0x80, 0x80, 0x80, 0x80, 0x80, 0xd8, 0xb1, 0xb6, 0x0a, 0x51, 0x04, 0x40, 0x41,
+    0x00, 0x41, 0x10, 0x41, 0x06, 0x41, 0x80, 0x02, 0x41, 0xe4, 0x00, 0x41, 0x00, 0x10, 0x00, 0x1a,
+    0x0b, 0x20, 0x02, 0x42, 0x80, 0x80, 0xf0, 0x9b, 0xe3, 0x84, 0xc6, 0xc4, 0x04, 0x51, 0x04, 0x40,
+    0x41, 0x20, 0x41, 0x01, 0x10, 0x01, 0x05, 0x41, 0x84, 0x07, 0x41, 0x01, 0x10, 0x01, 0x0b, 0x0b,
+    0x0b, 0x12, 0x02, 0x00, 0x41, 0x10, 0x0b, 0x06, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x64, 0x00, 0x41,
+    0x20, 0x0b, 0x01, 0x01,
+];
+// The bytes name two methods by their numbers.
+const _: () = {
+    assert!(psibase::method_raw!("endTransaction") == 751193765800050688);
+    assert!(psibase::method_raw!("canPushTransaction") == 326819000312659968);
+};
+
+fn a_stand_in_bills(on: &TestChain) {
+    let biller = account!("biller");
+    on.new_account(biller).unwrap();
+    services::setcode::Wrapper::push_from(&on.chain, biller)
+        .setCode(
+            biller,
+            0,
+            0,
+            BILLING_STAND_IN.len() as u32,
+            psibase::code_not_compressed(&BILLING_STAND_IN).into(),
+        )
+        .get()
+        .unwrap();
+    on.as_producers(vec![
+        services::transact::Wrapper::pack().setBillingService(biller)
+    ])
+    .ok()
+    .unwrap();
+    assert_eq!(
+        services::transact::Wrapper::push_from(&on.chain, ALICE)
+            .getBillingService()
+            .get()
+            .unwrap(),
+        biller,
+        "`transact` was told who bills"
+    );
+}
+
 /// WHAT AN ACCEPT COSTS, printed (it asserts only that they are
 /// accepted): the time of the `accept` action and what the transaction
 /// stored, for the first message under a checkpoint (which saves the
@@ -1847,6 +1902,8 @@ fn a_channel_is_brought_current_by_a_checkpoint_alone(
 fn the_cost_of_an_accept(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (mut a, b) = two_chains();
     let channel = heard(&b, &a);
+    // Only a service that bills is told what a transaction stored.
+    a_stand_in_bills(&b);
     let count = 32u64;
     a.chain.set_auto_block_start(false);
     a.chain.start_block();
@@ -1944,7 +2001,7 @@ fn a_registration_is_proven(_chain: psibase::Chain) -> Result<(), psibase::Error
     );
     // A's proof under B's own id, and under another chain's id.
     let mut other = claim.clone();
-    other.chain = [7u8; 32];
+    other.chain = [7u8; 32].into();
     refused(
         b.post(
             &[(
@@ -1974,7 +2031,7 @@ fn a_registration_is_proven(_chain: psibase::Chain) -> Result<(), psibase::Error
     let mut forged = proof.clone();
     for change in &mut forged.changes {
         if let Some(signature) = &mut change.signature {
-            *signature = relay_testing::Key::new(9).sign(&[7u8; 32]);
+            *signature = relay_testing::Key::new(9).sign(&[7u8; 32].into());
         }
     }
     assert!(b
@@ -1995,7 +2052,7 @@ fn a_registration_is_proven(_chain: psibase::Chain) -> Result<(), psibase::Error
         RelayProof::Descent(proof.clone()),
     )];
     refused(
-        b.post(&truly, vec![action([7u8; 32], &claim)]),
+        b.post(&truly, vec![action([7u8; 32].into(), &claim)]),
         "the claim is of another chain than the one to register",
     );
     let mut more = claim.clone();
@@ -2093,9 +2150,9 @@ fn a_registration_is_proven(_chain: psibase::Chain) -> Result<(), psibase::Error
     assert_eq!(
         b.query(
             relay::SERVICE,
-            &format!("endorsed(chain: \"{}\")", relay_core::hex(&a.id))
+            &format!("endorsed(chain: \"{}\")", relay_core::hex(&a.id[..]))
         )["endorsed"],
-        relay_core::hex(&channel)
+        relay_core::hex(&channel[..])
     );
     Ok(())
 }
@@ -2220,7 +2277,7 @@ fn a_proof_is_beside_the_transaction_not_in_it(
         .iter()
         .filter(|sibling| **sibling != [0u8; 32])
     {
-        assert!(!within(sibling), "a hash of a path");
+        assert!(!within(&sibling[..]), "a hash of a path");
     }
     // What it does hold: the message, and the claims, which are an
     // action's arguments.
@@ -2228,7 +2285,7 @@ fn a_proof_is_beside_the_transaction_not_in_it(
     let RelayClaim::Checkpoint(claim) = &proofs[0].0 else {
         panic!()
     };
-    assert!(within(&claim.rangeRoot));
+    assert!(within(&claim.rangeRoot[..]));
     Ok(())
 }
 
@@ -2367,7 +2424,7 @@ fn named(on: &TestChain, channel: ChannelId) -> (Option<String>, Option<String>,
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["channel"] == relay_core::hex(&channel))
+        .find(|row| row["channel"] == relay_core::hex(&channel[..]))
         .expect("the channel")
         .clone();
     (
@@ -2612,7 +2669,7 @@ fn two_channels_of_one_chain_each_keep_their_name(
     // told of the other.
     assert_eq!(
         (named(&b, x).2, named(&b, y).2),
-        (vec![relay_core::hex(&y)], vec![relay_core::hex(&x)])
+        (vec![relay_core::hex(&y[..])], vec![relay_core::hex(&x[..])])
     );
 
     // THE CHAIN RENAMES ITSELF, and the new name is proven on Y alone:
@@ -2664,8 +2721,8 @@ fn two_channels_with_one_name_are_both_reported(
     );
     let of_c = relay_testing::name_proof(&c, &b, c_on_b).unwrap();
     b.post(&of_c.proofs, vec![naming(c_on_b, &of_c)]).ok()?;
-    assert_eq!(named(&b, a_on_b).2, vec![relay_core::hex(&c_on_b)]);
-    assert_eq!(named(&b, c_on_b).2, vec![relay_core::hex(&a_on_b)]);
+    assert_eq!(named(&b, a_on_b).2, vec![relay_core::hex(&c_on_b[..])]);
+    assert_eq!(named(&b, c_on_b).2, vec![relay_core::hex(&a_on_b[..])]);
     // A's name proven on C's channel: it is not C's chain's. The proof
     // brings its checkpoint, and that is what is refused first.
     refused(
@@ -2684,7 +2741,7 @@ fn has_block_root(on: &TestChain, of: &ChainId, number: u32) -> bool {
         relay::SERVICE,
         &format!(
             "hasBlockRoot(chain: \"{}\", number: {number})",
-            relay_core::hex(of)
+            relay_core::hex(&of[..])
         ),
     )["hasBlockRoot"]
         .as_bool()
@@ -2885,7 +2942,7 @@ fn a_block_root_and_a_range_root_are_not_taken_for_each_other(
     );
     // A block claim that names another root than its header's.
     let mut wrong = claim.clone();
-    wrong.rangeRoot = [7u8; 32];
+    wrong.rangeRoot = [7u8; 32].into();
     refused(
         b.post(
             &[
@@ -3048,7 +3105,7 @@ fn relays_own_query_answers_a_messages_proof_from_the_merkle_service(
     let seq = send(&a, &b.id, b"to be handed over");
     let block = block_of(&a, &b.id, seq);
     let ask = |seq: u64| -> String {
-        let reply: serde_json::Value = a.chain.graphql(relay::SERVICE, &format!("query {{ exportProof(toChain: \"{}\", seq: \"{seq}\", changesKnown: 0) {{ proof by number }} }}", relay_core::hex(&b.id))).unwrap();
+        let reply: serde_json::Value = a.chain.graphql(relay::SERVICE, &format!("query {{ exportProof(toChain: \"{}\", seq: \"{seq}\", changesKnown: 0) {{ proof by number }} }}", relay_core::hex(&b.id[..]))).unwrap();
         reply["errors"][0]["message"]
             .as_str()
             .map(str::to_string)
@@ -3155,7 +3212,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
             relay::SERVICE,
             &format!(
                 "query {{ latestCheckpoint(chain: \"{}\") {{ number }} }}",
-                hex(&a.id)
+                hex(&a.id[..])
             ),
         )
         .unwrap();
@@ -3200,7 +3257,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["channel"] == hex(channel))
+            .find(|row| row["channel"] == hex(&channel[..]))
             .unwrap()
             .clone()
     };
@@ -3269,7 +3326,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
     refused(
         b.post(
             &[],
-            vec![relay::Wrapper::pack_from(ALICE).keep([9u8; 32], document.clone(), None)],
+            vec![relay::Wrapper::pack_from(ALICE).keep([9u8; 32].into(), document.clone(), None)],
         ),
         "there is no such channel",
     );
@@ -3310,7 +3367,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
         relay::SERVICE,
         &format!(
             "latestCheckpoint(chain: \"{}\") {{ channel number time }}",
-            hex(&a.id)
+            hex(&a.id[..])
         ),
     )["latestCheckpoint"]
         .clone();
@@ -3319,7 +3376,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
             latest["channel"].as_str().unwrap(),
             latest["number"].as_u64().unwrap() as u32
         ),
-        (hex(&channel).as_str(), name.events.checkpoint)
+        (hex(&channel[..]).as_str(), name.events.checkpoint)
     );
     let taken: i64 = latest["time"].as_str().unwrap().parse().unwrap();
     assert!(
@@ -3333,7 +3390,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
     let other = register(&b, &c, ALICE)?;
     let page = |after: Option<&ChannelId>| {
         let after = after
-            .map(|after| format!(", after: \"{}\"", hex(after)))
+            .map(|after| format!(", after: \"{}\"", hex(&after[..])))
             .unwrap_or_default();
         b.query(relay::SERVICE, &format!("networks(first: 1{after}) {{ rows {{ channel chain name displayName latestCheckpoint {{ number time }} }} more }}"))["networks"].clone()
     };
@@ -3349,7 +3406,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
             first["rows"][0]["channel"].as_str().unwrap(),
             first["more"].as_bool().unwrap()
         ),
-        (1, hex(&low).as_str(), true)
+        (1, hex(&low[..]).as_str(), true)
     );
     let second = page(Some(&low));
     assert_eq!(
@@ -3357,7 +3414,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
             second["rows"][0]["channel"].as_str().unwrap(),
             second["more"].as_bool().unwrap()
         ),
-        (hex(&high).as_str(), false)
+        (hex(&high[..]).as_str(), false)
     );
     assert!(page(Some(&high))["rows"].as_array().unwrap().is_empty());
     let ours = if low == channel {
@@ -3392,7 +3449,10 @@ fn a_chain_is_registered_and_named_in_one_transaction(
     // ONE CHAIN'S CHANNELS, AND ONE CHANNEL.
     let of_a = b.query(
         relay::SERVICE,
-        &format!("networksOf(chain: \"{}\") {{ channel name }}", hex(&a.id)),
+        &format!(
+            "networksOf(chain: \"{}\") {{ channel name }}",
+            hex(&a.id[..])
+        ),
     )["networksOf"]
         .clone();
     assert_eq!(
@@ -3401,7 +3461,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
             of_a[0]["channel"].as_str().unwrap(),
             of_a[0]["name"].as_str()
         ),
-        (1, hex(&channel).as_str(), Some("alphanet"))
+        (1, hex(&channel[..]).as_str(), Some("alphanet"))
     );
     assert!(b.query(
         relay::SERVICE,
@@ -3415,7 +3475,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
             relay::SERVICE,
             &format!(
                 "network(channel: \"{}\") {{ chain description }}",
-                hex(channel)
+                hex(&channel[..])
             ),
         )["network"]
             .clone()
@@ -3425,9 +3485,9 @@ fn a_chain_is_registered_and_named_in_one_transaction(
             one(&channel)["chain"].as_str().unwrap(),
             one(&channel)["description"].as_str().unwrap()
         ),
-        (hex(&a.id).as_str(), "The first of the test networks")
+        (hex(&a.id[..]).as_str(), "The first of the test networks")
     );
-    assert!(one(&[9u8; 32]).is_null());
+    assert!(one(&[9u8; 32].into()).is_null());
 
     // WHO REGISTERED, AND THE ENDORSEMENT: history events, each with its block.
     b.chain.finish_block();
@@ -3441,7 +3501,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
             row["channel"].as_str().unwrap(),
             row["by"].as_str().unwrap()
         ),
-        (hex(&a.id).as_str(), hex(&channel).as_str(), "alice")
+        (hex(&a.id[..]).as_str(), hex(&channel[..]).as_str(), "alice")
     );
     let endorsed = events["endorsements"]["edges"].as_array().unwrap();
     // (Interim: each was the first connection to its network, so each is
@@ -3449,7 +3509,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
     assert_eq!(endorsed.len(), 2, "{events}");
     assert_eq!(
         endorsed[0]["node"]["channel"].as_str().unwrap(),
-        hex(&channel)
+        hex(&channel[..])
     );
     assert_eq!(
         endorsed[0]["node"]["block"]["blockNum"],
@@ -3457,7 +3517,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
     );
     // ONE CHANNEL'S OWN: who registered it and when, and when it was endorsed.
     let of = |channel: &ChannelId| {
-        b.query(relay::SERVICE, &format!("connected(channel: \"{}\") {{ registeredBy registeredBlock registeredTime endorsedBlock endorsedTime }}", hex(channel)))["connected"].clone()
+        b.query(relay::SERVICE, &format!("connected(channel: \"{}\") {{ registeredBy registeredBlock registeredTime endorsedBlock endorsedTime }}", hex(&channel[..])))["connected"].clone()
     };
     let ours = of(&channel);
     assert_eq!(
@@ -3488,7 +3548,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
             && !theirs["endorsedTime"].is_null(),
         "{theirs}"
     );
-    assert!(of(&[7u8; 32])["registeredBy"].is_null());
+    assert!(of(&[7u8; 32].into())["registeredBy"].is_null());
     Ok(())
 }
 
@@ -3581,7 +3641,7 @@ fn the_producers_authority_follows_the_producers_account(
 /// THE PRODUCER'S ACCOUNT KEY REACHES EVERY ACCOUNT `root` OWNS, on a
 /// chain booted as a production chain is (`ProducerAccount::HeldByNode`).
 /// A transaction whose action is sent AS a package's account (`tokens`,
-/// `vserver`) or as `root` itself, and whose ONE claim is the key
+/// `nft`) or as `root` itself, and whose ONE claim is the key
 /// the node holds for the producer's account, is taken: the account is on
 /// auth-delegate and owned by `root`; `root` is owned by the producers'
 /// strong authority; `producers` asks each producer's account's own auth
@@ -3601,7 +3661,7 @@ fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
     let held = &chain.account_key;
     let block = &chain.key;
     let nobodys = Key::account(78);
-    for sender in ["tokens", "vserver", "root"] {
+    for sender in ["tokens", "nft", "root"] {
         let sender: AccountNumber = sender.parse().unwrap();
         let act = |keys: &[&Key]| {
             let trace = chain.push_signed(
@@ -3666,7 +3726,7 @@ fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
         as_founder(&[&own]),
         &format!("Authorization for {founder} -> "),
     );
-    for sender in ["vserver", "root"] {
+    for sender in ["nft", "root"] {
         let sender: AccountNumber = sender.parse().unwrap();
         let act = |keys: &[&Key]| {
             let trace = chain.push_signed(

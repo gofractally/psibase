@@ -71,9 +71,10 @@ RecentBlockRow   = slot u8, blockId 32 bytes                  definitionWillNotC
   (128 slots of recent blocks, 128 of old ones), 54 each as a row is counted: 13,824. (The
   bound is the key's and the row's form, a slot of one byte and a row of 33, which a state
   delta's put is held to as well: the last item here.)
-  The billing service leaves the table out of what it measures as stored, the prealloc it
-  records at `init` and puts on its curve (`NODE_OWN_NATIVE_TABLES`,
-  `packages/system/VirtualServer/service/src/lib.rs`).
+  A billing service that keeps a measure of what the chain holds leaves the table out of it.
+  The one that stood in this tree (`packages/system/VirtualServer`, which left with
+  gofractally/psibase#3698) left it out of the prealloc it measured at its start and put on
+  its curve (`NODE_OWN_NATIVE_TABLES` in its `service/src/lib.rs`).
 - In a state delta a put of such a row is accepted when the row unpacks, its key is its
   slot's key and the first 4 bytes of `blockId`, most significant first, are a block number
   that writes that slot. A removal is refused. (`verifyNativeRowOfDelta`.)
@@ -2488,7 +2489,7 @@ its two parts and under that pair (`key_check_need_parts`, `CheckNeed::under`,
 `key_check_need` and so stated the pages at the default price whatever the pair, which was
 wrong in two directions. Under a `setup` LARGER than the default it was under what the
 check is charged, and a node refuses such a transaction: under the default limit, first at
-a `setup` of 19,115,342 for a K1 key, 35,036,470 for an R1 key and 156,208,362 for a P-384
+a `setup` of 19,112,008 for a K1 key, 35,036,413 for an R1 key and 156,208,305 for a P-384
 key (the pattern's rounding lets some later values through; from 19,128,450, 35,062,686
 and 156,313,226 on, every one is over). Under a `setup` SMALLER than the default it was
 over what the check needs: nothing was refused, and the sender stated room that no check
@@ -3376,6 +3377,9 @@ BILLING (4.7) IS THE WORK OF TWO SERVICES: it is built in the Rust builds of `Tr
 `VirtualServer`. In the C++ build of `Transact`, which is the one in the packages, it is
 WRITTEN AND WAS NOT COMPILED OR RUN WHERE IT WAS WRITTEN (4.7, at its end), so no run has
 shown yet that a chain booted from the packages bills a transaction for its proofs.
+(`VirtualServer`, the billing service, has left the tree since, gofractally/psibase#3698:
+4.7 says so at its head, and a chain booted from this tree's packages names no billing
+service.)
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
@@ -4068,13 +4072,23 @@ from one of the trees: an accepted check counted 13,043,687 (K1), 27,611,120 (R1
 866,949,969 and 866,945,014 (BLS `verifySys` and `verifyPop`) and 127,942,902 (P-384), a
 module's `start` 6,603, and the most the node drew for one check was 13,464,847,
 27,984,226, 867,199,969 and 128,192,902, the same to the unit in the three runs. THE
-FOUR MODULES ARE BUILT AGAIN SINCE, with the claim that names its code by the whole hash
-(H.2), and measured again, on the arm64 Mac only so far: an accepted check counts
+FOUR MODULES WERE BUILT AGAIN, with the claim that names its code by the whole hash
+(H.2), and measured again, on the arm64 Mac only: an accepted check counted
 13,050,785 (K1), 27,618,218 (R1), 866,957,006 and 866,944,949 (BLS `verifySys` and
 `verifyPop`) and 127,950,060 (P-384), a module's `start` 6,603 (K1, R1, BLS) and 6,169
-(P-384), and the most the node draws for one check is 13,471,945, 27,991,324,
-867,207,006 and 128,200,060. Those four are what the library records and what "The
-numbers", 1, is made from; the needs made from them by the rule are the same as before.
+(P-384), and the most the node drew for one check was 13,471,945, 27,991,324,
+867,207,006 and 128,200,060. THEY ARE BUILT AGAIN SINCE, with the 32-byte hash as a
+type of its own (`Checksum256`), and measured again, on the arm64 Mac only so far: an
+accepted check counts 13,050,856 (K1), 27,618,289 (R1), 866,957,013 and 866,944,739 (BLS
+`verifySys` and `verifyPop`) and 127,950,131 (P-384), a module's `start` as before, and
+the most the node draws for one check is 13,472,016, 27,991,395, 867,207,013 and
+128,200,131. EVERY CHECK OF A MODULE MOVED BY ONE AMOUNT, accepted or refused: +71 for K1,
+R1 and P-384, +7 for BLS `verifySys` and -210 for `verifyPop`. The K1 check that is
+refused for a proof one byte short counted 55,479 and counts 55,550, as the accepted one
+went from 13,221,945 to 13,222,016: the difference is in what every call of the module
+runs before the check's own work, not in the check. Those four are what the library
+records and what "The numbers", 1, is made from; the needs made from them by the rule are
+the same as before.
 The x86-64 host's run of the same test on these modules is owed: it fails there where a
 figure differs by one unit. On the x86-64 host a unit of a checker took, with the
 modules of before, 0.017 ns (K1, R1), 0.010 ns (BLS) and 0.058 ns
@@ -4265,10 +4279,10 @@ before: 4.9). Each can change as is said with it.
 
    | Verifier | The most the node drew for one check: the count with its call, and the pages | A signer states |
    |---|---|---|
-   | `verify-k1` | 13,471,945 | 18,000,000 |
-   | `verify-r1` | 27,991,324 | 36,500,000 |
-   | `verify-bls` (`verifySys`, one key) | 867,207,006 | 1,127,500,000 |
-   | `verify-384` | 128,200,060 | 167,000,000 |
+   | `verify-k1` | 13,472,016 | 18,000,000 |
+   | `verify-r1` | 27,991,395 | 36,500,000 |
+   | `verify-bls` (`verifySys`, one key) | 867,207,013 | 1,127,500,000 |
+   | `verify-384` | 128,200,131 | 167,000,000 |
 
    **ONE RULE MAKES ALL FOUR. DECIDED.** A need is THE MOST THE NODE DREW FROM THE RUN OF
    ONE CHECK by that checker as measured, over accepted and refused inputs: the count with
@@ -6630,6 +6644,14 @@ says "the third argument of `useCpuSys`", read `claimGas` of `startTransaction`;
 says `useCpuSys` fails, read `endTransaction`. Nothing else of this section changed: which
 gas, under which pair, at which rate, and the three refusals.
 
+SINCE THE BILLING SERVICE LEFT THE TREE (gofractally/psibase#3698): "the billing service of
+the package set" was `VirtualServer`, at the account `vserver`, and stood at
+`packages/system/VirtualServer`. No package set of this tree names a billing service, and
+`Transact` calls one only where a chain names one. What the text below says of
+`VirtualServer`, of its package's tests and of its C++ header is as it was written, of the
+service as it stood; its view in the library is in the tree still
+(`rust/psibase/src/services/virtual_server.rs`).
+
 How processor time is billed: the node pushes nothing. `Transact`'s `processTransaction`,
 after the actions and the callbacks and only where a billing service is set and authority
 is enforced, reads the time (`CpuLimit::getCpuTime`) and calls
@@ -8134,8 +8156,10 @@ step, from this text and the vector files:
   | `verify-384` | 100,873,863 | 127,942,902 | 1.27 |
 
   (Both columns are of the modules as they were stored when the weights changed. Built
-  again with the claim that names its code by the whole hash, H.2, the same four count
-  13,221,945, 27,741,324, 866,957,006 and 127,950,060 under these weights: 4.1.)
+  again with the claim that names its code by the whole hash, H.2, the same four counted
+  13,221,945, 27,741,324, 866,957,006 and 127,950,060 under these weights; built again
+  with the hash as a type of its own, they count 13,222,016, 27,741,395, 866,957,013 and
+  127,950,131: 4.1.)
 
   The Rust library's four figures, from which what a signer states is made (4.1, "The
   numbers"), WERE older than both columns: they were measured while every operator
@@ -8147,7 +8171,7 @@ step, from this text and the vector files:
   PASSES IS REFUSED (`a run is over the budget`), on every node that counts. THE
   FIGURES HAVE FOLLOWED: the library recorded the right column with the one page of each
   (the node drew 13,464,847, 27,984,226, 867,199,969 and 128,192,902; of the modules
-  built again, 13,471,945, 27,991,324, 867,207,006 and 128,200,060), and its signers
+  built again, 13,472,016, 27,991,395, 867,207,013 and 128,200,131), and its signers
   state 18,000,000, 36,500,000, 1,127,500,000 and 167,000,000 (4.1, "The numbers", 1).
   The two tests of the Rust node program that were red until then pass:
   `named_block::a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
@@ -8356,7 +8380,8 @@ step, from this text and the vector files:
   gas the transaction states, where it handed 0, with a test of its own that holds the
   argument on the default chain (4.7, at its end).
   (`VirtualServer` has one build, and nothing of it is left to do in C++: its header
-  declares the third parameter and the rate's action already);
+  declares the third parameter and the rate's action already. Since this was written the
+  service has left the tree, its header with it: gofractally/psibase#3698);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
   what a check by them needs;
@@ -9951,7 +9976,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `{service: account, rawData}` and `aggregateFinality` as an optional account, and is
   strict by its own words (read); `inclusion-proof.test.ts`; `consent.ts`,
   `evidence.test.ts` and `transaction.ts` beside it;
-  `packages/user/Supervisor/ui/src/queries/record.graphql`;
+  `packages/user/Vault/ui/src/queries/record.graphql`;
   `packages/user/Host/plugin/types/wit/world.wit`, whose claim has a `checker` of
   "EXACTLY 8 BYTES" (read): what that text says of `checker` after the width is its
   keeper's to write. With them the files of `Supervisor` (7) and `Vault` (6) in the first
@@ -9979,7 +10004,8 @@ reading named were read; the others are listed from the search. BY KEEPER:
       `new/src/account-hooks.js` 1;
     - `packages/user/Home/ui/`: `e2e/roles.mjs` 1, `src/intro-wire.ts` 1,
       `src/roles-core.test.ts` 2, `src/roles-core.ts` 2, `src/roles-hooks.test.ts` 1;
-    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2,
+    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2
+      (the two are in `packages/user/Vault/ui/src/` since),
       `host-submit.test.ts` 4, `host/publish-roots.ts` 1, `host/publish-roots.test.ts` 2,
       `host/publish-roots-doors.ts` 1, `host/publish-roots-doors.test.ts` 2,
       `host/roles-wire.ts` 2, `host/roles-wire.test.ts` 1, `sign-in/device.ts` 3,
@@ -10581,7 +10607,7 @@ number, the same in both node programs, which no chain's record changes:
     the ceiling of a listed run = 68,719,476,736 units (2^36)
 
 That is 16 times what one transaction can state under the default pair, and about 79
-times the count of the largest standard check (`verify-bls`, 866,957,006). It is counted
+times the count of the largest standard check (`verify-bls`, 866,957,013). It is counted
 by 4.1's table and by nothing else: no `setup` is drawn for the code or for a code it
 calls, and no page has a price. A run over it refuses the signature, at the same unit on
 every node, with `a producer's check is over the ceiling of a listed run`. THE NUMBER IS A

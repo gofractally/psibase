@@ -457,7 +457,7 @@ fn a_test_reads_and_writes_the_reference_of_a_blocks_state_delta() {
     expected.extend_from_slice(&reference.size.to_le_bytes());
     assert_eq!(packed, expected);
     let other = psio::to_pssz(&psibase::StateDeltaRef {
-        id: [0xab; 32],
+        id: [0xab; 32].into(),
         size: 0x0102_0304,
     });
     let run = |name: &str, len: usize| {

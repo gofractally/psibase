@@ -624,7 +624,7 @@ fn a_test_chain_has_a_root_service_and_the_limits() {
     let blocks = blocks(said[log].rows());
     let roots: Vec<_> = blocks
         .iter()
-        .map(|block| (block.header.blockNum, block.header.eventMerkleRoot))
+        .map(|block| (block.header.blockNum, *block.header.eventMerkleRoot))
         .collect();
     assert_eq!(
         roots,

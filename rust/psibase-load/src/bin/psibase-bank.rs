@@ -11,7 +11,10 @@
 //   setup   Creates --accounts accounts that all sign with one key
 //           (auth-sig), gives each fuel and a balance of the token. The
 //           issuer and its token exist already (tps_bench.py's `accounts`
-//           with one account makes them).
+//           with one account makes them). The fuel goes to the account
+//           that bills: the chain is asked which (`transact`'s
+//           `billingService`) unless --billing says it, and where the
+//           chain names none no fuel is paid.
 //   client  One client: its own connections, its own signer threads. Pushes
 //           signed `tokens::transfer` for --duration seconds, at --rate a
 //           second or as fast as the node answers. Which accounts: see
@@ -48,10 +51,10 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context};
 use psibase::services::token_types::Quantity;
 use psibase::services::tokens::{Address, Wrapper as Tokens};
+// The kind under which the billing service holds an account's fuel
+// (`<billing>.<account>.<KIND_FUEL>`): the wrapper's own constant.
+use psibase::services::virtual_server::KIND_FUEL;
 use psibase::{AccountNumber, AnyPrivateKey, AnyPublicKey, ServiceWrapper};
-
-/// The fuel kind of the billing service's escrows (`vserver.<account>.31`)
-const FUEL_KIND: u8 = 31;
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq)]
 enum Dist {
@@ -120,6 +123,13 @@ struct SetupArgs {
     /// The producer, whose treasury pays the fuel
     #[clap(long, default_value = "prod", value_parser = AccountNumber::from_exact)]
     producer: AccountNumber,
+
+    /// The chain's billing service: the account that holds every account's
+    /// fuel. Left out: the chain is asked (`transact`'s `billingService`),
+    /// and where it names none no fuel is paid. Given, it is used as given
+    /// and the chain is not asked
+    #[clap(long, value_name = "ACCOUNT", value_parser = AccountNumber::from_exact)]
+    billing: Option<AccountNumber>,
 
     /// The token's issuer: it mints and gives every account its balance
     #[clap(long, value_parser = AccountNumber::from_exact)]
@@ -581,6 +591,45 @@ fn percentile(sorted: &[Duration], p: f64) -> f64 {
 
 // ---- setup -----------------------------------------------------------------
 
+/// Which account bills, from what `transact`'s query side answers to
+/// `query { billingService }` (its `data`): the account, or `None` where
+/// the chain names none. An answer that does not say (no such field, a
+/// value that is no account's name) is never taken for "nobody bills".
+fn who_bills_from(data: &serde_json::Value) -> Result<Option<AccountNumber>, anyhow::Error> {
+    match data.get("billingService") {
+        Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(name)) => AccountNumber::from_exact(name)
+            .map(Some)
+            .map_err(|e| anyhow!("the chain names {name:?} as its billing service: {e}")),
+        _ => Err(anyhow!(
+            "the chain did not say who bills (query {{ billingService }} at transact): it said {data}"
+        )),
+    }
+}
+
+/// The account `setup` pays fuel to: `given` (--billing), else what the
+/// chain says ([`who_bills_from`]).
+async fn who_bills(
+    given: Option<AccountNumber>,
+    client: &reqwest::Client,
+    api: &url::Url,
+) -> Result<Option<AccountNumber>, anyhow::Error> {
+    if given.is_some() {
+        return Ok(given);
+    }
+    let data: serde_json::Value = psibase::gql_query(
+        api,
+        &mut client.clone(),
+        psibase::services::transact::SERVICE,
+        "query { billingService }".to_string(),
+    )
+    .await
+    .context(
+        "the chain could not be asked who bills (--billing <account> says it without asking)",
+    )?;
+    who_bills_from(&data).context("--billing <account> says who bills without asking the chain")
+}
+
 // `accounts`: the accounts `keys` are keys of. Each key's claim names the
 // hash of the code that checks it, read from the node with the head, every
 // time (doc/consensus/claims-build.md, 3.4): the hash stored with the key
@@ -640,6 +689,17 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
         "/push_transaction?wait_for=block",
     )?;
     let api = args.node.api.clone();
+    // (Asked once, and only where fuel is to be paid.)
+    let billing = if args.fuel > 0 {
+        who_bills(args.billing, &client, &api).await?
+    } else {
+        None
+    };
+    if args.fuel > 0 && billing.is_none() {
+        eprintln!(
+            "# nobody bills on this chain (transact names no billing service): no fuel is paid"
+        );
+    }
     let started = Instant::now();
     let total = args.accounts - args.first;
     let redo: Option<Vec<(String, u64)>> = match &args.redo {
@@ -710,18 +770,20 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                         &args.account_key,
                     ));
                 }
-                // Fuel, from the producer's treasury (signed with its account's key)
+                // Fuel, from the producer's treasury (signed with its account's key),
+                // into what the billing service holds for each account
                 let fuel: Vec<psibase::Action> = names
                     .iter()
                     .zip(indexes)
-                    .map(|(name, index)| {
+                    .filter_map(|(name, index)| Some((billing?, name, index)))
+                    .map(|(billing, name, index)| {
                         let hot = (*shares).as_ref().map_or(0, |picker| {
                             (args.hot_fuel as f64 * picker.share(index)) as u64
                         });
                         Tokens::pack_from(args.producer).transfer(
                             1,
                             Address::own(args.producer),
-                            Address::held(psibase::account!("vserver"), name.number(), FUEL_KIND),
+                            Address::held(billing, name.number(), KIND_FUEL),
                             Quantity::from(args.fuel + hot),
                             "fuel".to_string().try_into().unwrap(),
                             Vec::new(),
@@ -774,7 +836,7 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                         vec![args.producer],
                     ));
                 }
-                if args.fuel > 0 && from_step <= 1 {
+                if !fuel.is_empty() && from_step <= 1 {
                     steps.push((
                         "fuel",
                         fuel,
@@ -835,6 +897,8 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
     Ok(serde_json::json!({
         "command": "setup", "accounts": args.accounts, "first": args.first, "made": done, "asked": total,
         "chunk": args.chunk, "parallel": args.parallel, "balance": args.balance, "fuel": args.fuel, "hot_fuel": args.hot_fuel,
+        // the account the fuel was paid to; null: none was paid (--fuel 0, or nobody bills)
+        "billing": billing.map(|account| account.to_string()),
         "seconds": seconds, "accounts_per_second": done as f64 / seconds.max(1e-9),
         "failed_chunks": failed.values().sum::<u64>(), "failures": failed,
         // every account below this one is complete (the accounts asked for, if no chunk failed)
@@ -1176,7 +1240,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
-    let mut seen = std::collections::HashSet::<[u8; 32]>::new();
+    let mut seen = std::collections::HashSet::<psibase::Checksum256>::new();
     let mut repeated = 0u64;
     let mut listed = String::new();
     let needle: Vec<u8> = if args.run_id == 0 {
@@ -1613,5 +1677,161 @@ mod tests {
                 .to_string();
             assert!(!error.contains("1 to 8 seconds"), "{error}");
         }
+    }
+
+    /// WHO BILLS IS THE CHAIN'S TO SAY. (The faults: an answer that does
+    /// not say taken for "nobody bills", so that a chain that bills gets
+    /// accounts with no fuel; a billing account of this program's own
+    /// choosing.)
+    #[test]
+    fn who_bills_is_read_from_what_transact_answers() {
+        let read = |text: &str| who_bills_from(&serde_json::from_str(text).unwrap());
+        for name in ["biller", "fuel"] {
+            assert_eq!(
+                read(&format!(r#"{{"billingService":"{name}"}}"#)).unwrap(),
+                Some(AccountNumber::from_exact(name).unwrap())
+            );
+        }
+        assert_eq!(read(r#"{"billingService":null}"#).unwrap(), None);
+        for unsaid in [
+            r#"{}"#,
+            r#"{"billing":null}"#,
+            r#"{"billingService":7}"#,
+            r#"{"billingService":"No Such"}"#,
+            r#"null"#,
+            r#""biller""#,
+        ] {
+            assert!(read(unsaid).is_err(), "{unsaid}");
+        }
+    }
+
+    /// A node that answers every request with `body`, as JSON: its URL, a
+    /// client that reaches it under its services' host names, and what it
+    /// was asked (each request whole, head and body).
+    fn stand_in_node(
+        body: &'static str,
+    ) -> (
+        url::Url,
+        reqwest::Client,
+        Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                // (The head, then as many bytes as its Content-Length says.)
+                let whole = |request: &[u8]| {
+                    let text = String::from_utf8_lossy(request).to_lowercase();
+                    text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .map_or(0, |n| n.trim().parse().unwrap());
+                        body.len() >= length
+                    })
+                };
+                while !whole(&request) {
+                    match stream.read(&mut buffer) {
+                        Ok(n) if n > 0 => request.extend_from_slice(&buffer[..n]),
+                        _ => break,
+                    }
+                }
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&request).to_string());
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+            }
+        });
+        let api = url::Url::parse(&format!("http://node.test:{}/", at.port())).unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("transact.node.test", at)
+            .build()
+            .unwrap();
+        (api, client, asked)
+    }
+
+    /// (The faults: the fuel paid to an account of this program's own
+    /// choosing on a chain billed by another, where nobody reads it; the
+    /// chain not asked, or asked of another service than `transact`.)
+    #[test]
+    fn left_out_the_billing_account_is_what_the_chain_says_when_asked() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (answer, bills) in [
+            (r#"{"data":{"billingService":"biller"}}"#, Some("biller")),
+            (r#"{"data":{"billingService":null}}"#, None),
+        ] {
+            let (api, client, asked) = stand_in_node(answer);
+            assert_eq!(
+                runtime.block_on(who_bills(None, &client, &api)).unwrap(),
+                bills.map(|name| AccountNumber::from_exact(name).unwrap())
+            );
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            let request = asked[0].to_lowercase();
+            assert!(request.starts_with("post /graphql "), "{request}");
+            assert!(
+                request.contains("\r\nhost: transact.node.test:"),
+                "{request}"
+            );
+            assert!(
+                request.ends_with("\r\n\r\nquery { billingservice }"),
+                "{request}"
+            );
+        }
+        // An answer that does not say: an error that names the way out.
+        let (api, client, _) =
+            stand_in_node(r#"{"errors":[{"message":"no field billingService"}]}"#);
+        let unsaid = runtime
+            .block_on(who_bills(None, &client, &api))
+            .unwrap_err();
+        assert!(
+            format!("{unsaid:#}").contains("--billing <account>"),
+            "{unsaid:#}"
+        );
+    }
+
+    /// (The faults: the option not known, or not read as an account; the
+    /// chain asked although the caller said who bills.)
+    #[test]
+    fn the_billing_account_given_is_used_as_given_and_the_chain_is_not_asked() {
+        // Known: what is refused is the rest of the command line, which names no key.
+        let error = Args::try_parse_from(["psibase-bank", "setup", "--billing", "biller"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("required arguments were not provided")
+                && !error.contains("unexpected argument"),
+            "{error}"
+        );
+        let refused = Args::try_parse_from(["psibase-bank", "setup", "--billing", "No Such"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("invalid value 'No Such' for '--billing <ACCOUNT>'"),
+            "{refused}"
+        );
+
+        // (The node would name another account: it is not asked.)
+        let (api, client, asked) = stand_in_node(r#"{"data":{"billingService":"other"}}"#);
+        let biller = AccountNumber::from_exact("biller").unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        assert_eq!(
+            runtime
+                .block_on(who_bills(Some(biller), &client, &api))
+                .unwrap(),
+            Some(biller)
+        );
+        assert!(asked.lock().unwrap().is_empty());
     }
 }

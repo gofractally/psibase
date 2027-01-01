@@ -1632,11 +1632,11 @@ export const partOne = async (options = {}) => {
         // The accounts of this set's packages that carry a listing and have a site in Files. (Not `profiles`:
         // its pages are kept in `sites`, and the store lists only an app with a site in Files.)
         // (`auth-multi`: MultiAuth lists itself as "Shared accounts". `verify-384`: its listing is a package of its own.)
-        // (The two sets list the same six: what the Development set has more, AuthAny, Merkle and Relay, carries no listing.)
+        // (The two sets list the same five: what the Development set has more, AuthAny, Merkle and Relay, carries no listing.)
         // (An app kept in a repository of its own is in neither set, and so in neither list here.)
         // (STORE_WITHOUT=<accounts>: a chain made on purpose with a package of before, which did not list itself.)
         const WITHOUT = (process.env.STORE_WITHOUT ?? "").split(",").filter(Boolean);
-        const carried = ["appstore", "auth-multi", "ipfs", "tokens", "verify-384", "vserver"].filter((account) => !WITHOUT.includes(account)).sort();
+        const carried = ["appstore", "auth-multi", "ipfs", "tokens", "verify-384"].filter((account) => !WITHOUT.includes(account)).sort();
         const listed = async () => {
             const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
             expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);
@@ -1662,7 +1662,7 @@ export const partOne = async (options = {}) => {
         const dock = new Map(fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.split("|").map((part) => part.trim())).map(([account, name]) => [account, name]));
         const named = apps.filter((app) => dock.has(app.account));
         // (Shared accounts and the P-384 key type are not in the dock's list either: each is called what its own
-        // listing says. The dock's list names `tokens`, `ipfs` and `vserver` of the six.)
+        // listing says. The dock's list names `tokens` and `ipfs` of the five.)
         same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account).sort(), ["appstore", "auth-multi", "verify-384"].filter((account) => !WITHOUT.includes(account)), "the listed apps the dock's list does not name");
         same(Object.fromEntries(named.map((app) => [app.account, app.name])), Object.fromEntries(named.map((app) => [app.account, dock.get(app.account)])), "the names the store lists the apps under, against the dock's");
         for (const app of apps) expect(app.name.trim() !== "", `${app.account} is listed with no name`);

@@ -6,7 +6,7 @@ use bindings::*;
 
 use exports::psibase::x_admin::boot::{Guest as Boot, *};
 use exports::psibase::x_admin::packages::Guest as Packages;
-use exports::psibase::x_admin::transactions::{Guest as Transactions, Head};
+use exports::psibase::x_admin::transactions::{Fuel, Guest as Transactions, Head};
 use exports::psibase::x_admin::util::Guest as Util;
 
 use ::psibase::*;
@@ -372,22 +372,29 @@ impl Transactions for XAdminPlugin {
         key_checker: Vec<u8>,
         new_account: String,
         account_key: String,
-        token: u32,
-        fuel: u64,
+        fuel: Option<Fuel>,
         at: Head,
     ) -> Result<Vec<u8>, String> {
         let producer = account(&producer)?;
         let new_account = AccountName::from_str(&new_account).map_err(|e| e.to_string())?;
-        let actions = vec![
-            new_account_key_action(producer, new_account, &public_key(account_key)?),
-            payment(
+        let mut actions = vec![new_account_key_action(
+            producer,
+            new_account,
+            &public_key(account_key)?,
+        )];
+        if let Some(fuel) = fuel {
+            actions.push(payment(
                 producer,
-                services::virtual_server::fuel_address(new_account.number(), None),
-                token,
-                fuel,
+                services::tokens::Address::held(
+                    account(&fuel.billing)?,
+                    new_account.number(),
+                    services::virtual_server::KIND_FUEL,
+                ),
+                fuel.token,
+                fuel.amount,
                 "fuel for the sign-up account",
-            )?,
-        ];
+            )?);
+        }
         sequenced(
             producer,
             &public_key(producer_key)?,
@@ -698,15 +705,15 @@ mod tests {
 
     /// Two hashes of code as a node lists them: any 32 bytes that are not
     /// all zero. The second begins as the first does and ends otherwise.
-    const A_HASH: Checksum256 = [
+    const A_HASH: Checksum256 = Checksum256([
         0xc7, 0x15, 0x9e, 0x02, 0x4b, 0xd3, 0x60, 0xa8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
         0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
         0x27, 0x28,
-    ];
-    const ANOTHER_HASH: Checksum256 = [
+    ]);
+    const ANOTHER_HASH: Checksum256 = Checksum256([
         0xc7, 0x15, 0x9e, 0x02, 0x4b, 0xd3, 0x60, 0xa8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
         0x18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80,
-    ];
+    ]);
 
     /// What a builder is given beside the producer and the hash: the rest is the same every time.
     type Builder = fn(&str, Vec<u8>) -> Result<Vec<u8>, String>;
@@ -732,8 +739,11 @@ mod tests {
                 checker,
                 "signupsvc".into(),
                 p256_pem(),
-                1,
-                5,
+                Some(Fuel {
+                    billing: "biller".into(),
+                    token: 1,
+                    amount: 5,
+                }),
                 head_under(claim_gas::DEFAULT_LIMIT),
             )
         }
@@ -809,6 +819,101 @@ mod tests {
                 assert_eq!(build("claims-none", given), Err(why.to_string()), "{name}");
             }
         }
+    }
+
+    // THE SIGN-UP ACCOUNT'S FUEL GOES TO THE BILLING ACCOUNT THE BUILDER IS
+    // GIVEN, AND NOTHING IS PAID WHERE IT IS GIVEN NONE. The page reads
+    // from the chain who bills (src/lib/billing.ts) and hands the account
+    // in; no billing account is named in the builder.
+
+    /// The actions of the transaction that makes `signupsvc` as `producer`.
+    fn signup_actions(producer: &str, fuel: Option<Fuel>) -> Result<Vec<Action>, String> {
+        let packed = XAdminPlugin::make_signup_account(
+            producer.into(),
+            p256_pem(),
+            A_HASH.to_vec(),
+            "signupsvc".into(),
+            p256_pem(),
+            fuel,
+            head_under(claim_gas::DEFAULT_LIMIT),
+        )?;
+        Ok(psio::from_pssz::<Transaction>(&packed).unwrap().actions)
+    }
+
+    /// (The faults: the fuel paid into what an account of the builder's own
+    /// choosing holds, which on a network billed by another account nobody
+    /// reads; another token or amount than was given; the account not made
+    /// first, in the same transaction.)
+    #[test]
+    fn the_sign_up_accounts_fuel_is_paid_into_what_the_given_billing_account_holds_for_it() {
+        use services::tokens::{Address, Kind, Tag, Terms, TransferFlags};
+        // (A billing service declares fuel as its own kind 31.)
+        assert_eq!(Kind::own(15).value(), 31);
+        for (producer, billing, token, amount) in [
+            ("fuel-to-a", "biller", 7, 5),
+            ("fuel-to-b", "fuel", 1, 123_456),
+        ] {
+            let sender = account(producer).unwrap();
+            let made = AccountName::from_str("signupsvc").unwrap();
+            let expected = vec![
+                new_account_key_action(sender, made, &public_key(p256_pem()).unwrap()),
+                services::tokens::Wrapper::pack_from(sender).transfer(
+                    token,
+                    Address::own(sender),
+                    Address {
+                        trustee: account(billing).unwrap(),
+                        beneficiary: made.number(),
+                        kind: Kind::own(15),
+                        tag: Tag::NONE,
+                    },
+                    services::token_types::Quantity::new(amount),
+                    Memo::new("fuel for the sign-up account".to_string()).unwrap(),
+                    Vec::new(),
+                    TransferFlags::NONE,
+                    Terms::NONE,
+                ),
+            ];
+            let fuel = Fuel {
+                billing: billing.into(),
+                token,
+                amount,
+            };
+            assert_eq!(
+                signup_actions(producer, Some(fuel)),
+                Ok(expected),
+                "{billing}"
+            );
+        }
+    }
+
+    /// (The fault: a fuel payment built for a network that has no billing
+    /// service. Nobody holds fuel there, and a transaction with a payment
+    /// the chain refuses leaves the sign-up account unmade.)
+    #[test]
+    fn where_no_fuel_is_given_the_sign_up_account_is_made_and_nothing_is_paid() {
+        let sender = account("fuel-none").unwrap();
+        let made = AccountName::from_str("signupsvc").unwrap();
+        assert_eq!(
+            signup_actions("fuel-none", None),
+            Ok(vec![new_account_key_action(
+                sender,
+                made,
+                &public_key(p256_pem()).unwrap()
+            )])
+        );
+    }
+
+    /// (The fault: a billing account that is no account's name taken for
+    /// one, or left out, and the account made without its fuel.)
+    #[test]
+    fn a_billing_account_that_is_no_accounts_name_builds_nothing() {
+        let fuel = Fuel {
+            billing: "No Such".into(),
+            token: 1,
+            amount: 5,
+        };
+        let refused = signup_actions("fuel-bad", Some(fuel)).unwrap_err();
+        assert!(refused.starts_with("No Such: "), "{refused}");
     }
 
     /// A P-256 public key, PEM (a fixed one: the generator point).

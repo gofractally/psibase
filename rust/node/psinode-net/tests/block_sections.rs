@@ -62,7 +62,7 @@ fn transaction(n: u8, claims: usize) -> Vec<u8> {
         }],
         claims: (0..claims)
             .map(|i| Claim {
-                verifier: [0x5c; 32],
+                verifier: [0x5c; 32].into(),
                 rawData: vec![0xc0 + i as u8; 3],
             })
             .collect(),
@@ -143,13 +143,13 @@ fn leaf(transaction: &[u8], subjective: &[Vec<u8>]) -> [u8; 32] {
     let mut listed = Vec::new();
     list(&mut listed, subjective);
     let mut bytes = vec![0x00];
-    bytes.extend_from_slice(&sha256(transaction));
-    bytes.extend_from_slice(&sha256(&listed));
-    sha256(&bytes)
+    bytes.extend_from_slice(&sha256(transaction)[..]);
+    bytes.extend_from_slice(&sha256(&listed)[..]);
+    sha256(&bytes).into()
 }
 /// The leaf of the record of failed events: `SHA-256( 02 ‖ F )`.
 fn record_leaf(record: &[u8]) -> [u8; 32] {
-    sha256(&[&[0x02][..], record].concat())
+    sha256(&[&[0x02][..], record].concat()).into()
 }
 /// The tree over the leaves `[a, b)` of the block after `previous`: the
 /// leaf where it is one; else, with `k` the largest power of two smaller
@@ -198,7 +198,7 @@ fn preimages(parts: &Parts) -> (Vec<[u8; 32]>, Vec<u8>) {
 fn both(root: &[u8], proof: &[u8; 32]) -> [u8; 32] {
     let mut bytes = root.to_vec();
     bytes.extend_from_slice(proof);
-    sha256(&bytes)
+    sha256(&bytes).into()
 }
 
 fn previous_of(name: &str) -> [u8; 32] {
@@ -207,7 +207,7 @@ fn previous_of(name: &str) -> [u8; 32] {
     } else {
         let mut id = sha256(b"psibase block sections vector");
         id[..4].copy_from_slice(&4u32.to_be_bytes());
-        id
+        id.into()
     }
 }
 
@@ -215,15 +215,15 @@ fn block_of(name: &str, parts: &Parts) -> SignedBlock {
     let (leaves, proof) = preimages(parts);
     let first = name == FIRST;
     let header = BlockHeader {
-        previous: previous_of(name),
+        previous: previous_of(name).into(),
         blockNum: if first { 2 } else { 5 },
         time: BlockTime::from_ticks(1_800_000_000),
         producer: account("prod"),
         term: if first { 0 } else { 3 },
         commitNum: if first { 0 } else { 4 },
         consensusState: sha256(b"psibase block sections vector consensus"),
-        trxHash: both(&root(&previous_of(name), &leaves), &sha256(&proof)),
-        eventMerkleRoot: [0; 32],
+        trxHash: both(&root(&previous_of(name), &leaves), &sha256(&proof)).into(),
+        eventMerkleRoot: [0; 32].into(),
         newConsensus: None,
         authCode: None,
         previousDelta: None,
@@ -267,24 +267,24 @@ fn made() -> Value {
                 "name": name,
                 "transactions": parts.iter().map(|(transaction, subjective, proofs)| json!({
                     "transaction": hex(transaction),
-                    "id": hex(&sha256(transaction)),
+                    "id": hex(&sha256(transaction)[..]),
                     "subjectiveData": hexes(subjective),
                     "proofs": hexes(proofs),
                 })).collect::<Vec<_>>(),
                 "leaves": leaves.iter().map(|leaf| hex(leaf)).collect::<Vec<_>>(),
                 "executionRoot": hex(&root(&header.previous, &leaves)),
                 "proofPreimage": hex(&proof),
-                "proofHash": hex(&signed.block.proofHash),
-                "trxHash": hex(&header.trxHash),
-                "previous": hex(&header.previous),
+                "proofHash": hex(&signed.block.proofHash[..]),
+                "trxHash": hex(&header.trxHash[..]),
+                "previous": hex(&header.previous[..]),
                 "blockNum": header.blockNum,
                 "time": header.time.ticks().to_string(),
                 "producer": header.producer.to_string(),
                 "term": header.term,
                 "commitNum": header.commitNum,
-                "consensusState": hex(&header.consensusState),
+                "consensusState": hex(&header.consensusState[..]),
                 "header": hex(&psio::to_pssz(header)),
-                "blockId": hex(&block_id(header)),
+                "blockId": hex(&block_id(header)[..]),
                 "signedBytes": hex(&signed_bytes(&block_id(header))),
                 "signature": hex(&signed.signature),
                 "block": hex(&psio::to_pssz(&signed.block)),
@@ -401,7 +401,7 @@ fn made() -> Value {
         leaves.push(record_leaf(&record));
         let with_record = root(&signed.block.header.previous, &leaves);
         signed.block.failedEvents = Some(record.clone());
-        signed.block.header.trxHash = both(&with_record, &sha256(&proof));
+        signed.block.header.trxHash = both(&with_record, &sha256(&proof)).into();
         let stripped = SignedBlock {
             block: signed.block.clone().without_proofs(),
             ..signed.clone()
@@ -426,10 +426,10 @@ fn made() -> Value {
             "failedEvents": hex(&record),
             "leaves": leaves.iter().map(|leaf| hex(leaf)).collect::<Vec<_>>(),
             "executionRoot": hex(&with_record),
-            "trxHash": hex(&signed.block.header.trxHash),
+            "trxHash": hex(&signed.block.header.trxHash[..]),
             "header": hex(&psio::to_pssz(&signed.block.header)),
-            "blockId": hex(&block_id(&signed.block.header)),
-            "blockIdWithoutTheSection": hex(&block_id(&without)),
+            "blockId": hex(&block_id(&signed.block.header)[..]),
+            "blockIdWithoutTheSection": hex(&block_id(&without)[..]),
             "block": hex(&psio::to_pssz(&signed.block)),
             "blockWithoutProofs": hex(&psio::to_pssz(&stripped.block)),
             "signedBlock": hex(&psio::to_pssz(&signed)),
@@ -506,7 +506,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             text(&case["executionRoot"]),
             "{name}"
         );
-        assert_eq!(hex(&sha256(&proof)), text(&case["proofHash"]), "{name}");
+        assert_eq!(hex(&sha256(&proof)[..]), text(&case["proofHash"]), "{name}");
         let trx_hash_by_definition = both(&root_by_definition, &sha256(&proof));
         assert_eq!(
             hex(&trx_hash_by_definition),
@@ -528,7 +528,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             let nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
             assert_eq!(text(&case["executionRoot"]), "");
             assert_eq!(text(&case["proofHash"]), nothing);
-            assert_eq!(trx_hash_by_definition, sha256(&sha256(b"")));
+            assert_eq!(trx_hash_by_definition, sha256(&sha256(b"")[..]));
         }
 
         // The header and the id from the members.
@@ -540,8 +540,8 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             term: case["term"].as_u64().unwrap() as u32,
             commitNum: case["commitNum"].as_u64().unwrap() as u32,
             consensusState: bytes(&case["consensusState"]).try_into().unwrap(),
-            trxHash: trx_hash_by_definition,
-            eventMerkleRoot: [0; 32],
+            trxHash: trx_hash_by_definition.into(),
+            eventMerkleRoot: [0; 32].into(),
             newConsensus: None,
             authCode: None,
             previousDelta: None,
@@ -554,7 +554,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             "{name}"
         );
         let id = block_id(&header);
-        assert_eq!(hex(&id), text(&case["blockId"]), "{name}");
+        assert_eq!(hex(&id[..]), text(&case["blockId"]), "{name}");
         // What the producer signs is the id, and the id is of the header:
         // nothing of the body is in either but through `trxHash`.
         assert_eq!(
@@ -568,7 +568,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             "{name}"
         );
         if name == FIRST {
-            assert_eq!((header.blockNum, header.previous), (2, [0; 32]));
+            assert_eq!((header.blockNum, header.previous), (2, [0; 32].into()));
         }
 
         // The block in both forms: decoded, encoded back, and built.
@@ -607,7 +607,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             assert_eq!(&full.block.subjectiveData[i], subjective, "{name}");
             assert_eq!(&full.block.proofs.as_ref().unwrap()[i], proofs, "{name}");
             let listed = &case["transactions"][i];
-            assert_eq!(hex(&sha256(transaction)), text(&listed["id"]), "{name}");
+            assert_eq!(hex(&sha256(transaction)[..]), text(&listed["id"]), "{name}");
             // Every transaction is one a node can execute the form of.
             let decoded: Transaction = psio::from_pssz(transaction).unwrap();
             assert_eq!(decoded.claims.len(), proofs.len(), "{name}");

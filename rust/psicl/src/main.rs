@@ -1314,16 +1314,17 @@ async fn run(cli: Cli) -> Result<()> {
                     let vault = VaultClient::new(&home);
                     match vault.found() {
                         vaultd::Found::Answers => vault.lock_now()?,
-                        // (Nothing answers at the home's socket, and the home's lock was given to the
-                        // look or has no file. That much is known, and no more: `vaultd::Found::Nothing`.)
+                        // (Nothing answers at the home's socket, and the home's lock was given to
+                        // the look or has no file. That much is known, and no more:
+                        // `vaultd::Found::Nothing`.)
                         vaultd::Found::Nothing => {}
                         // What holds the home's lock was not reached, so nothing is said to be locked:
                         // this command's failure, with status 1.
                         vaultd::Found::LockHeld => {
                             bail!("{}", vaultd::lock_held_said(vaultd::HeldAt::Lock))
                         }
-                        // Whether anything holds the home's lock is not known, so nothing is said to
-                        // be locked either: this command's failure, with status 1.
+                        // Whether anything holds the home's lock is not known, so nothing is said
+                        // to be locked either: this command's failure, with status 1.
                         vaultd::Found::LockNotKnown(error) => {
                             bail!("{}", vaultd::lock_not_known_said(&error))
                         }
@@ -2321,7 +2322,8 @@ mod tests {
     }
 
     /// What a send says that ended at the hold after something was sent.
-    const NOT_FINISHED: &str = "No answer came on this network, so the send was not finished from here: `psicl bridge` shows under Sent what was sent.";
+    const NOT_FINISHED: &str =
+        "No answer came on this network, so the send was not finished from here.";
 
     /// What the hold's words say after [`AT_THE_BRIDGES_HOLD`] where one
     /// the command sent was applied, and where an outcome is not known.
@@ -2329,13 +2331,15 @@ mod tests {
     const IS_NOT_KNOWN: &str = " The outcome of a transaction sent while this command ran is not known: look before sending it again.";
 
     /// ENDED AT THE HOLD AFTER ITS TRANSACTION WAS APPLIED: that no answer
-    /// came and where what was sent is shown, IN PLACE OF THE HOLD'S WORDS
-    /// (they say that a new run asks again), and no "Nothing was sent";
-    /// the run's line names the block; the status of an applied one.
-    /// THE FAULTS: the hold's words are said; the lead-in is said whatever
-    /// is known; the plain status; the run's lines are left out.
+    /// came, and no place where what was sent is shown, IN PLACE OF THE
+    /// HOLD'S WORDS (they say that a new run asks again), and no "Nothing
+    /// was sent"; the run's line names the block; the status of an applied
+    /// one.
+    /// THE FAULTS: the hold's words are said; a list is named that shows
+    /// what was sent; the lead-in is said whatever is known; the plain
+    /// status; the run's lines are left out.
     #[test]
-    fn a_send_ended_at_the_hold_after_its_transaction_was_applied_says_where_it_is_shown_and_ends_3(
+    fn a_send_ended_at_the_hold_after_its_transaction_was_applied_says_that_no_answer_came_and_ends_3(
     ) {
         let applied = applied_in_61(0);
         let hold = format!("not-live: {AT_THE_BRIDGES_HOLD}{WAS_APPLIED}");

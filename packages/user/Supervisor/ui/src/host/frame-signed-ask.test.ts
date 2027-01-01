@@ -205,3 +205,20 @@ describe("a page the dock does not carry", () => {
         expect(await store.reader(CHAIN, "alice", "forum")).toBeUndefined();
     });
 });
+
+describe("a frame that shows one stored action (the dock's channel `show/<ticket>`)", () => {
+    // (That its own reading is refused by the frame, and never asked for: frame-show-channel.test.ts.)
+    it("is no page of its app to the dock's Allow: on its channel the Allow names no app, is refused `not-the-dock` and writes no line; on the channel of a page of the same app that the dock carries the same Allow is the leave", async () => {
+        const [SHOWS, PAGE] = ["show/7", "shop:1:main"];
+        const allow = { action: "signed-allow", app: "shop", asked: { app: "shop", shown_ms: 2400 } };
+        const said = (id: number) => toDock.find((g) => g.message.id === id)?.message;
+        dock(SHOWS, { action: "open", view: "shop", session: 31 });
+        await carry("shop", PAGE);
+        dock(SHOWS, { ...allow, id: 80 });
+        await until(() => said(80) !== undefined);
+        const shown = [{ ok: said(80).ok, why: said(80).why }, await store.reader(CHAIN, "alice", "shop")];
+        dock(PAGE, { ...allow, id: 81 });
+        await until(() => said(81) !== undefined);
+        expect([shown, said(81).ok, (await store.reader(CHAIN, "alice", "shop"))?.allowed]).toEqual([[{ ok: false, why: "not-the-dock" }, undefined], true, true]);
+    });
+});

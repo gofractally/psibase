@@ -22,8 +22,7 @@
 //
 // HOW IT IS RUN (a scratch chain with Home, Supervisor, AuthMulti and Profiles installed, never somebody's demo):
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
-//   NODE_EXTRA_CA_CERTS=<the scratch CA> ROLES_SOCKET=<the node's unix socket> ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir>
-//   [ROLES_FUEL_AMOUNT=<ten-thousandths of psi given to each account made, default 10000 = 1 psi: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
+//   NODE_EXTRA_CA_CERTS=<the scratch CA> ROLES_SOCKET=<the node's unix socket>
 //   ROLES_WALLET_APP=<an account whose site is a page that loads /common/common-lib.js and whose
 //   /client/client-plugin.wasm is the Bitcoin app's client plugin (apps/bitcoin/client-plugin); pre-added in the store
 //   (appstore `setPreAdded`) so that the dock frames it. Nothing of the Bitcoin app's service is needed, or called.>
@@ -35,8 +34,6 @@
 //   `psibase files upload <folder> -S key-roots --to /site`), and the package is installed again afterwards
 //   (`psibase install --reinstall KeyRoots`). A scratch chain only.>
 //   node roles-x.mjs <port>
-// (ROLES_BUILD and ROLES_CHAIN are what tools/apps-demo/fuel.sh takes: the team needs fuel to be an account in use,
-// and the account that makes it pays for what it sends.)
 // (IT IS RUN IN THE TREE: the names' coder and the way an invitation is accepted are other packages' (Tokens
 // ui/e2e/names.mjs, MultiAuth ui/e2e/accept-invite.mjs), taken from where they are. lib.mjs asks for `playwright-core`
 // by its name: a folder above this one holds node_modules/playwright-core, which is not tracked.)
@@ -48,47 +45,22 @@
 import { execFileSync } from "node:child_process";
 import { HOME, person, signUpAtWww, rand, T, browser, frameOf } from "./lib.mjs";
 import { walkLimit } from "./walk-limit.mjs";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { acceptInvitation } from "../../../../system/MultiAuth/ui/e2e/accept-invite.mjs";
 const need = (name) => process.env[name] || (console.error(`roles-x: ${name} is not set (see the top of this file)`), process.exit(2));
 const A = ["-a", `http://${process.env.PSIBASE_HOST}/`, "--proxy", `unix:${need("ROLES_SOCKET")}`];
-const FUEL = process.env.ROLES_FUEL || fileURLToPath(new URL("../../../../../tools/apps-demo/fuel.sh", import.meta.url));
 const cli = (args, input) => execFileSync(process.env.PSIBASE, [...args, ...A], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
-/**
- * THE TREASURY (the first producer's balance of the network's token, which every account this walk makes is given
- * fuel from): said at the start, and the walk does not start where it would not cover what the walk gives.
- */
-const FUEL_EACH = process.env.ROLES_FUEL_AMOUNT || "10000";
-const ACCOUNTS_MADE = 2;
-{
-    const token = Number(fs.readFileSync(path.join(need("ROLES_CHAIN"), "psi-token"), "utf8").trim());
-    const trace = cli(["push", "--trace", "json", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "getBalance", data: { token_id: token, account: "prod" } }]));
-    const found = /"retval":\s*\{\s*"value":\s*"?(\d+)"?/.exec(trace)?.[1];
-    const has = found === undefined ? NaN : Number(found);
-    const wants = ACCOUNTS_MADE * Number(FUEL_EACH);
-    console.log(`treasury: ${Number.isNaN(has) ? "could not be read" : (has / 10000).toFixed(4) + " psi"}; this walk gives ${ACCOUNTS_MADE} account(s) ${(Number(FUEL_EACH) / 10000).toFixed(4)} psi of fuel each`);
-    if (!(has >= wants)) {
-        console.error(`roles: NOT STARTED: the treasury does not hold the ${(wants / 10000).toFixed(4)} psi this walk gives its accounts. Give prod more of the token, or boot a new scratch chain.`);
-        process.exit(2);
-    }
-}
 const name = "rp" + rand();
 // (The team is made by its service, auth-multi::newAccount: the accounts service takes from a service only a name of
 // eight characters or more whose number reads back as the name. Drawn of that kind: Tokens ui/e2e/names.mjs.)
 const team = readableName("team");
-// (The other member of the team: an account of the walk's own, with no key. It MAKES the team and invites the person, and is given fuel for what it sends.)
+// (The other member of the team: an account of the walk's own, with no key. It MAKES the team and invites the person.)
 const mate = "mate" + rand();
 const p = await person();
 await signUpAtWww(p, name);
-const fuel = (account) => execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account, FUEL_EACH], { env: { ...process.env }, encoding: "utf8" });
 cli(["create", "-i", mate]);
-fuel(mate);
 // (The team has `mate` alone from here, and the person invited: they are no member until they accept, the walk's first line.)
 cli(["push", "-"], JSON.stringify([{ sender: mate, service: "auth-multi", method: "newAccount", data: { name: team, needed: 1, control: 1, invited: [{ person: name, level: 3 }] } }]));
-fuel(team);
 console.log(`signed up: ${kindOf(name)}; ${mate} made ${team} and invited ${name}`);
 const { page } = p;
 let failed = 0;

@@ -1,0 +1,9 @@
+# The network's name, as the branding service holds it: what the legacy frame asks as it starts (src/utils.ts,
+# through src/branding-name.ts). Prepared when the page is built against the schema the branding service publishes,
+# packages/user/Branding/schema.bin, and asked at that service's POST /pql. It takes nothing: the request is the
+# same bytes whoever asks.
+#
+# THE TEXT IS A CASE OF packages/user/Branding/service/tests/vectors/branding-pql.json (the one whose `query` is
+# the line below, posted as application/graphql): the request and the two answers of that case are this query's
+# (src/branding-name.test.ts), so a member added here is one that file no longer holds this reader to.
+query { networkName }

@@ -94,7 +94,7 @@ pub mod tables {
 /// The UI events (`Accounts.hpp`, `AuthSeqMoved`).
 pub mod ui {
     use psibase::services::accounts::Owner;
-    use psibase::{AccountNumber, TimePointSec};
+    use psibase::{AccountNumber, TimePointSec32};
 
     #[psibase::ui_events]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,7 +128,7 @@ pub mod ui {
             account: AccountNumber,
             id: u32,
             kind: u8,
-            due: TimePointSec,
+            due: TimePointSec32,
         },
         /// The key the request names as the new owner ACCEPTED it.
         #[bit(6)]
@@ -141,6 +141,11 @@ pub mod ui {
             id: u32,
             how: u8,
         },
+        /// The owner of `account` FROZE it (`ownerFreeze`). To the
+        /// account alone; the history event `ownerFroze` records the
+        /// same member.
+        #[bit(8)]
+        OwnerFroze { account: AccountNumber },
     }
 }
 
@@ -154,7 +159,8 @@ pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{
         NewAccountMode, Owner, Ownership, Recovery, Request, ACTS_AS_PRIMARY, HELD, OWNER_CHANGED,
-        OWNER_CLAIMED, OWNER_CREATED, REQUEST_CANCELLED, REQUEST_OWNER_CHANGE, REQUEST_SETTLED,
+        OWNER_CLAIMED, OWNER_CREATED, OWNER_FROZEN, REQUEST_CANCELLED, REQUEST_OWNER_CHANGE,
+        REQUEST_SETTLED,
     };
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::ServiceMethod;
@@ -201,15 +207,36 @@ pub mod service {
         ))
     }
 
-    fn not_while_held(account: AccountNumber) {
+    fn is_frozen(account: AccountNumber) -> ! {
+        abort_message(&format!(
+            "{} is frozen by its owner: nothing can be done as it",
+            account
+        ))
+    }
+
+    fn state_of(account: AccountNumber) -> u8 {
         let row = AccountTable::read().get_index_pk().get(&account);
-        if row.is_some_and(|row| row.state & HELD != 0) {
+        row.map_or(0, |row| row.state)
+    }
+
+    fn not_while_held(account: AccountNumber) {
+        if state_of(account) & HELD != 0 {
             is_held(account)
         }
     }
 
+    fn neither_held_nor_frozen(account: AccountNumber) {
+        let state = state_of(account);
+        if state & HELD != 0 {
+            is_held(account)
+        }
+        if state & OWNER_FROZEN != 0 {
+            is_frozen(account)
+        }
+    }
+
     fn decider_of(row: &Account) -> AccountNumber {
-        if row.state & HELD != 0 {
+        if row.state & (HELD | OWNER_FROZEN) != 0 {
             SERVICE
         } else {
             row.authService
@@ -537,6 +564,15 @@ pub mod service {
         OwnerTable::read().get_index_pk().get(&account)
     }
 
+    fn owner_of(account: AccountNumber) -> OwnerRecord {
+        owner_record(account).unwrap_or_else(|| {
+            abort_message(&format!(
+                "{} has no owner: nothing is done as its owner",
+                account
+            ))
+        })
+    }
+
     fn first_owner(account: AccountNumber, owner: Owner, cause: u8) {
         if account.is_subaccount() {
             abort_message(&format!(
@@ -621,13 +657,8 @@ pub mod service {
 
     #[action]
     fn ownerAuth(account: AccountNumber, claims: Vec<Claim>) {
-        not_while_held(account);
-        let Some(record) = owner_record(account) else {
-            abort_message(&format!(
-                "{} has no owner: nothing is done as its owner",
-                account
-            ))
-        };
+        neither_held_nor_frozen(account);
+        let record = owner_of(account);
         let Owner::Key(key) = &record.owner;
         if !claims.contains(key) {
             abort_message(&format!(
@@ -637,15 +668,18 @@ pub mod service {
         }
     }
 
-    fn current_time() -> TimePointSec {
+    fn current_time() -> TimePointSec32 {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
         let row = kv_get_bytes(&native, &psio::to_key(&status_key())).unwrap();
         let status = psio::PsszView::<StatusRow>::trusted(&row);
-        psibase::seconds_of(status.current().time().get())
+        status.current().time().get()
     }
 
-    fn later(time: TimePointSec, by: i64) -> TimePointSec {
-        TimePointSec::from_ticks(time.ticks() + by)
+    fn later(time: TimePointSec32, by: u32) -> TimePointSec32 {
+        match time.ticks().checked_add(by) {
+            Some(ticks) => TimePointSec32::from_ticks(ticks),
+            None => abort_message("a request's due time is past the last time a block can have"),
+        }
     }
 
     fn request_of(account: AccountNumber, id: u32) -> (OwnerRecord, usize) {
@@ -675,7 +709,8 @@ pub mod service {
     #[action]
     fn changeOwner(newOwner: Owner) -> u32 {
         let account = as_its_owner("changeOwner");
-        let mut record = owner_record(account).unwrap();
+        neither_held_nor_frozen(account);
+        let mut record = owner_of(account);
         if let Some(pending) = record.pending.first() {
             abort_message(&format!(
                 "{} has a change of owner pending (request {}): its owner cancels that one first",
@@ -686,10 +721,15 @@ pub mod service {
         keep_checker_of(key);
         let accepted = transaction_claims().contains(key);
 
-        record.requests += 1;
-        let (id, kind) = (record.requests, REQUEST_OWNER_CHANGE);
-        let delay = Recovery::of(account).changeDelay;
-        let due = later(current_time(), i64::from(delay));
+        let Some(id) = record.requests.checked_add(1) else {
+            abort_message(&format!(
+                "{} has had every request a request's number can count",
+                account
+            ))
+        };
+        record.requests = id;
+        let kind = REQUEST_OWNER_CHANGE;
+        let due = later(current_time(), Recovery::of(account).changeDelay);
         record.pending.push(Request {
             account,
             id,
@@ -749,6 +789,10 @@ pub mod service {
         request_ended(account, id, REQUEST_CANCELLED);
     }
 
+    // THE FREEZE IS NOT READ HERE. An account its owner froze has no
+    // request: `ownerFreeze` ends each one, and `changeOwner` refuses a
+    // frozen account. Nothing else keeps a request of a frozen account
+    // from being put in force.
     #[action]
     fn settle(target: AccountNumber, id: u32) {
         let (mut record, at) = request_of(target, id);
@@ -772,7 +816,10 @@ pub mod service {
 
     #[action]
     fn recoveryOf(account: AccountNumber) -> Recovery {
-        Recovery::of(account)
+        Recovery {
+            frozen: state_of(account) & OWNER_FROZEN != 0,
+            ..Recovery::of(account)
+        }
     }
 
     #[action]
@@ -780,22 +827,67 @@ pub mod service {
         owner_record(account).map_or(Vec::new(), |record| record.pending)
     }
 
-    // Called at a hold and at its release, for an account whose `HELD`
-    // bit the caller has just changed. No request is made while its
-    // account is held, so each of them is marked at the hold and each
-    // mark is taken at the release.
-    fn stop_or_resume_requests(account: AccountNumber) {
-        let Some(mut record) = owner_record(account) else {
+    fn owner_with_requests(account: AccountNumber) -> Option<OwnerRecord> {
+        owner_record(account).filter(|record| !record.pending.is_empty())
+    }
+
+    fn stop_requests(account: AccountNumber) {
+        let Some(mut record) = owner_with_requests(account) else {
             return;
         };
         let now = current_time();
         for request in &mut record.pending {
-            match request.heldAt.take() {
-                Some(since) => request.due = later(request.due, now.ticks() - since.ticks()),
-                None => request.heldAt = Some(now),
+            request.heldAt.get_or_insert(now);
+        }
+        OwnerTable::read_write().put(&record).unwrap();
+    }
+
+    fn resume_requests(account: AccountNumber) {
+        let Some(mut record) = owner_with_requests(account) else {
+            return;
+        };
+        let now = current_time();
+        for request in &mut record.pending {
+            if let Some(since) = request.heldAt.take() {
+                let Some(held_for) = now.ticks().checked_sub(since.ticks()) else {
+                    abort_message("a request's mark of a hold is after the time of this block")
+                };
+                request.due = later(request.due, held_for);
             }
         }
         OwnerTable::read_write().put(&record).unwrap();
+    }
+
+    fn runs_code(account: AccountNumber) -> bool {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let code = kv_get::<CodeRow, _>(&native, &code_key(account)).unwrap();
+        code.is_some_and(|code| code.codeHash != Checksum256::default())
+    }
+
+    #[action]
+    fn ownerFreeze() {
+        let account = as_its_owner("ownerFreeze");
+        if runs_code(account) {
+            abort_message(&format!(
+                "{} runs code: remove it first (setcode::setCode with no code through transact::asOwner, ahead of ownerFreeze in the same transaction)",
+                account
+            ));
+        }
+        let mut record = owner_of(account);
+        let rows = AccountTable::read_write();
+        let Some(mut row) = rows.get_index_pk().get(&account) else {
+            does_not_exist(account)
+        };
+        row.state |= OWNER_FROZEN;
+        rows.put(&row).unwrap();
+        if !record.pending.is_empty() {
+            for request in std::mem::take(&mut record.pending) {
+                request_ended(account, request.id, REQUEST_CANCELLED);
+            }
+            OwnerTable::read_write().put(&record).unwrap();
+        }
+        Wrapper::emit().history().ownerFroze(account);
+        crate::ui::AccountsUi::OwnerFroze { account }.emit(&[account]);
     }
 
     fn assign_auth(name: AccountNumber, auth_service: AccountNumber) {
@@ -1039,7 +1131,7 @@ pub mod service {
             if row.state & HELD == 0 {
                 row.state |= HELD;
                 rows.put(&row).unwrap();
-                stop_or_resume_requests(account);
+                stop_requests(account);
                 Wrapper::emit().history().froze(account, memo.clone());
             }
         }
@@ -1054,7 +1146,7 @@ pub mod service {
                 if row.state & HELD != 0 {
                     row.state &= !HELD;
                     rows.put(&row).unwrap();
-                    stop_or_resume_requests(account);
+                    resume_requests(account);
                     Wrapper::emit().history().unfroze(account, memo.clone());
                 }
             }
@@ -1069,7 +1161,7 @@ pub mod service {
         claims: Vec<Claim>,
     ) -> bool {
         if get_sender() == TRANSACT {
-            is_held(sender)
+            neither_held_nor_frozen(sender);
         }
         false
     }
@@ -1276,6 +1368,13 @@ pub mod service {
     // An account with no row has no number: the services of a chain's
     // first block get their code, and code again, before `init` gives
     // them rows. Nothing is done for one.
+    //
+    // AN ACCOUNT ITS OWNER FROZE IS REFUSED, and `setcode` then undoes the
+    // change whole. This is what keeps a frozen account without code:
+    // `ownerFreeze` looks at the code once, and `setcode` keeps a consent
+    // to code (`authCode`) for its whole transaction, which another
+    // account uses up after the freeze. The bit is in the row, so the
+    // refusal stands after the return for an account that has none.
     #[action]
     fn codeChanged(account: AccountNumber) {
         check(get_sender() == SETCODE, ONLY_SETCODE);
@@ -1283,6 +1382,12 @@ pub mod service {
         let Some(mut row) = rows.get_index_pk().get(&account) else {
             return;
         };
+        if row.state & OWNER_FROZEN != 0 {
+            abort_message(&format!(
+                "{} is frozen by its owner: the code it runs is not changed",
+                account
+            ));
+        }
         advance_auth_seq(&mut row);
         row.state &= !ACTS_AS_PRIMARY;
         rows.put(&row).unwrap();
@@ -1300,11 +1405,14 @@ pub mod service {
     fn ownerChanged(account: AccountNumber, ownerSequence: u64, owner: Option<Owner>, cause: u8) {}
 
     #[event(history)]
-    fn requestMade(account: AccountNumber, id: u32, kind: u8, due: TimePointSec) {}
+    fn requestMade(account: AccountNumber, id: u32, kind: u8, due: TimePointSec32) {}
 
     #[event(history)]
     fn requestAccepted(account: AccountNumber, id: u32) {}
 
     #[event(history)]
     fn requestEnded(account: AccountNumber, id: u32, how: u8) {}
+
+    #[event(history)]
+    fn ownerFroze(account: AccountNumber) {}
 }

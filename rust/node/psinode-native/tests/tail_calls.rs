@@ -371,7 +371,7 @@ impl Chain {
             &trx.proofs,
             None,
             None,
-            &[[0u8; 32]],
+            &[[0u8; 32].into()],
             StatedGas::Held,
         );
         result.map(|_| ()).map_err(|e| e.what())
@@ -538,7 +538,7 @@ fn a_state_delta_brings_no_verify_code_row_of_version_2() {
         let row = CodeRow {
             codeNum: account(name),
             flags,
-            codeHash: [7; 32],
+            codeHash: [7; 32].into(),
             vmType: 0,
             vmVersion: version,
         };

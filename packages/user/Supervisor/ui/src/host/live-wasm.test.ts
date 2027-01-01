@@ -14,15 +14,17 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { methodNumber } from "../method-number";
 import { byNumber, channelOf, writtenWith } from "../test/named";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
 import { type TableStore, createTableStore, memoryBackend } from "./tables";
 import { Broker, type HostCall, type Outcome } from "./broker";
-import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
 import type { SubmitRequest } from "./host";
 import { createPql } from "./pql";
 import type { SealedRunRequest } from "./sealed-run";
+import { showOf } from "./show";
 import { memorySubscribed } from "./subscribed";
 import { callOf } from "./transaction";
 import { MAX_ENVELOPE, type PluginModule, compilePlugin, startPlugin } from "./wasm-module";
@@ -988,6 +990,542 @@ describe.skipIf(!built)("a plugin's send with evidence and the host's packed lis
             0,
         ]);
         expect([await h.said(h.proves(BOARD)), h.calls, h.records]).toEqual([[NUMBER], [["verifiers", "board"], ["submit", "board"]], [piece(BOARD)]]);
+        h.host.end();
+    });
+});
+
+// A SHOW OF STORED ACTIONS THROUGH THE REAL `supervisor.wasm` AND REAL CLIENT PLUGINS, by the module's own entries
+// (rust/psibase_broker/src/wasm.rs: the host call `show` handed out packed, `show_taken`, `place_gone`, `call_ticket`,
+// `live_ticket`). The board hands the client one stored action of each of three apps (its `shows`): of the board
+// itself, whose plugin says what a stored action of its own is (`show_stored`); of the shop, which is the same plugin
+// built without that method; and of the desk, which has no plugin here.
+describe.skipIf(!built)("a show of stored actions through the real supervisor.wasm and real client plugins", () => {
+    const [BOARD, SHOP, DESK, ALICE] = ["board", "shop", "desk", "alice"].map((name) => accountNumberFromString(name));
+    const NOT_SHOWN_HERE = "host: show: no stored action is shown to this app under this call";
+    const NOT_BY_A_REPLY = "a show is answered by where it was taken (show_taken), not as another host call is";
+    /** A broker for nobody whose host adds plugins when it is asked, with the board and the shop started. */
+    const started = async () => {
+        const broker = await Broker.start(await WebAssembly.compile(readFileSync(SUPERVISOR)), "", "c0ffee", () => undefined);
+        broker.loadsPlugins();
+        for (const [app, file] of [
+            ["board", PLUGIN],
+            ["shop", PLUGIN_NO_STREAMS],
+        ] as const) {
+            broker.addPlugin(app, await startPlugin(app, await compilePlugin(app, readFileSync(file)), () => undefined), Date.now());
+            broker.listen(app);
+        }
+        return broker;
+    };
+    /** What `out` answers the request `request` (its own, where none is named): each answer's method and its JSON, read. */
+    const answers = (out: Outcome, request = out.request) => out.outside.filter((o) => o.inReplyTo === request).map((o) => [o.method, JSON.parse(o.json) as unknown]);
+    /** What `out` hands the host to do: each call's method and its JSON. */
+    const handed = (out: Outcome) => out.hostCalls.map((call) => [call.method, call.json]);
+    /** The board's page has it show one stored action of each of `apps`. */
+    const shows = (broker: Broker, apps: bigint[], now: number) => broker.call("board", "shows", JSON.stringify({ services: apps.map(String), sender: String(ALICE) }), now);
+    /** A broker where the board showed one stored action of its own and one of the shop's, handed out as the host call `show`. */
+    const shown = async () => {
+        const broker = await started();
+        const now = Date.now();
+        const asked = shows(broker, [BOARD, SHOP], now);
+        const show = asked.hostCalls.find((call) => call.method === "show");
+        return { broker, now, asked, show, tickets: show?.packed ? showOf(show.packed).items.map((item) => item.ticket) : [] };
+    };
+
+    it("the show waits for the plugin of the app that is not started, and is then handed out as ONE PACKED RECORD: for each stored action a ticket, the app it belongs to, and whether that app's plugin says what it is", async () => {
+        const broker = await started();
+        const now = Date.now();
+        const asked = shows(broker, [BOARD, SHOP, DESK], now);
+        // The desk's plugin is not started: the host is asked for it, and is handed no show while it has not answered.
+        const waits = [asked.error, handed(asked), answers(asked)];
+        const loaded = broker.pluginLoaded("desk", false, now);
+        const show = loaded.hostCalls.find((call) => call.method === "show");
+        expect([
+            waits,
+            loaded.hostCalls.map((call) => call.method),
+            show && [show.from, show.root, show.own, show.notification, show.json],
+            show?.packed ? showOf(show.packed) : null,
+            answers(loaded, asked.request),
+        ]).toEqual([
+            [null, [["load_plugin", '{"app":"desk"}']], []],
+            ["show"],
+            ["board", asked.request, true, false, ""],
+            {
+                root: BigInt(asked.request),
+                items: [
+                    { ticket: 1n, app: BOARD, says: true },
+                    { ticket: 2n, app: SHOP, says: false },
+                    { ticket: 3n, app: DESK, says: false },
+                ],
+            },
+            // (The board's `shows` is answered when the host says where the show was taken, and not before.)
+            [],
+        ]);
+    });
+
+    /** The same, and the host said that the show was taken at the place 7: the board's ticket is 1 and the shop's 2. */
+    const taken = async () => {
+        const { broker, now, show } = await shown();
+        if (show) broker.showTaken(show.id, 7, now);
+        return { broker, now };
+    };
+    /** The call that shows, entered for the board's page under `ticket`: its `show_stored`. */
+    const entered = (broker: Broker, ticket: bigint, now: number) => broker.callTicket("board", "show_stored", "{}", undefined, ticket, now);
+
+    it("the call that shows one stored action is entered only by an open ticket of its own app: before the host said where the show was taken none is open; then the owning app's plugin is answered that stored action and no host is handed anything; another app's ticket, and a number that is none, are answered the one refusal", async () => {
+        const { broker, now, asked, show, tickets } = await shown();
+        const early = entered(broker, 1n, now);
+        const said = show ? broker.showTaken(show.id, 7, now) : undefined;
+        const own = entered(broker, 1n, now);
+        // (The shop's ticket, entered for the board's page.)
+        const anothers = entered(broker, 2n, now);
+        const none = entered(broker, 99n, now);
+        expect([tickets, answers(early), said && answers(said, asked.request), answers(own), handed(own), answers(anothers), answers(none)]).toEqual([
+            [1n, 2n],
+            [["error", NOT_SHOWN_HERE]],
+            [["ok", "taken"]],
+            [["ok", [`service ${BOARD}`, `method ${methodNumber("stamp")}`, "data 00", `sender ${ALICE}`]]],
+            [],
+            [["error", NOT_SHOWN_HERE]],
+            [["error", NOT_SHOWN_HERE]],
+        ]);
+    });
+
+    it("the call that shows only reads: the board's own method that sends a transaction, entered under the board's ticket, is refused in the words of a call that shows, and the host is handed no transaction", async () => {
+        const { broker, now } = await taken();
+        const sends = broker.callTicket("board", "answered", JSON.stringify({ actions: 1, places: 1 }), undefined, 1n, now);
+        expect([answers(sends), handed(sends)]).toEqual([[["error", "host: submit: this call may only read: it shows a stored action, and nothing is done from it"]], []]);
+    });
+
+    it("the call that shows carries byte values beside its JSON as a call with byte values does: the bytes given come back turned, as bytes", async () => {
+        const { broker, now } = await taken();
+        const marker = "0123456789ABCDEF0123456789ABCDEF";
+        const turned = broker.callTicket("board", "turned", `{"image":"${marker}00000000","name":"me"}`, { marker, bytes: [Uint8Array.of(1, 2, 3)] }, 1n, now);
+        const reply = turned.outside.find((o) => o.inReplyTo === turned.request);
+        expect([turned.error, reply?.method, reply?.beside?.bytes.map((bytes) => [...bytes])]).toEqual([null, "ok", [[3, 2, 1]]]);
+    });
+
+    it("a live query under a ticket: with another app's ticket it ends in the one refusal and the plugin evaluates nothing; with the app's own it is answered", async () => {
+        const { broker, now } = await taken();
+        const refused = broker.liveTicket("board", QUERY, 2n, now);
+        const evaluated = answers(broker.call("board", "evaluated", "{}", now));
+        const live = broker.liveTicket("board", QUERY, 1n, now);
+        const first = live.outside.find((o) => o.inReplyTo === live.request)?.live;
+        expect([answers(refused), evaluated, first && [...first.answer]]).toEqual([[["error", NOT_SHOWN_HERE]], [["ok", 0]], [...answerOf("first")]]);
+    });
+
+    it("the place a show was taken at is gone: its tickets end, and the owning app's own ticket, which entered the call before, enters none", async () => {
+        const { broker, now } = await taken();
+        const before = answers(entered(broker, 1n, now)).map(([method]) => method);
+        broker.placeGone(7, now);
+        expect([before, answers(entered(broker, 1n, now))]).toEqual([["ok"], [["error", NOT_SHOWN_HERE]]]);
+    });
+
+    it("a show is refused by the host in the host's words; an answer to one as another host call is answered is refused, the outcome says so, the plugin is told in words and no ticket opens; an answer that says more is to come is refused the same, and the show is then over: a second answer to it is nothing", async () => {
+        const first = await shown();
+        const refused = first.broker.hostReply(first.show!.id, "error", JSON.stringify("host: show: the words of a host"), first.now);
+        const second = await shown();
+        const replied = second.broker.hostReply(second.show!.id, "ok", "null", second.now);
+        const under = second.broker.callTicket("board", "show_stored", "{}", undefined, 1n, second.now);
+        const third = await shown();
+        const more = third.broker.hostReply(third.show!.id, "next", "null", third.now);
+        const again = third.broker.hostReply(third.show!.id, "ok", "null", third.now);
+        const told = [["ok", `the host answered what is not a result: ${NOT_BY_A_REPLY}`]];
+        expect([
+            [refused.error, answers(refused, first.asked.request)],
+            [replied.error, answers(replied, second.asked.request)],
+            answers(under),
+            [more.error, answers(more, third.asked.request)],
+            [again.error, answers(again, third.asked.request)],
+        ]).toEqual([
+            [null, [["ok", "host: show: the words of a host"]]],
+            [NOT_BY_A_REPLY, told],
+            [["error", NOT_SHOWN_HERE]],
+            [NOT_BY_A_REPLY, told],
+            [null, []],
+        ]);
+    });
+
+    it("the host's word that a show was taken, said of a host call that is no show, changes nothing: that call is open for its own answer still", async () => {
+        const broker = await started();
+        const now = Date.now();
+        // The board asks the host what is no show: whether the person's switch is on (its `may`).
+        const asked = broker.call("board", "may", "{}", now);
+        const background = asked.hostCalls.find((call) => call.method === "background");
+        const said = background && broker.showTaken(background.id, 7, now);
+        const answered = background && broker.hostReply(background.id, "ok", "true", now);
+        expect([said && [said.error, answers(said, asked.request)], answered && answers(answered, asked.request)]).toEqual([
+            [null, []],
+            [["ok", true]],
+        ]);
+    });
+});
+
+// A CALL THE DOCK MARKED AS A READ, THROUGH THE SAME TWO REAL MODULES (host.ts `ClientHost.call`, `live`; ./broker.ts
+// `callReads`, `liveReads`; rust/psibase_broker/src/show.rs `OnlyReads::Dock`; ../../../DOCK-APPS.md, section 14).
+// The dock's page asks the board's plugin for itself on a channel of its own. Which of its calls only read is the
+// frame's word (frame.ts `onlyReads`), given to the host here as the frame gives it. THE RULE IS THE BROKER'S: the
+// host hands it that word with the call and keeps no rule of its own, so what is refused here is refused by the real
+// module, in the module's one form for every name, and this host is handed nothing of it. The board's `tries(call)`
+// makes the host call named `call` as a module makes one it knows only by name, and answers what it was told.
+describe.skipIf(!built)("a call the dock marked as a read, through the real supervisor.wasm and a real plugin: the rule is the broker's", () => {
+    /** What a plugin is answered to its host call `name` inside a call the dock marked: one form, whatever the name. */
+    const refused = (name: string) => `host: ${name}: this call may only read: the dock asked for itself, with no press of the person behind it`;
+    /** The host calls that sign, use the person's keys, reach an outside host or put something before the person, each by the name a plugin calls it by. */
+    const ACTS = ["submit", "outside", "app_publish", "app_decap", "app_sign", "sealed_run", "sealed_run_shared", "vault_status", "vault_xpub", "vault_sign", "vault_names", "vault_ticket", "key_answer", "present", "ask", "background_ask"];
+    /** The person's own files: the six calls, none of which this host has. */
+    const FILES = ["pick_files", "file_info", "read_file", "save_file", "write_file", "finish_file"];
+
+    /**
+     * A host for alice (no node) whose app `board` has the plugin, and THE DOCK'S OWN CHANNEL to it (`dock/board`, as
+     * the frame makes it: the dock's, and no page of the board's). Whoever signs and pushes says nothing of what the
+     * actions answered.
+     */
+    const docked = async () => {
+        const submitted: SubmitRequest[] = [];
+        /** Every host call the real broker handed this host, by name. */
+        const handed: string[] = [];
+        const got: Payload[] = [];
+        /** Looked at again each time this host is handed a call, and each time it says something on the channel. */
+        const looks: (() => void)[] = [];
+        const noted = () => looks.splice(0).forEach((look) => look());
+        const until = <T>(look: () => T | undefined | false) =>
+            new Promise<T>((resolve) => {
+                const again = () => {
+                    const found = look();
+                    if (found) resolve(found);
+                    else looks.push(again);
+                };
+                again();
+            });
+        const { host } = made(PLUGIN, {
+            user: "alice",
+            tables: createTableStore("alice", memoryBackend()),
+            submit: async (request: SubmitRequest) => (submitted.push(request), { block: 12 }),
+            headStamp: async () => 12,
+            query: async (service: string, _type: string, body: Uint8Array) => {
+                const query = new TextDecoder().decode(body);
+                const text = (answer: unknown) => new TextEncoder().encode(JSON.stringify(answer));
+                // (The key directory has nothing of alice yet: no older roots, no account row.)
+                if (service !== "key-roots") throw new Error("refused: the node refused the query (400)");
+                if (query.includes("roots(account:")) return text({ data: { roots: { account: "alice", state: "no-roots", roots: null } } });
+                return text({ data: { keysOf: [{ account: "alice", state: "no-account", kind: 0, key: "", firstContact: "" }] } });
+            },
+        } as unknown as Partial<HostDeps>);
+        const inner = host as unknown as { hostCall(call: HostCall): void };
+        const hostCall = inner.hostCall.bind(host);
+        inner.hostCall = (call) => {
+            handed.push(call.method);
+            hostCall(call);
+            noted();
+        };
+        const channel: Channel = channelOf({ app: "board", shell: "home", send: (payload) => (got.push(payload), noted()) });
+        host.attach(channel);
+        await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
+        let last = 100;
+        const reply = (id: number) => got.find((p): p is Extract<Payload, { kind: "reply" }> => p.kind === "reply" && p.id === id);
+        /** What the call `id` is answered as of now: what the plugin said; where the call failed, the words it failed in; undefined: it waits still. */
+        const said = (id: number) => {
+            const answer = reply(id);
+            return answer && (answer.ok ? (JSON.parse(answer.json) as unknown) : { failed: answer.message });
+        };
+        /**
+         * The dock calls the board's `method` on its own channel. `reads`: as the frame marks a call that only reads;
+         * without it a press of the person is behind the call. The call's number.
+         */
+        const calls = (method: string, args: object, reads?: true) => {
+            const id = ++last;
+            host.call(channel, id, method, JSON.stringify(args), undefined, reads);
+            return id;
+        };
+        /** The same, once it is answered: what it is answered. */
+        const call = async (method: string, args: object, reads?: true) => {
+            const id = calls(method, args, reads);
+            await until(() => reply(id));
+            return said(id);
+        };
+        /**
+         * The board's plugin makes the host call `name` INSIDE A CALL THE DOCK MARKED: what the plugin was told of it
+         * (the board's own answer), and each call by that name this host was handed. Waited for: the answer, or that
+         * hand-over (a host that is handed a call may keep the plugin waiting for the person).
+         */
+        const marked = async (name: string) => {
+            const id = calls("tries", { call: name }, true);
+            await until(() => reply(id) || handed.includes(name));
+            return [said(id), handed.filter((one) => one === name)];
+        };
+        /** The same host call inside a call that a press of the person is behind: what the plugin was told of it. */
+        const pressed = (name: string) => call("tries", { call: name });
+        /** The answer numbered `nth` (from 0) of the live query `id`, as text; where the query ended instead, the words it ended in. */
+        const live = async (id: number, nth: number) => {
+            const said = await until(() => got.filter((p): p is Extract<Payload, { kind: "live" | "live-end" }> => (p.kind === "live" || p.kind === "live-end") && p.id === id)[nth]);
+            return said.kind === "live" ? new TextDecoder().decode(said.answer) : { ended: said.message };
+        };
+        return { host, channel, submitted, handed, until, reply, call, marked, pressed, live };
+    };
+
+    for (const name of ACTS)
+        it(`${name}, made by the plugin inside a call the dock marked, is refused by the broker in the mark's words, and this host is handed no such call`, async () => {
+            const h = await docked();
+            expect(await h.marked(name)).toEqual([refused(name), []]);
+            h.host.end();
+        });
+
+    it("A TRANSACTION: the board's own method that sends one, asked by the dock for itself, fails in the mark's words after the name of the plugin's own call, and nothing is handed on to be signed; the same call with a press of the person behind it is signed and answered", async () => {
+        const h = await docked();
+        const read = [await h.call("answered", { actions: 1, places: 1 }, true), h.handed.filter((one) => one === "submit"), h.submitted.length];
+        const press = [await h.call("answered", { actions: 1, places: 1 }), h.handed.filter((one) => one === "submit"), h.submitted.length];
+        expect([read, press]).toEqual([
+            [{ failed: refused("submit") }, [], 0],
+            [["none"], ["submit"], 1],
+        ]);
+        h.host.end();
+    });
+
+    it("A TRANSACTION BUILT IN PIECES is refused at its first piece, by that piece's name, inside a call the dock marked; with a press behind the call the piece is taken", async () => {
+        const h = await docked();
+        expect([await h.marked("tx_open"), await h.pressed("tx_open")]).toEqual([[refused("tx_open"), []], "answered"]);
+        h.host.end();
+    });
+
+    it("THE SIX CALLS OF THE PERSON'S OWN FILES, which this host does not have: inside a call the dock marked each is answered the mark's words and this host is handed none; with a press behind the call each is handed to this host and answered, as ever, that there is no such method", async () => {
+        const h = await docked();
+        // (The board's `files` makes the six as the library makes them, with arguments a host can read, and says of each what it was told.)
+        const read = [await h.call("files", {}, true), h.handed.filter((one) => FILES.includes(one))];
+        const press = [await h.call("files", {}), h.handed.filter((one) => FILES.includes(one))];
+        expect([read, press]).toEqual([
+            [FILES.map(refused), []],
+            [FILES.map((name) => `no such method: ${name}`), FILES],
+        ]);
+        h.host.end();
+    });
+
+    it("A LIVE QUERY the dock marked: the host call the plugin makes while it evaluates is refused in the mark's words, at its first answer and at a later one, for as long as the query is open; the same query not marked is not", async () => {
+        const h = await docked();
+        const query = new TextEncoder().encode("try submit");
+        h.host.live(h.channel, 1, query, true);
+        const first = await h.live(1, 0);
+        // What the board reads changes: the query is evaluated again, and the call the plugin makes then is refused as the first was.
+        await h.call("write", { text: "second" });
+        const later = await h.live(1, 1);
+        h.host.live(h.channel, 2, query);
+        expect([first, later, await h.live(2, 0)]).toEqual([`${refused("submit")}first`, `${refused("submit")}second`, "submit: bad arguments: pssz: record header truncatedsecond"]);
+        h.host.end();
+    });
+
+    it("A CALL WITH BYTE VALUES that the dock marked: the bytes given come back turned, as bytes; and the board's method that takes bytes and sends a transaction is refused as any marked call is, with nothing handed on to be signed", async () => {
+        const { packBeside, unpackBeside } = await import("@psibase/common-lib/messaging");
+        const h = await docked();
+        /** The dock's marked call of `method` with byte values, as its library makes it: what it is answered, its bytes read back. */
+        const reads = async (id: number, method: string, args: object) => {
+            const packed = packBeside(args);
+            h.host.call(h.channel, id, method, packed.json, packed.beside, true);
+            const reply = await h.until(() => h.reply(id));
+            return reply.ok ? (reply.beside ? unpackBeside(reply.json, reply.beside) : (JSON.parse(reply.json) as unknown)) : { failed: reply.message };
+        };
+        const turned = await reads(1, "turned", { image: Uint8Array.of(1, 2, 3), name: "me" });
+        const proved = await reads(2, "proved", { verify: String(accountNumberFromString("board")), claim: Uint8Array.of(4, 5), proof: Uint8Array.of(6) });
+        // (`submit_with`: the library's own call for a transaction that carries evidence. The name before the words is the call the plugin made.)
+        expect([turned, proved, h.handed.filter((one) => one === "submit" || one === "verifiers"), h.submitted.length]).toEqual([
+            { name: "me", count: 3, image: Uint8Array.of(3, 2, 1) },
+            { failed: refused("submit_with") },
+            [],
+            0,
+        ]);
+        h.host.end();
+    });
+});
+
+// A SHOW OF STORED ACTIONS AT THIS HOST (host.ts `showCall`, `Channel.ticket`; ./show.ts), with the real broker and
+// real plugins, as a page's frame drives it. The broker hands this host the show as one packed record; this host
+// says it to the dock on the channel of the page that asked, and answers the broker where it was taken. A frame that
+// shows one of the stored actions has a channel that holds its ticket, and everything on it enters by that ticket.
+describe.skipIf(!built)("a show of stored actions at this host, through the real supervisor.wasm and real plugins: the dock is told, and a frame that shows one enters by its ticket", () => {
+    const [BOARD, SHOP, ALICE] = ["board", "shop", "alice"].map((name) => accountNumberFromString(name));
+    const ONLY_INSIDE_HOME = "host: show: stored actions are shown only for an app that is open inside Home";
+    const NOT_SHOWN_HERE = "host: show: no stored action is shown to this app under this call";
+    /** What the owning app's plugin says the stored action numbered `n` (from 0) of a show is, where it is `service`'s. */
+    const stored = (service: bigint, n: number) => [`service ${service}`, `method ${methodNumber("stamp")}`, `data 0${n}`, `sender ${ALICE}`];
+    type Page = { channel: Channel; got: Payload[] };
+
+    /**
+     * A host for nobody (no node) whose apps `board` and `shop` have the plugin. `handing`: what this host is handed
+     * in the place of a show the real broker hands it (none: the show itself).
+     */
+    const hosted = async (handing: (show: HostCall) => HostCall = (show) => show) => {
+        /** Every host call the real broker handed this host. */
+        const handed: HostCall[] = [];
+        /** Looked at again each time this host is handed a call, and each time it says something on a channel. */
+        const looks: (() => void)[] = [];
+        const noted = () => looks.splice(0).forEach((look) => look());
+        const until = <T>(look: () => T | undefined | false) =>
+            new Promise<T>((resolve) => {
+                const again = () => {
+                    const found = look();
+                    if (found) resolve(found);
+                    else looks.push(again);
+                };
+                again();
+            });
+        const { host } = made(PLUGIN, {
+            loadPlugin: async (app: string) => (app === "board" || app === "shop" ? WebAssembly.compile(readFileSync(PLUGIN)) : undefined),
+        } as Partial<HostDeps>);
+        const inner = host as unknown as { hostCall(call: HostCall): void };
+        const hostCall = inner.hostCall.bind(host);
+        inner.hostCall = (call) => {
+            handed.push(call);
+            hostCall(call.method === "show" ? handing(call) : call);
+            noted();
+        };
+        /** A channel as a frame makes it (the board's, where no app is said), attached and served. */
+        const attached = async (more: Partial<Channel> = {}): Promise<Page> => {
+            const got: Payload[] = [];
+            const channel = channelOf({ app: "board", ...more, send: (payload) => (got.push(payload), noted()) });
+            host.attach(channel);
+            await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
+            return { channel, got };
+        };
+        let last = 100;
+        /** `page` calls its app's plugin: what it is answered, or the words the call failed in. `reads`: the frame's word for a call on a channel of the dock's that is no page. */
+        const call = async (page: Page, method: string, args: object = {}, reads?: true) => {
+            const id = ++last;
+            host.call(page.channel, id, method, JSON.stringify(args), undefined, reads);
+            const reply = await until(() => page.got.find((p): p is Extract<Payload, { kind: "reply" }> => p.kind === "reply" && p.id === id));
+            return reply.ok ? (JSON.parse(reply.json) as unknown) : { failed: reply.message };
+        };
+        /** `page` has its plugin show one stored action of each of `apps`: what the plugin was told of it. */
+        const shows = (page: Page, apps: bigint[]) => call(page, "shows", { services: apps.map(String), sender: String(ALICE) });
+        /** The channel of a frame of `app` that shows the stored action of `ticket`, as the dock names it: with this host's number (`made`: 1), which the show was told with. */
+        const frame = (ticket: bigint, app = "board") => attached({ app, shell: "home", ticket, session: 1 });
+        /** Such a frame's page asks its plugin what the stored action is: what it is answered. */
+        const asks = (frame: Page) => call(frame, "show_stored", {}, true);
+        /** The shows the dock was told on `page`'s channel: for each, this host's number and the record's bytes in hex. */
+        const told = (page: Page) => page.got.filter((p): p is Extract<Payload, { kind: "dock-show" }> => p.kind === "dock-show").map((p) => [p.session, toHex(p.show)]);
+        /** The records of the shows this host was handed, each as its bytes in hex. */
+        const records = () => handed.filter((one) => one.method === "show").map((one) => (one.packed ? toHex(one.packed) : ""));
+        return { host, handed, until, attached, call, shows, frame, asks, told, records };
+    };
+
+    it("A SHOW IS TOLD TO THE DOCK ON THE CHANNEL OF THE PAGE THAT ASKED AND ON NO OTHER, as the bytes the broker packed: not on another page of the app that the dock carries, not on the dock's own channel to the app's plugin, not on a page at the app's own address; and the plugin is told that it was taken", async () => {
+        const h = await hosted();
+        const asking = await h.attached({ shell: "home", page: true });
+        const others = [await h.attached({ shell: "home", page: true }), await h.attached({ shell: "home" }), await h.attached({ page: true })];
+        const said = await h.shows(asking, [BOARD, SHOP]);
+        expect([said, h.records().length, h.told(asking), others.map(h.told), h.records().map((packed) => showOf(fromHex(packed)).items)]).toEqual([
+            "taken",
+            1,
+            [[1, h.records()[0]]],
+            [[], [], []],
+            [
+                [
+                    { ticket: 1n, app: BOARD, says: true },
+                    { ticket: 2n, app: SHOP, says: true },
+                ],
+            ],
+        ]);
+        h.host.end();
+    });
+
+    it("A SHOW IS TAKEN ONLY FOR A PAGE THE DOCK CARRIES: asked by a page at the app's own address, and by the dock's own channel to the app's plugin with a press of the person behind the call, it is refused to the plugin in words, the dock is told nothing on any channel, and no ticket opens", async () => {
+        const h = await hosted();
+        const [own, docks, carried] = [await h.attached({ page: true }), await h.attached({ shell: "home" }), await h.attached({ shell: "home", page: true })];
+        const refused = [await h.shows(own, [BOARD]), await h.shows(docks, [BOARD])];
+        const frames = [await h.asks(await h.frame(1n)), await h.asks(await h.frame(2n))];
+        expect([refused, h.records().length, [own, docks, carried].map(h.told), frames]).toEqual([
+            [ONLY_INSIDE_HOME, ONLY_INSIDE_HOME],
+            2,
+            [[], [], []],
+            [{ failed: NOT_SHOWN_HERE }, { failed: NOT_SHOWN_HERE }],
+        ]);
+        h.host.end();
+    });
+
+    it("A SHOW WHOSE RECORD THIS HOST CANNOT READ IS REFUSED, as any call's arguments that do not read are, and the dock is told nothing: a show with no packed record, and one whose bytes are no such record", async () => {
+        const seen: unknown[] = [];
+        for (const packed of [null, Uint8Array.of(1, 2, 3)]) {
+            const h = await hosted((show) => ({ ...show, packed }));
+            const asking = await h.attached({ shell: "home", page: true });
+            seen.push([await h.shows(asking, [BOARD]), h.records().length, h.told(asking)]);
+            h.host.end();
+        }
+        expect(seen).toEqual([
+            ["host: show: unreadable arguments", 1, []],
+            ["host: show: unreadable arguments", 1, []],
+        ]);
+    });
+
+    it("A SHOW THAT NOBODY WAITS FOR IS TOLD TO NOBODY (the broker hands out none): handed to this host as a word with no answer to give, it is not said to the dock on the channel of the page that asked", async () => {
+        const h = await hosted((show) => ({ ...show, notification: true }));
+        const asking = await h.attached({ shell: "home", page: true });
+        h.host.call(asking.channel, 1, "shows", JSON.stringify({ services: [String(BOARD)], sender: String(ALICE) }));
+        await h.until(() => h.handed.some((one) => one.method === "show"));
+        expect([h.records().length, h.told(asking)]).toEqual([1, []]);
+        h.host.end();
+    });
+
+    it("A SHOW WHOSE PAGE IS GONE WHEN IT COMES IS TAKEN FOR NOBODY: the page's channel went while its plugin served the call; nothing is said on it or on another page's of the app, and no ticket opens", async () => {
+        const gone: Page[] = [];
+        const h = await hosted((show) => (gone.forEach((page) => h.host.detach(page.channel)), show));
+        const [asking, other] = [await h.attached({ shell: "home", page: true }), await h.attached({ shell: "home", page: true })];
+        gone.push(asking);
+        h.host.call(asking.channel, 1, "shows", JSON.stringify({ services: [String(BOARD)], sender: String(ALICE) }));
+        await h.until(() => h.handed.some((one) => one.method === "show"));
+        expect([h.records().length, h.told(asking), h.told(other), await h.asks(await h.frame(1n))]).toEqual([1, [], [], { failed: NOT_SHOWN_HERE }]);
+        h.host.end();
+    });
+
+    it("A FRAME THAT SHOWS ONE STORED ACTION ENTERS BY ITS TICKET: each owning app's plugin is answered its own stored action of the show; a frame with another app's ticket, and one with a number that is no ticket, are answered the one refusal; and what would sign is refused in the words of a call that shows, with no transaction handed to this host", async () => {
+        const h = await hosted();
+        const asking = await h.attached({ shell: "home", page: true });
+        const said = await h.shows(asking, [BOARD, SHOP]);
+        const [boards, shops, anothers, nobodys] = [await h.frame(1n), await h.frame(2n, "shop"), await h.frame(2n), await h.frame(99n)];
+        const answers = [await h.asks(boards), await h.asks(shops), await h.asks(anothers), await h.asks(nobodys)];
+        const sends = await h.call(boards, "answered", { actions: 1, places: 1 }, true);
+        expect([said, answers, sends, h.handed.filter((one) => one.method === "submit").length]).toEqual([
+            "taken",
+            [stored(BOARD, 0), stored(SHOP, 1), { failed: NOT_SHOWN_HERE }, { failed: NOT_SHOWN_HERE }],
+            { failed: "host: submit: this call may only read: it shows a stored action, and nothing is done from it" },
+            0,
+        ]);
+        h.host.end();
+    });
+
+    it("A LIVE QUERY OF SUCH A FRAME ENTERS BY THE TICKET TOO: with the app's own ticket it is answered, and with another app's it ends in the one refusal", async () => {
+        const h = await hosted();
+        const asking = await h.attached({ shell: "home", page: true });
+        const said = await h.shows(asking, [BOARD, SHOP]);
+        const [own, anothers] = [await h.frame(1n), await h.frame(2n)];
+        /** The first thing `frame` is said of its live query: its answer's bytes, or the words it ended in. */
+        const lived = async (frame: Page) => {
+            h.host.live(frame.channel, 1, QUERY, true);
+            const first = await h.until(() => frame.got.find((p): p is Extract<Payload, { kind: "live" | "live-end" }> => p.kind === "live" || p.kind === "live-end"));
+            return first.kind === "live" ? [...first.answer] : { ended: first.message };
+        };
+        expect([said, await lived(own), await lived(anothers)]).toEqual(["taken", [...answerOf("first")], { ended: NOT_SHOWN_HERE }]);
+        h.host.end();
+    });
+
+    it("EACH PAGE IS ONE PLACE TO THE BROKER: a page's next show ends its show before, another page's show does not, and when a page's channel is detached the broker is told and what that page had shown ends", async () => {
+        const h = await hosted();
+        const [first, second] = [await h.attached({ shell: "home", page: true }), await h.attached({ shell: "home", page: true })];
+        // (The first page's show has the ticket 1, the second page's 2, and the first page's next show 3.)
+        const said = [await h.shows(first, [BOARD]), await h.shows(second, [BOARD])];
+        const frames = [await h.frame(1n), await h.frame(2n), await h.frame(3n)];
+        /** Which of the three tickets a frame enters by as of now. */
+        const open = async () => {
+            const entered: boolean[] = [];
+            for (const frame of frames) entered.push(Array.isArray(await h.asks(frame)));
+            return entered;
+        };
+        const both = await open();
+        said.push(await h.shows(first, [BOARD]));
+        const afterItsNext = await open();
+        h.host.detach(second.channel);
+        expect([said, both, afterItsNext, await open()]).toEqual([
+            ["taken", "taken", "taken"],
+            [true, true, false],
+            [false, true, true],
+            [false, false, true],
+        ]);
         h.host.end();
     });
 });

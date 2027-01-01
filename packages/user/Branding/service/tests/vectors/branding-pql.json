@@ -1,0 +1,313 @@
+{
+  "about": "gofractally/psibase#3695: every text the tree sends to the branding service's queries",
+  "rule": [
+    "One case for each distinct text, and for each way it is posted, that anything in the tree",
+    "sends to the branding service's /graphql. The service's own test asks each of them on a",
+    "test chain, first as the chain boots (`unset`: no name, no logo and no profile were ever",
+    "set) and then on the same chain after `chain` was set (`set`).",
+    "`as` is the content type: application/graphql, the body is the text; application/json, the",
+    "body is an object whose member `query` is the text.",
+    "`json` is the whole answer of /graphql to the text. The service reads no text: the node",
+    "compiles the text against the schema the service publishes (the file schema.bin of the",
+    "package, packages/user/Branding), posts the compiled request to the service's /pql and",
+    "writes the service's answer as JSON.",
+    "The answer's type is application/json; asked at the service's own host it may be read by a",
+    "page of any origin (Access-Control-Allow-Origin: *).",
+    "`request` is that compiled request, the whole body posted to /pql; `answer` is the whole",
+    "answer of /pql to it. Both are in hex, 32 bytes to a line: the value is the lines joined.",
+    "Null: the text asks about the schema, which the node answers from the schema, and the",
+    "service is asked nothing.",
+    "`gated` is the status of the answer on a chain whose node makes visitors sign in (x-http's",
+    "identity gate on): to a guest's token, and to no token at all. Where the case has a",
+    "`request` (the service is asked), the guest's answer is the case's `unset.json` as well.",
+    "`refused` has a text the service's schema does not have. Nothing in the tree sends one; a",
+    "page built against a newer service than the chain's would. Its answer has `status`, and is",
+    "a JSON object whose `errors` is a list that is not empty and which has no value for `data`",
+    "(no member, or null): a page tells a refusal by `errors`, not by the status. The words of",
+    "the errors are the compiler's, and are not held.",
+    "`query`, `as`, `json`, `gated` and `status` are written by hand and are what the service",
+    "answered before it answered prepared queries: the test carries them as they are.",
+    "`request` and `answer` are written by a run of the test with PSIO_WRITE_FIXTURES=1, which",
+    "fails; every other run compares."
+  ],
+  "chain": {
+    "name": "namednet",
+    "logo": "89504e470d0a1a0a",
+    "profile": "{\"name\":\"Named Net\",\"description\":\"A network a test named\"}"
+  },
+  "cases": [
+    {
+      "shape": "The browser host's own question for the network's name, and a sign-in e2e script.",
+      "query": "{ networkName }",
+      "as": "application/graphql",
+      "request": [
+        "843761547fe8278770010000010000000100"
+      ],
+      "unset": {
+        "json": {
+          "data": {
+            "networkName": "psibase"
+          }
+        },
+        "answer": [
+          "000f000000040000000400000070736962617365"
+        ]
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkName": "namednet"
+          }
+        },
+        "answer": [
+          "001000000004000000040000006e616d65646e6574"
+        ]
+      }
+    },
+    {
+      "shape": "The default page of an account that has no site, through its own host.",
+      "query": "{ networkName }",
+      "as": "application/json",
+      "request": [
+        "843761547fe8278770010000010000000100"
+      ],
+      "unset": {
+        "json": {
+          "data": {
+            "networkName": "psibase"
+          }
+        },
+        "answer": [
+          "000f000000040000000400000070736962617365"
+        ]
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkName": "namednet"
+          }
+        },
+        "answer": [
+          "001000000004000000040000006e616d65646e6574"
+        ]
+      }
+    },
+    {
+      "shape": "The legacy supervisor as it starts, and a Relay live script.",
+      "query": "query { networkName }",
+      "as": "application/graphql",
+      "request": [
+        "843761547fe8278770010000010000000100"
+      ],
+      "unset": {
+        "json": {
+          "data": {
+            "networkName": "psibase"
+          }
+        },
+        "answer": [
+          "000f000000040000000400000070736962617365"
+        ]
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkName": "namednet"
+          }
+        },
+        "answer": [
+          "001000000004000000040000006e616d65646e6574"
+        ]
+      },
+      "gated": {
+        "guest": 200,
+        "nobody": 401
+      }
+    },
+    {
+      "shape": "The sign-in page, asking if a guest's session still stands: it reads the status.",
+      "query": "{ __typename }",
+      "as": "application/graphql",
+      "request": null,
+      "unset": {
+        "json": {
+          "data": {
+            "__typename": "Query"
+          }
+        },
+        "answer": null
+      },
+      "set": {
+        "json": {
+          "data": {
+            "__typename": "Query"
+          }
+        },
+        "answer": null
+      },
+      "gated": {
+        "guest": 200,
+        "nobody": 401
+      }
+    },
+    {
+      "shape": "Every page that shows the network's logo, before it asks for the picture.",
+      "query": "{ logo }",
+      "as": "application/graphql",
+      "request": [
+        "06c471fceadb3d0f70010000010000000200"
+      ],
+      "unset": {
+        "json": {
+          "data": {
+            "logo": ""
+          }
+        },
+        "answer": [
+          "00080000000400000004000000"
+        ]
+      },
+      "set": {
+        "json": {
+          "data": {
+            "logo": "/network_logo"
+          }
+        },
+        "answer": [
+          "001500000004000000040000002f6e6574776f726b5f6c6f676f"
+        ]
+      }
+    },
+    {
+      "shape": "The dock, for the profile document of the network, for who is signed in.",
+      "query": "{ networkProfile }",
+      "as": "application/graphql",
+      "request": [
+        "5f18e98170215f7070010000010000000000"
+      ],
+      "unset": {
+        "json": {
+          "data": {
+            "networkProfile": null
+          }
+        },
+        "answer": [
+          "000400000000000000"
+        ]
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkProfile": "bafkreifytrxnf3ziyhfsi7ornghtlsz3td7n5xytdmv5kxjqd2ya6dvv3a"
+          }
+        },
+        "answer": [
+          "00440000000400000004000000016261666b72656966797472786e66337a6979",
+          "68667369376f726e6768746c737a337464376e35787974646d76356b786a7164",
+          "327961366476763361"
+        ]
+      }
+    },
+    {
+      "shape": "The service's own test of the logo.",
+      "query": "{ networkName logo }",
+      "as": "application/graphql",
+      "request": [
+        "04a59f65ef1ffd9a700100000200000001000200"
+      ],
+      "unset": {
+        "json": {
+          "data": {
+            "networkName": "psibase",
+            "logo": ""
+          }
+        },
+        "answer": [
+          "001300000008000000080000000f00000070736962617365"
+        ]
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkName": "namednet",
+            "logo": "/network_logo"
+          }
+        },
+        "answer": [
+          "00210000000800000008000000100000006e616d65646e65742f6e6574776f72",
+          "6b5f6c6f676f"
+        ]
+      }
+    },
+    {
+      "shape": "The service's own test of the profile.",
+      "query": "query { networkProfile }",
+      "as": "application/graphql",
+      "request": [
+        "5f18e98170215f7070010000010000000000"
+      ],
+      "unset": {
+        "json": {
+          "data": {
+            "networkProfile": null
+          }
+        },
+        "answer": [
+          "000400000000000000"
+        ]
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkProfile": "bafkreifytrxnf3ziyhfsi7ornghtlsz3td7n5xytdmv5kxjqd2ya6dvv3a"
+          }
+        },
+        "answer": [
+          "00440000000400000004000000016261666b72656966797472786e66337a6979",
+          "68667369376f726e6768746c737a337464376e35787974646d76356b786a7164",
+          "327961366476763361"
+        ]
+      }
+    },
+    {
+      "shape": "A Relay live script that sets a network's brand, by curl.",
+      "query": "query { networkName networkProfile }",
+      "as": "application/graphql",
+      "request": [
+        "d83d6f380fdeaf46700100000200000001000000"
+      ],
+      "unset": {
+        "json": {
+          "data": {
+            "networkName": "psibase",
+            "networkProfile": null
+          }
+        },
+        "answer": [
+          "000f000000040000000400000070736962617365"
+        ]
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkName": "namednet",
+            "networkProfile": "bafkreifytrxnf3ziyhfsi7ornghtlsz3td7n5xytdmv5kxjqd2ya6dvv3a"
+          }
+        },
+        "answer": [
+          "00500000000800000008000000100000006e616d65646e6574016261666b7265",
+          "6966797472786e66337a697968667369376f726e6768746c737a337464376e35",
+          "787974646d76356b786a7164327961366476763361"
+        ]
+      }
+    }
+  ],
+  "refused": [
+    {
+      "shape": "Nothing in the tree: a page built against a newer service than the chain's.",
+      "query": "{ nope }",
+      "as": "application/graphql",
+      "status": 200
+    }
+  ]
+}

@@ -54,7 +54,7 @@ fn the_key_and_leaf_of_a_message() {
     let to = hash(9);
     let key = message_key(&to, 0x0102030405060708);
     let mut expected = vec![40u8];
-    expected.extend_from_slice(&to);
+    expected.extend_from_slice(&to[..]);
     expected.extend_from_slice(&0x0102030405060708u64.to_le_bytes());
     assert_eq!(key, expected);
     let record = Record {
@@ -84,13 +84,13 @@ fn the_key_and_leaf_of_a_message() {
     // members there are, which a type that can still grow begins with).
     // 129 bytes, and no body.
     let mut current = vec![128u8];
-    current.extend_from_slice(&hash(8));
-    current.extend_from_slice(&to);
+    current.extend_from_slice(&hash(8)[..]);
+    current.extend_from_slice(&to[..]);
     current.extend_from_slice(&0x0102030405060708u64.to_le_bytes());
     current.extend_from_slice(&account!("alice").value.to_le_bytes());
     current.extend_from_slice(&account!("bob").value.to_le_bytes());
     current.extend_from_slice(&0x1112131415161718i64.to_le_bytes());
-    current.extend_from_slice(&hash(9));
+    current.extend_from_slice(&hash(9)[..]);
     assert_eq!((bytes.len(), bytes), (129, current));
 
     // A NOTICE'S BODY is rebuilt by anyone from the voided message's
@@ -101,7 +101,7 @@ fn the_key_and_leaf_of_a_message() {
         bodyHash: hash(9),
     };
     let mut body = 7u64.to_le_bytes().to_vec();
-    body.extend_from_slice(&hash(9));
+    body.extend_from_slice(&hash(9)[..]);
     assert_eq!(told.body(), body);
 }
 
@@ -155,7 +155,7 @@ fn events_case(
         })
         .collect();
     let block_root = merkle_core::root(&leaves);
-    let mut range: Vec<Checksum256> = vec![[0u8; 32]; length as usize];
+    let mut range: Vec<Checksum256> = vec![[0u8; 32].into(); length as usize];
     let place = (block - (checkpoint - length)) as usize;
     range[place] = block_root;
     range[0] = if place == 0 { block_root } else { hash(77) };
@@ -303,7 +303,7 @@ fn a_claimed_leaf_is_only_a_hash_under_the_root() {
 #[test]
 fn the_bytes_of_a_commit() {
     let signer = psibase::Claim {
-        verifier: [0xc5; 32],
+        verifier: [0xc5; 32].into(),
         rawData: vec![0xaa, 0xbb].into(),
     };
     let message = CommitMessage {
@@ -312,7 +312,7 @@ fn the_bytes_of_a_commit() {
         signer: signer.clone(),
     };
     let packed = psio::to_pssz(&message);
-    assert_eq!(&packed[..32], &hash(1));
+    assert_eq!(&packed[..32], &hash(1)[..]);
     assert_eq!(&packed[32..40], &account!("prod").value.to_le_bytes());
     let mut signed = vec![39u8];
     signed.extend_from_slice(&packed);
@@ -536,7 +536,7 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
         )
         .unwrap();
         let signature = k256::ecdsa::Signature::from_slice(&check.signature).unwrap();
-        key.verify_prehash(&check.hash, &signature)
+        key.verify_prehash(&check.hash[..], &signature)
             .expect("the captured commit verifies over the bytes this crate builds");
     }
 
@@ -599,7 +599,7 @@ mod line {
     /// The hash of the code this chain's producers' claims name, and its
     /// records list under the account `verify-k1`. Made up: no code is run
     /// here.
-    const K1: Checksum256 = [0x11; 32];
+    const K1: Checksum256 = Checksum256([0x11; 32]);
 
     fn key(seed: u8) -> k256::ecdsa::SigningKey {
         k256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap()
@@ -618,7 +618,7 @@ mod line {
     }
 
     fn sign(seed: u8, hash: &Checksum256) -> Vec<u8> {
-        let signature: k256::ecdsa::Signature = key(seed).sign_prehash(hash).unwrap();
+        let signature: k256::ecdsa::Signature = key(seed).sign_prehash(&hash[..]).unwrap();
         signature
             .normalize_s()
             .unwrap_or(signature)
@@ -637,7 +637,7 @@ mod line {
             let Ok(signature) = k256::ecdsa::Signature::from_slice(&check.signature) else {
                 return false;
             };
-            key.verify_prehash(&check.hash, &signature).is_ok()
+            key.verify_prehash(&check.hash[..], &signature).is_ok()
         })
     }
 
@@ -814,7 +814,7 @@ mod line {
                     ),
                 };
                 let header = BlockHeader {
-                    previous,
+                    previous: previous.into(),
                     blockNum: number,
                     time: Default::default(),
                     producer: AccountNumber::from_exact(producer).unwrap(),
@@ -825,7 +825,7 @@ mod line {
                     eventMerkleRoot: if number == 16 {
                         merkle_core::range::range_root_leaf_hash(16, &range_root)
                     } else {
-                        [0u8; 32]
+                        [0u8; 32].into()
                     },
                     newConsensus: new,
                     authCode: None,
@@ -833,7 +833,7 @@ mod line {
                     deltaSet: None,
                     deploymentRoot: None,
                 };
-                previous = psibase::block_id(&header);
+                previous = psibase::block_id(&header).into();
                 chain.headers.insert(number, header);
             }
             chain
@@ -1020,7 +1020,7 @@ mod line {
         // Another consensus, kind or verify service claimed.
         assert!(refused(&|c, _| c.consensus = settled(&chain.four)));
         assert!(refused(&|c, _| c.anyOneProducer = true));
-        assert!(refused(&|c, _| c.verifiers[0].codeHash = [0x22; 32]));
+        assert!(refused(&|c, _| c.verifiers[0].codeHash = [0x22; 32].into()));
         assert!(refused(&|c, _| c.verifiers.clear()));
         // THE FIRST CHANGE, out of the crash-tolerant producer: a
         // signature by another key, of another block, none, or a confirm
@@ -1521,7 +1521,7 @@ mod line {
         const LACKS: &str = "a producer's key names a verify service the consensus does not";
         let chain = Chain::new();
         let header = read_header(&chain.bytes(7)).unwrap();
-        let other: Checksum256 = [0x22; 32];
+        let other: Checksum256 = [0x22; 32].into();
         let entry = |account: &str, hash: Checksum256| psibase::BlockHeaderAuthAccount {
             codeNum: AccountNumber::from_exact(account).unwrap(),
             codeHash: hash,
@@ -1590,7 +1590,7 @@ mod line {
         another_kind.vmType = 1;
         for lacking in [
             vec![entry("verify-k1", K1)],
-            vec![entry("verify-k1", K1), entry("other-k1", [0x33; 32])],
+            vec![entry("verify-k1", K1), entry("other-k1", [0x33; 32].into())],
             vec![entry("verify-k1", K1), entry("other-k1", alike)],
             vec![entry("verify-k1", K1), another_kind],
             // (here the code of a and b is the one the list lacks)
@@ -1682,22 +1682,22 @@ mod line {
 #[test]
 fn a_claim_is_the_digest_of_its_variant() {
     let checkpoint = CheckpointClaim {
-        chain: [1; 32],
-        fromConsensus: [2; 32],
-        toConsensus: [2; 32],
+        chain: [1; 32].into(),
+        fromConsensus: [2; 32].into(),
+        toConsensus: [2; 32].into(),
         changes: 0,
         checkpoint: 128,
-        rangeRoot: [3; 32],
+        rangeRoot: [3; 32].into(),
     };
     let events = EventsClaim {
-        chain: [1; 32],
+        chain: [1; 32].into(),
         checkpoint: 128,
-        rangeRoot: [3; 32],
-        leaves: vec![[4; 32]],
+        rangeRoot: [3; 32].into(),
+        leaves: vec![[4; 32].into()],
     };
     let descent = DescentClaim {
-        chain: [1; 32],
-        consensus: [2; 32],
+        chain: [1; 32].into(),
+        consensus: [2; 32].into(),
         changes: 1,
         anyOneProducer: false,
         verifiers: Vec::new(),
@@ -1718,7 +1718,7 @@ fn a_claim_is_the_digest_of_its_variant() {
         "not the hash of the bare claim"
     );
     // (Which code a carried claim names: the test after this one.)
-    let held: Checksum256 = [0x5a; 32];
+    let held: Checksum256 = [0x5a; 32].into();
     let carried = claim.to_claim(&held);
     assert_eq!(carried.rawData[..], claim.digest()[..]);
 
@@ -1764,12 +1764,12 @@ fn a_claim_is_the_digest_of_its_variant() {
 #[test]
 fn a_relay_claim_names_the_code_it_is_given() {
     let claim = RelayClaim::Events(EventsClaim {
-        chain: [1; 32],
+        chain: [1; 32].into(),
         checkpoint: 128,
-        rangeRoot: [3; 32],
-        leaves: vec![[4; 32]],
+        rangeRoot: [3; 32].into(),
+        leaves: vec![[4; 32].into()],
     });
-    let held: Checksum256 = [0x5a; 32];
+    let held: Checksum256 = [0x5a; 32].into();
     let carried = claim.to_claim(&held);
     assert_eq!(
         carried,
@@ -1782,7 +1782,7 @@ fn a_relay_claim_names_the_code_it_is_given() {
 
     // THE ACCOUNT'S CODE WAS REPLACED SINCE THE CLAIM WAS FORMED: the
     // service asks under the hash held now, and the claim is not among.
-    let replaced: Checksum256 = [0x5b; 32];
+    let replaced: Checksum256 = [0x5b; 32].into();
     assert!(!claim.is_among(&[carried.clone()], &replaced));
     // The same digest under other code than the code asked under, alone
     // and beside the claim that is among.
@@ -1838,9 +1838,9 @@ fn the_header_vectors_are_read_as_carried() {
     for case in vectors["deploymentCases"].as_array().unwrap() {
         let hashed = unhex(case["hashed"].as_str().unwrap()).unwrap();
         let read = read_header(&hashed).unwrap();
-        assert_eq!(hex(&read.id), case["id"].as_str().unwrap());
+        assert_eq!(hex(&read.id[..]), case["id"].as_str().unwrap());
         assert_eq!(
-            hex(&read.deploymentRoot.unwrap()),
+            hex(&read.deploymentRoot.unwrap()[..]),
             case["deploymentRoot"].as_str().unwrap()
         );
     }
@@ -1859,17 +1859,17 @@ fn the_header_vectors_are_read_as_carried() {
             "{name}"
         );
         assert_eq!(
-            hex(&read.previous),
+            hex(&read.previous[..]),
             members["previous"].as_str().unwrap(),
             "{name}"
         );
         assert_eq!(
-            hex(&read.consensusState),
+            hex(&read.consensusState[..]),
             members["consensusState"].as_str().unwrap(),
             "{name}"
         );
         assert_eq!(
-            hex(&read.eventMerkleRoot),
+            hex(&read.eventMerkleRoot[..]),
             members["eventMerkleRoot"].as_str().unwrap(),
             "{name}"
         );

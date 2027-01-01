@@ -252,7 +252,7 @@ fn cft_a_leave_that_is_not_the_leaders_does_nothing() {
     // a block of an earlier term (the first block is a's, of term 0)
     script.leave("a", 1, &root);
     // a block this node does not have
-    script.leave("a", 1, &[7; 32]);
+    script.leave("a", 1, &[7; 32].into());
     // its own name
     script.leave("b", 1, &head);
     assert!(script.election_in() > ORDINARY);

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # THIS SCRIPT IS HEAD'S (the line that carries every app). ON THIS LINE, THE
-# BASE, IT CANNOT RUN, and no line below was turned for this line: nothing
-# is turned by reading. WHY, by reading (it was not run here):
+# BASE, IT CANNOT RUN, and no line below was turned for this line BUT ONE:
+# the list of views it adds (`DEV`) names no view of a billing app any more
+# (rust/psicl/dev-build.sh lays none out, and which account bills is the
+# chain's answer). THAT LINE WAS TURNED BY READING, NOT RUN; nothing else
+# is turned by reading. WHY it cannot run, by reading (it was not run here):
 #  - its parts order, number, press and scroll are asked of www's view (the
 #    bar `www`; the view's own line "s signs in as another account   o
 #    signs out"), given with `--dev www=`. This tree has no www crates, so
@@ -84,7 +87,7 @@ WWW = os.environ.get('PSICL_WWW', APPS + '/www')
 ENV = dict(os.environ, PSICL_PASSPHRASE_STORE='file', PSICL_NO_BROWSER='1')
 
 DEV = ['--dev', 'www=' + WWW]
-for app in ['tokens', 'profiles', 'contacts', 'ipfs', 'vserver', 'shop', 'future']:
+for app in ['tokens', 'profiles', 'contacts', 'ipfs', 'shop', 'future']:
     if os.path.exists('%s/%s/cli/cli.wasm' % (APPS, app)):
         DEV += ['--dev', '%s=%s/%s' % (app, APPS, app)]
 for app in ['gamma', 'alpha', 'delta', 'beta']:

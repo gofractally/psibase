@@ -507,6 +507,8 @@ function(psibase_package)
         endif()
     endforeach()
     add_custom_target(${package_target} ALL DEPENDS ${_OUTPUT})
+    # Every package file a configure run declares is named in this property.
+    set_property(GLOBAL APPEND PROPERTY PSIBASE_DECLARED_PACKAGE_FILES ${_OUTPUT})
     # For a test that packs the package again (sdk/test/test_pack_psi.py).
     set_target_properties(${package_target} PROPERTIES
         PSIBASE_PACKAGE_FILE "${_OUTPUT}"
@@ -540,6 +542,11 @@ endfunction()
 # - what the run reads that cannot be listed before it: what rustc read
 #   and the content of the package's data directories
 #   (cargo-psibase-package.cmake writes both for ninja after each run).
+#
+# A project that sets PSIBASE_WITHOUT_MACHINE_PATHS (the tree's top
+# CMakeLists.txt does) has it put before the command: the package's old
+# plugin, which `cargo-psibase package` builds with plain cargo, then names
+# no folder of the machine.
 #
 # A crate's manifest is also an input of the configure step: it decides
 # which crates the lists above are made from.
@@ -631,6 +638,7 @@ set(DEPFILE [[${stamp}.d]])
 set(DEPFILE_TARGET [[${depfile-target}]])
 set(CRATES [[${crates}]])
 set(DATA [[${data}]])
+set(WITHOUT_MACHINE_PATHS [[${PSIBASE_WITHOUT_MACHINE_PATHS}]])
 ")
 
     # Build the package if needed. The step also copies it from the target
@@ -655,6 +663,7 @@ set(DATA [[${data}]])
     )
     add_custom_target(${TARGET_NAME}_ext DEPENDS ${stamp})
     add_custom_target(${TARGET_NAME} ALL DEPENDS ${stamp} cargo-psibase)
+    set_property(GLOBAL APPEND PROPERTY PSIBASE_DECLARED_PACKAGE_FILES ${ARG_OUTPUT})
 endfunction()
 
 # The files under DIR that a build of the crate there can read: everything

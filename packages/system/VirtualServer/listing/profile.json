@@ -1,8 +1,0 @@
-{
-    "name": "Resources",
-    "summary": "Your fuel, and what the network charges for it.",
-    "category": "network",
-    "links": {
-        "source": "https://github.com/gofractally/psibase"
-    }
-}

@@ -204,7 +204,7 @@ fn a_decision_changes_what_is_answered_only_when_the_host_has_written_it() {
 /// publish them.
 fn known() -> accounts_client_plugin::query::Root {
     use accounts_client_plugin::api::live::{Asking, AskingPages, TrustedApp, TrustedPages};
-    use accounts_client_plugin::query::{Decisions, Root};
+    use accounts_client_plugin::query::{Chain, Decisions, Root};
     let asking = |id: &str, app: &str, asked_at: u64| Asking {
         id: id.to_string(),
         app: app.to_string(),
@@ -215,9 +215,9 @@ fn known() -> accounts_client_plugin::query::Root {
         always: accounts_client_plugin::api::always(app),
         asked_at,
     };
-    Root {
-        user: "alice".to_string(),
-        decisions: Decisions {
+    Root::new(
+        "alice".to_string(),
+        Decisions {
             asked: vec![
                 asking("r1", "appstore", 1_750_000_000),
                 asking("r2", "shop", 1_750_000_060),
@@ -256,14 +256,15 @@ fn known() -> accounts_client_plugin::query::Root {
                 since: 1_740_000_500,
             }],
         },
-    }
+        Chain::default(),
+    )
 }
 
 /// THE ANSWERS THE PAGE'S TESTS READ, with rows in them: the page's own
 /// queries run over decisions written here.
 #[test]
 fn the_pages_queries_over_known_decisions_are_the_answers_its_tests_read() {
-    use accounts_client_plugin::query::{Decisions, Root};
+    use accounts_client_plugin::query::{Chain, Decisions, Root};
     let root = known();
     let limits = psio::graphql::Limits::default();
     let requests = Prepared::new(PAGE_REQUESTS);
@@ -281,10 +282,7 @@ fn the_pages_queries_over_known_decisions_are_the_answers_its_tests_read() {
     );
     kept("trusted.one.answer", &answer);
     // Nobody signed in: the field fails, in the schema's word.
-    let nobody = Root {
-        user: String::new(),
-        decisions: Decisions::default(),
-    };
+    let nobody = Root::new(String::new(), Decisions::default(), Chain::default());
     let answer = psio::graphql::service::answer(&nobody, &requests.request("{}"), &limits);
     assert_eq!(
         requests.read(&answer)["errors"][0]["message"],
@@ -337,7 +335,7 @@ fn the_pages_query_of_the_apps_trusted_to_publish_is_the_answer_its_tests_read()
 /// under, and nobody signed in.
 #[test]
 fn the_approval_pages_query_of_one_request_by_its_id_is_the_answers_its_tests_read() {
-    use accounts_client_plugin::query::{Decisions, Root};
+    use accounts_client_plugin::query::{Chain, Decisions, Root};
     let one = Prepared::new(include_str!("../../ui/src/queries/request.graphql"));
     let limits = psio::graphql::Limits::default();
     let asked = |id: &str| one.request(&json!({ "id": id }).to_string());
@@ -379,10 +377,7 @@ fn the_approval_pages_query_of_one_request_by_its_id_is_the_answers_its_tests_re
     );
     kept("request.none.answer", &answer);
     // Nobody signed in: the fields fail, in the schema's word.
-    let nobody = Root {
-        user: String::new(),
-        decisions: Decisions::default(),
-    };
+    let nobody = Root::new(String::new(), Decisions::default(), Chain::default());
     let answer = psio::graphql::service::answer(&nobody, &asked("p1"), &limits);
     assert_eq!(one.read(&answer)["errors"][0]["message"], "not-signed-in");
     kept("request.nobody.answer", &answer);
@@ -490,7 +485,13 @@ fn a_live_query_is_for_accounts_own_view() {
     let mut host = Host::start();
     host.app_sets("appstore", "alice", MODULE).unwrap_err();
     host.ranges.clear();
-    let requests = Prepared::new(REQUESTS);
+    // (Whatever the query selects: the person's decisions, the chain, or
+    // what the host says an account is called.)
+    let decisions = Prepared::new(REQUESTS).request("{}");
+    let of_chain = Prepared::new(AUTH_SERVICES).request(r#"{"accounts": ["alice"]}"#);
+    let long = host.names.register("abcdefghijklmnopqrstuvwx");
+    let names =
+        Prepared::new(ACCOUNT_NAMES).request(&json!({ "accounts": [long.text()] }).to_string());
     for (origin, from) in [
         ("appstore", "appstore"),
         ("appstore", "appstore/view"),
@@ -498,15 +499,27 @@ fn a_live_query_is_for_accounts_own_view() {
         ("accounts", "appstore"),
         ("accounts", "accounts"),
     ] {
-        let request = host.send(
-            origin,
-            from,
-            "live",
-            psio::to_pssz(&(requests.request("{}"),)),
-        );
-        let refusal = host.reply(request).expect("a refusal").unwrap_err();
-        assert!(refusal.contains("own view"), "{origin} {from}: {refusal}");
-        assert!(host.items(request).is_empty());
+        for (selects, query) in [
+            ("decisions", &decisions),
+            ("the chain", &of_chain),
+            ("names", &names),
+        ] {
+            let request = host.send(origin, from, "live", psio::to_pssz(&(query.clone(),)));
+            let refusal = host
+                .reply(request)
+                .unwrap_or_else(|| panic!("{origin} {from}, {selects}: it was not refused"))
+                .unwrap_err();
+            assert!(
+                refusal.contains("own view"),
+                "{origin} {from}, {selects}: {refusal}"
+            );
+            assert!(host.items(request).is_empty());
+        }
     }
     assert_eq!(ranges(&mut host), 0, "nothing was read for them");
+    assert_eq!(
+        (host.node_reads.len(), host.name_calls.len()),
+        (0, 0),
+        "nor of the node, nor was the host asked for a name"
+    );
 }

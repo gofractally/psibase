@@ -221,13 +221,13 @@ points the account's site at it. The folder keeps its name in the account's
 files, so an earlier one can be deployed again.
 
 THESE STEPS ARE FOR THE CHAIN OF STEP 1, on your own computer: they reach
-the node through its socket, make an account that needs no key (`-i`), and
-take fuel from that chain's treasury. On a network that asks everybody to
-sign in, where you have an account and no access to the node, the route is
-another: a key for the app's account, a token, fuel from your own tokens.
-It is written out, command by command, in the psibase checkout:
-`packages/user/Ipfs/APP.md`, "Publish and upgrade your own app on a
-production chain".
+the node through its socket and make an account that needs no key (`-i`).
+A chain of this tree names no billing service, so an account needs no fuel.
+On a network that asks everybody to sign in, where you have an account and
+no access to the node, the route is another: a key for the app's account
+and a token. It is written out, command by command, in the psibase
+checkout: `packages/user/Ipfs/APP.md`, "Publish and upgrade your own app on
+a production chain".
 
 Two short names for the commands below (step 1's host and directory):
 
@@ -243,25 +243,14 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
    psibase create -i todo $NODE
    ```
 
-2. **Give it fuel.** Storing files and setting code is paid for by the
-   account, and a new account has nothing. On the chain of step 1 the
-   treasury gives it some:
-
-   ```sh
-   PSIBASE_HOST=mynet.localhost $PSIBASE_SRC/tools/apps-demo/fuel.sh $PSIBASE_BUILD /tmp/mynet todo
-   ```
-
-   Without this step the upload stops with
-   `todo has insufficient resource balance`.
-
-3. **Keep the build as a release.** Each release gets a directory of its
+2. **Keep the build as a release.** Each release gets a directory of its
    own, so that you can go back to it:
 
    ```sh
    cp -R todo.app todo-1
    ```
 
-4. **Upload it.** It becomes the folder `/todo-1` of the account's files.
+3. **Upload it.** It becomes the folder `/todo-1` of the account's files.
    Only what the chain does not have yet is sent.
 
    ```sh
@@ -277,7 +266,7 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
 
    If it fails, its last lines say `UPLOAD FAILED` and what was stored.
 
-5. **Deploy it.** One transaction:
+4. **Deploy it.** One transaction:
 
    ```sh
    psibase files deploy ./todo-1 -S todo $NODE
@@ -296,7 +285,7 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
    The first deploy also makes the account `todo+1` and names it as the
    one that answers requests to the app's host.
 
-6. **List it in the app store** (on a chain that has the store, the
+5. **List it in the app store** (on a chain that has the store, the
    package `AppStore`). Once: a later deploy of a listed app carries its
    listing by itself, and says so in a line that begins `store`.
 
@@ -348,13 +337,11 @@ What to know:
 ## 5. Use it in a browser
 
 1. Make an account to sign in as. On the chain of step 1 the command line
-   makes it, with a key that you keep (`psibase` and `$NODE` are step 4's;
-   the last command gives the account fuel, as step 4 gave the app's):
+   makes it, with a key that you keep (`psibase` and `$NODE` are step 4's):
 
    ```sh
    psibase key generate -o /tmp/mynet/alice.key
    psibase create -k /tmp/mynet/alice.key alice $NODE
-   PSIBASE_HOST=mynet.localhost $PSIBASE_SRC/tools/apps-demo/fuel.sh $PSIBASE_BUILD /tmp/mynet alice
    ```
 
 2. Open `https://home.mynet.localhost:8911/` and press **Sign in**. Type the
@@ -386,7 +373,7 @@ there: its content policy allows the frame, it reaches its plugin through
 the page library, and it hides its own account line (`data-dock-hide`).
 Which apps are in a person's dock is the app store's to say: the apps the
 network adds for everybody, and the apps the person added from the store.
-So list the app in the store (part 4, step 6) and add it there.
+So list the app in the store (part 4, step 5) and add it there.
 For an app that is not one of theirs the home page says so in a line (it
 ends `is not one of your apps.`), and the app still runs on its own host.
 (`rust/psibase_client_plugin/apps.txt` in the psibase checkout puts nothing
@@ -406,7 +393,7 @@ cp $PSIBASE_BUILD/rust/wasm32-unknown-unknown/release/psibase_vault.wasm $PSIBAS
 ```
 
 A terminal signs with a key it holds. This makes an account `walt` with such
-a key, gives it fuel, and signs in (`psibase` and `$NODE` are step 4's). (An account that is signed in
+a key and signs in (`psibase` and `$NODE` are step 4's). (An account that is signed in
 in a browser can also be handed to the terminal, by `psicl` and "Sign in"
 there; that way was **not run** for this README.)
 
@@ -417,8 +404,6 @@ alias psicl="$PSIBASE_BUILD/rust/release/psicl -a https://mynet.localhost:8911 -
 
 psicl key generate walt > $PSICL_HOME/walt.pub
 psibase create -k $PSICL_HOME/walt.pub walt $NODE
-# (fuel for the account, from the treasury the first producer holds: `vserver` holds it for walt under its kind 31)
-echo '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":1,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},"to":{"trustee":"vserver","beneficiary":"walt","kind":31,"tag":"0"},"amount":{"value":1000000},"memo":"fuel","data":"","flags":0,"terms":0}}]' | psibase push - $NODE
 psicl login walt
 ```
 
@@ -719,8 +704,6 @@ something".
   "not found".
 - **Deploying before uploading, or after changing the directory.** `deploy`
   answers `there is no folder /todo-1 in the files of todo: upload it first`.
-- **An account with no fuel.** The upload stops with `insufficient resource
-  balance` (step 4.2).
 - **Writing a service's name where an account is meant.** In `psibase.json`'s
   `dependencies` the HTTP service is the account `http`; a name that is not
   an account is refused.
@@ -812,7 +795,9 @@ run:
 - Steps 7 and 8, as written. The change of the page was checked through the
   terminal view (a file of the same site), not by looking at the page again.
 
-Not run: the commands that make a certificate authority (step 1); the
+Not run: the commands that make a certificate authority (step 1); steps 4
+and 6 as they are written now, without the commands that gave an account
+fuel on the chain they were run on; the
 account and the sign-in with a key file of step 5, as they are written
 here; the hand-over of a browser account to the terminal; the app inside the home
 page's frame on this tree (it is not on the list); anything on Linux, or in
@@ -820,13 +805,23 @@ Safari or Firefox.
 
 `test/browser.mjs` is the page's test. It needs a running chain with the app
 deployed, Chromium, and the psibase checkout's `packages/user/Home/ui/e2e/lib.mjs`
-beside it. Its step for the home page's frame fails for an app that is not
-on the home page's list, and says so:
+beside it. Its two people are accounts it makes itself, the way step 5 makes
+one: from the command line with a public key (`psibase create -k`, over the
+node's socket), and each signs in on the sign-in page with the key file
+([`test/key-file.mjs`](test/key-file.mjs)). So it also needs the `psibase`
+command and the node's directory. In its step for the home page's frame the
+first person puts the app on their Home where it is not there yet (the home
+page's own field, **Add an app**: the account's name and **Add**) and opens
+it from the home screen; the step fails, and says so, where the home page
+still does not show the app. `tools/check-app todo` runs it as the app's
+walk, through `tests/walk.sh`, on a chain it boots itself. By hand, on the
+chain of step 1:
 
 ```sh
 mkdir /tmp/todo-e2e && cd /tmp/todo-e2e && npm init -y && npm install playwright-core
 cp $PSIBASE_SRC/packages/user/Home/ui/e2e/lib.mjs .
-cp /path/to/todo/test/browser.mjs .
+cp /path/to/todo/test/browser.mjs /path/to/todo/test/key-file.mjs .
 PSIBASE_HOST=mynet.localhost NODE_EXTRA_CA_CERTS=$HOME/.psibase-dev-ca/ca.pem \
+    PSIBASE=$PSIBASE_BUILD/rust/release/psibase CHAIN_DIR=/tmp/mynet \
     SHOTS=/tmp/todo-e2e/shots APP=todo node browser.mjs 8911
 ```
