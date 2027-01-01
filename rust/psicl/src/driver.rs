@@ -7462,6 +7462,226 @@ pub(crate) mod tests {
         }
     }
 
+    // THE SCHEMA THE AUTH-DELG QUERY SERVICE PUBLISHES, MET BY THIS HOST'S
+    // COMPILER (pql.rs) AND BY THE TEXTS [`verifiers_asked`] SENDS.
+    //
+    // The service's own test writes two files, and both are READ FROM THE
+    // TREE here, so that a schema or a text that changes there is met here
+    // with no copy to forget:
+    //   packages/system/AuthDelegate/schema.bin
+    //       what `GET /pql-schema` answers
+    //   packages/system/AuthDelegate/test/vectors/owner-pql.json
+    //       for each of the five texts sent to the service: the request
+    //       the text compiles to, and the whole answer of the service
+    // The browser's host is held to the same two files
+    // (packages/user/Supervisor/ui/src/host/auth-delg-schema.test.ts).
+    mod the_auth_delg_schema {
+        use super::*;
+        use crate::pql::{compile, published, Answer, Compiled, Text};
+        use serde_json::{json, Value};
+
+        const HELD: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/system/AuthDelegate"
+        );
+
+        /// A case of the held file: which of the five texts it is, the
+        /// names it asks for, the text, and its request and answer in hex.
+        struct Case {
+            shape: String,
+            accounts: Vec<String>,
+            query: String,
+            request: String,
+            answer: String,
+        }
+
+        fn held() -> Vec<Case> {
+            let file = std::fs::read(format!("{HELD}/test/vectors/owner-pql.json")).unwrap();
+            let file: Value = serde_json::from_slice(&file).unwrap();
+            let text = |case: &Value, member: &str| case[member].as_str().unwrap().to_string();
+            let names = |case: &Value| -> Vec<String> {
+                let names = case["accounts"].as_array().unwrap().iter();
+                names
+                    .map(|name| name.as_str().unwrap().to_string())
+                    .collect()
+            };
+            let cases = file["cases"].as_array().unwrap().iter();
+            cases
+                .map(|case| Case {
+                    shape: text(case, "shape"),
+                    accounts: names(case),
+                    query: text(case, "query"),
+                    request: text(case, "request"),
+                    answer: text(case, "answer"),
+                })
+                .collect()
+        }
+
+        fn case(shape: &str) -> Case {
+            held().into_iter().find(|case| case.shape == shape).unwrap()
+        }
+
+        /// `text` compiled against the held schema. A text that does not
+        /// compile fails the test with the compiler's words.
+        fn compiled(text: &str) -> Compiled {
+            let schema = std::fs::read(format!("{HELD}/schema.bin")).unwrap();
+            let schema = published(&schema).expect("the held file is a schema");
+            match compile(&schema, text) {
+                Ok(Text::Compiled(compiled)) => compiled,
+                Ok(Text::Answered(_)) => panic!("{text}: answered from the schema"),
+                Err(why) => panic!("{text}: {why}"),
+            }
+        }
+
+        #[test]
+        fn the_held_file_has_the_five_texts_one_of_each_shape() {
+            let shapes: Vec<String> = held().into_iter().map(|case| case.shape).collect();
+            assert_eq!(shapes, ["a", "b", "c", "d", "e"]);
+        }
+
+        /// What this host posts for each text is the held request, byte
+        /// for byte (as hex text: a failure shows where two differ).
+        #[test]
+        fn each_text_compiles_to_the_held_request() {
+            let (made, held): (Vec<_>, Vec<_>) = held()
+                .into_iter()
+                .map(|case| {
+                    let body = hex_text(&compiled(&case.query).body);
+                    ((case.shape.clone(), body), (case.shape, case.request))
+                })
+                .unzip();
+            assert_eq!(made, held);
+        }
+
+        /// The file's rule lines, as values: an account's owner and the
+        /// auth service of that owner; `None`: it has no owner.
+        fn said(account: &str) -> Option<(&'static str, &'static str)> {
+            match account {
+                "alice" => Some(("bob", "auth-sig")),
+                "carol" => Some(("alice", "auth-delg")),
+                "bob" | "nobody" => None,
+                other => panic!("the rule lines say nothing of {other}"),
+            }
+        }
+
+        /// Under which name each shape's text asks for its `n`th account's
+        /// owner, and for the auth service of that owner.
+        fn named(shape: &str, n: usize) -> (String, Option<String>) {
+            match shape {
+                "a" => ("owner".to_string(), Some("ownerAuth".to_string())),
+                "b" => (format!("o{n}"), Some(format!("a{n}"))),
+                "c" | "e" => ("owner".to_string(), None),
+                "d" => (format!("a{n}"), None),
+                other => panic!("the held file has no shape {other}"),
+            }
+        }
+
+        /// The GraphQL answer to a case's text, by the rule lines: a field
+        /// for each name asked.
+        fn answer_of(case: &Case) -> Value {
+            let mut data = serde_json::Map::new();
+            for (n, account) in case.accounts.iter().enumerate() {
+                let (owner, owner_auth) = named(&case.shape, n);
+                let said = said(account);
+                let record = said.map_or(Value::Null, |(owner, _)| json!({ "owner": owner }));
+                data.insert(owner, record);
+                if let Some(owner_auth) = owner_auth {
+                    data.insert(
+                        owner_auth,
+                        said.map_or(Value::Null, |(_, auth)| json!(auth)),
+                    );
+                }
+            }
+            json!({ "data": data })
+        }
+
+        /// What this host hands back for each held answer is the GraphQL
+        /// answer the rule lines describe.
+        #[test]
+        fn each_held_answer_is_read_as_the_rule_lines_say() {
+            let (read, said): (Vec<_>, Vec<_>) = held()
+                .into_iter()
+                .map(|case| {
+                    let json = match compiled(&case.query).answer(&unhex(&case.answer)) {
+                        Ok(Answer::Json(json)) => json,
+                        Ok(Answer::OtherSchema) => panic!("text {}: other definitions", case.shape),
+                        Err(why) => panic!("text {}: {why}", case.shape),
+                    };
+                    let read: Value = serde_json::from_slice(&json).unwrap();
+                    let said = answer_of(&case);
+                    ((case.shape.clone(), read), (case.shape, said))
+                })
+                .unzip();
+            assert_eq!(read, said);
+        }
+
+        /// What [`verifiers_asked`] asks `auth-delg` for `app`, in order, on
+        /// a chain where `root` owns every account under `auth-delg` and
+        /// one package of root's installs `installs`.
+        async fn asked_of_auth_delg(app: &str, installs: &[&str]) -> Vec<String> {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let ask = |service: &'static str, query: String| {
+                let answer: Result<Value> = Ok(match service {
+                    "packages" => json!({ "installed": {
+                        "edges": [{ "node": {
+                            "owner": "root",
+                            "accounts": installs,
+                            "services": installs
+                        } }],
+                        "pageInfo": { "hasNextPage": false }
+                    } }),
+                    "auth-delg" => {
+                        asked.borrow_mut().push(query);
+                        json!({ "owner": { "owner": "root" } })
+                    }
+                    _ => json!({ "getAccount": { "authService": "auth-delg" } }),
+                });
+                async move { answer }
+            };
+            verifiers_asked(ask, app).await.unwrap();
+            asked.into_inner()
+        }
+
+        /// The text this host asks an app's owner with is the held text c.
+        #[tokio::test]
+        async fn an_apps_owner_is_asked_with_the_held_text_c() {
+            let case = case("c");
+            let asked = asked_of_auth_delg(&case.accounts[0], &[]).await;
+            assert_eq!(asked, [case.query]);
+        }
+
+        /// The text this host asks the owners of a package's services with
+        /// is the held text d, with the held names in the places of the
+        /// services'. The host asks about the services ONE package
+        /// installs beside the app: each once, in the order of their
+        /// numbers. The held text asks about four names over and over. So
+        /// the package here installs as many services as the held text has
+        /// names, and the text the host makes is compared with the held one
+        /// after each service's name in it is swapped for the held name of
+        /// the same place.
+        #[tokio::test]
+        async fn a_packages_services_owners_are_asked_with_the_held_text_d() {
+            let case = case("d");
+            let letters = ["a", "b", "c", "d", "e", "f", "g", "h"];
+            let names: Vec<String> = (0..case.accounts.len())
+                .map(|n| format!("svc{}{}", letters[n / 8], letters[n % 8]))
+                .collect();
+            let mut installs = vec!["shop"];
+            installs.extend(names.iter().map(String::as_str));
+            // (The app's own owner first; the text after it is the one of the services.)
+            let asked = asked_of_auth_delg("shop", &installs).await;
+            let mut services: Vec<AccountNumber> = names.iter().map(|name| number(name)).collect();
+            services.sort();
+            let made = services.iter().zip(&case.accounts).fold(
+                asked.get(1).cloned().unwrap_or_default(),
+                |text, (service, held)| {
+                    text.replacen(&format!("\"{service}\""), &format!("\"{held}\""), 1)
+                },
+            );
+            assert_eq!(made, case.query);
+        }
+    }
+
     /// Hashed, as every name of 24 characters is.
     const LONG: &str = "abcdefghijklmnopqrstuvwx";
 
