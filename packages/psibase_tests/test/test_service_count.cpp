@@ -511,6 +511,19 @@ namespace
        0x65, 0x64, 0x00, 0x41, 0x20, 0x0b, 0x01, 0x01};
    // clang-format on
    static_assert(sizeof(storesInItsEnd) == 212);
+
+   void nameBillingService(CountChain& c)
+   {
+      auto&      t      = c.t;
+      auto       biller = t.addAccount("biller"_a);
+      const auto stated = notCompressed(storesInItsEnd);
+      REQUIRE(t.from(biller)
+                  .to<SetCode>()
+                  .setCode(biller, 0, 0, stated.inflatedSize, stated.code)
+                  .succeeded());
+      REQUIRE(c.asTransact().setBillingService(biller).succeeded());
+      t.finishBlock();
+   }
 }  // namespace
 
 TEST_CASE("what a chain that names a billing service calls in every transaction, from the "
@@ -519,19 +532,11 @@ TEST_CASE("what a chain that names a billing service calls in every transaction,
 {
    auto       vectors = readVectors();
    CountChain c;
-   auto&      t = c.t;
    // (The fault this holds off: a node that counts the billing service's
    // name, or the name asked in another run mode, otherwise than the
    // other node does. Both are measured on the default chain only while
    // nothing is named there.)
-   auto       biller = t.addAccount("biller"_a);
-   const auto stated = notCompressed(storesInItsEnd);
-   REQUIRE(t.from(biller)
-               .to<SetCode>()
-               .setCode(biller, 0, 0, stated.inflatedSize, stated.code)
-               .succeeded());
-   REQUIRE(c.asTransact().setBillingService(biller).succeeded());
-   t.finishBlock();
+   nameBillingService(c);
 
    const auto measured = measure(c);
    INFO("every transaction counts " << measured.pre << " services of the chain's before and "
@@ -807,6 +812,87 @@ TEST_CASE("calls in another run mode are bounded by numExecutionMemories, not by
       REQUIRE(over.error);
       CHECK(over.error->find(vectors.texts.otherModes) != std::string::npos);
    }
+}
+
+TEST_CASE("where a billing service is named, the name the chain asks in another run mode is "
+          "counted against numExecutionMemories",
+          "[service-count]")
+{
+   auto       vectors = readVectors();
+   auto       pre = vectors.billed.pre, post = vectors.billed.post;
+   CountChain c;
+   addSetWasmConfig(c);
+   // (The fault this holds off: a node that does not count against the
+   // bound the name the transaction service asks in another run mode, or
+   // counts it twice. The default chain asks none.)
+   nameBillingService(c);
+   constexpr std::uint32_t bound = 8;
+   REQUIRE(setMemories(c, transactionWasmConfigTable, bound).succeeded());
+   c.t.finishBlock();
+   // The transaction itself is exactly at its limit
+   const std::uint32_t limit = pre + post + 10;
+   c.setLimit(limit);
+   // callsa calls callsk in the given mode, which calls n - 1 others: n
+   // names in that mode
+   auto inMode = [&](std::string mode, std::uint32_t n)
+   {
+      CallNode root{.service = Calls::peer(10), .mode = mode};
+      for (std::uint32_t i = 1; i < n; ++i)
+         root.calls.push_back(CallNode{.service = Calls::peer(10 + i)});
+      auto nodes = CountChain::peers(9);
+      nodes[0].calls.push_back(root);
+      nodes.push_back(CallNode{.service = Calls::peer(9)});
+      c.t.startBlock();
+      return c.push(nodes);
+   };
+   // (The fault this holds off: a node whose bound is one short for another
+   // reason. Every name of the transaction's own is counted; the call
+   // refused is the one the transaction service makes after the actions.)
+   auto refusedAtTheChainsOwn = [&](const TransactionTrace& trace)
+   {
+      auto seen = read(trace);
+      REQUIRE(seen.failed);
+      CHECK(names(std::vector<AccountNumber>{*seen.failed}) == vectors.billed.otherModeOnly);
+      CHECK(seen.error == vectors.texts.otherModes);
+   };
+   const auto room = bound - vectors.billed.otherModes;
+   for (std::string mode : {"rpc", "callback"})
+   {
+      INFO(mode);
+      // With the name the chain asks, at the bound, and the transaction at
+      // its limit: applied
+      auto at = inMode(mode, room);
+      INFO("at the bound: " << at.error.value_or("applied"));
+      CHECK(!at.error);
+      // One more of its own: refused, with the node's message, not the
+      // chain's
+      auto over = inMode(mode, room + 1);
+      REQUIRE(over.error);
+      CHECK(over.error->find(vectors.texts.otherModes) != std::string::npos);
+      CHECK(over.error->find("service limit exceeded") == std::string::npos);
+      refusedAtTheChainsOwn(over);
+   }
+   // The least: the name the chain asks is all there is room for. A
+   // transaction that calls no name in another run mode is applied, and
+   // one that calls a single name so is refused.
+   // (The fault this holds off: a node that applies no transaction at all
+   // where a chain bills at the least bound.)
+   REQUIRE(vectors.billed.otherModes == WasmConfigRow::minExecutionMemories);
+   REQUIRE(setMemories(c, transactionWasmConfigTable, WasmConfigRow::minExecutionMemories)
+               .succeeded());
+   c.t.finishBlock();
+   c.t.startBlock();
+   auto plain = c.push({});
+   INFO("no name in another run mode: " << plain.error.value_or("applied"));
+   CHECK(!plain.error);
+   c.t.startBlock();
+   CallNode one{.service = Calls::peer(0),
+                .calls   = {CallNode{.service = Calls::peer(1), .mode = "rpc"}}};
+   auto     refused = c.push({one});
+   REQUIRE(refused.error);
+   CHECK(refused.error->find(vectors.texts.otherModes) != std::string::npos);
+   CHECK(refused.error->find("service limit exceeded") == std::string::npos);
+   refusedAtTheChainsOwn(refused);
 }
 
 // A TRANSACTION'S CLAIM NAMES CODE BY ITS WHOLE HASH, and the code it names
