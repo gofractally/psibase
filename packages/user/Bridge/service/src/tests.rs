@@ -1736,7 +1736,7 @@ fn what_is_held_and_the_wrapped_tokens_are_answered_by_pages(
 
     // THE WRAPPED TOKENS ON B (`wrappedTokens`), as anybody reads them:
     // each with where it comes from, in the order of their numbers.
-    let from_a = hex(&id(A));
+    let from_a = hex(&id(A)[..]);
     let comes_from = |i: usize| serde_json::json!({ "token": wrapped[i], "homeChain": from_a, "homeToken": home[i] });
     assert_eq!(
         net.query(B, "wrappedTokens { token homeChain homeToken }")["wrappedTokens"],
