@@ -1,0 +1,16 @@
+{
+ "about": "gofractally/psibase#3695: what the accounts query service (accounts+1) answers at POST /pql for the auth service of several names at once. A reader is held to these bytes, not to its own reading. Bytes are lower-case hex.",
+ "rule": [
+  "`query` is the GraphQL text; `request` is what it compiles to against the schema the service publishes at GET /pql-schema (packages/system/Accounts/schema.bin), as it is POSTed; `answer` is the whole body of the reply",
+  "alice and bob are accounts of the test chain, alice's auth service auth-any and bob's auth-delg (bob's owner there is alice); nobody is no account's name, and its place in the answer holds nothing",
+  "`request` and `answer` are written by a run of packages/system/Accounts/test/src/Accounts-pql-test.cpp with PSIO_WRITE_FIXTURES=1, never by hand"
+ ],
+ "cases": [
+  {
+   "name": "the auth service of two accounts and of a name that is no account's",
+   "query": "query { getAccounts(accountNames: [\"alice\", \"nobody\", \"bob\"]) { authService } }",
+   "request": "ff076f1dc9ab64fd7001000005001c00013001000081000001001a000c0000001100000017000000616c6963656e6f626f6479626f62",
+   "answer": "003500000004000000040000000c0000001c0000001c0000000400000004000000617574682d616e790400000004000000617574682d64656c67"
+  }
+ ]
+}
