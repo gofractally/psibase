@@ -2,7 +2,7 @@
 //! store call: `host_hello`, `host_open`, `host_root`, `host_seen`,
 //! `seal_keys`, `open_keys`, `tree_seal`, `tree_open`, `host_statement`),
 //! with everything around the plugin played here: the Hosts registry and
-//! the key roots directory (other plugins), the vault (the host's
+//! the key directory (other plugins), the vault (the host's
 //! `app_sign` / `app_decap`), and the node at a domain. NO PAGE REACHES
 //! THESE: the interface below exists in this test only, to call them. (A
 //! page's calls are `page_files`: tests/page_files.rs.)
@@ -197,6 +197,9 @@ struct World {
     listed: BTreeMap<String, Vec<String>>,
     /// Accounts with key roots, and the vault seed of each.
     rooted: BTreeMap<String, u8>,
+    /// The key directory answers `roots_of` with no row at all: not the
+    /// row that says an account has published no roots, but nothing.
+    directory_answers_nothing: bool,
     /// What the vault was asked to sign: (context, digest).
     signed: Vec<(Vec<u8>, Vec<u8>)>,
     decapped: usize,
@@ -233,6 +236,7 @@ impl World {
             listed: BTreeMap::new(),
             registry: BTreeMap::new(),
             rooted: BTreeMap::new(),
+            directory_answers_nothing: false,
             signed: Vec::new(),
             decapped: 0,
             vault_fails: None,
@@ -300,6 +304,9 @@ impl World {
                             key: key.clone(),
                             ..Row::default()
                         }))
+                    }
+                    ("key-roots", "roots_of") if self.directory_answers_nothing => {
+                        psio::to_pssz(&Vec::<Entry>::new())
                     }
                     ("key-roots", "roots_of") => {
                         let (accounts,): (Vec<String>,) = psio::from_pssz(&envelope.body).unwrap();
@@ -768,6 +775,22 @@ fn an_account_with_no_key_roots_is_told_so_and_a_closed_vault_is_a_state() {
         (opening.state.as_str(), opening.why.as_str()),
         (state::NO_VAULT, "vault-locked")
     );
+}
+
+/// The directory answers a row for each account it is asked about, also
+/// for one with no roots (the case above). An answer with NO ROW is not
+/// "no roots": the call fails, in words that call the directory what a
+/// person reads it called, and nothing is sealed or signed.
+#[test]
+fn a_key_directory_that_answers_no_row_fails_the_call_in_its_shown_name() {
+    let mut world = World::start();
+    world.directory_answers_nothing = true;
+    let why = world
+        .view("seal_keys", psio::to_pssz(&(2u32,)))
+        .unwrap_err();
+    assert_eq!(why, "the key directory answered nothing");
+    assert!(world.signed.is_empty());
+    assert_eq!(world.decapped, 0);
 }
 
 #[test]
