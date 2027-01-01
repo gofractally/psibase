@@ -33,8 +33,6 @@ packages/user/Supervisor/ui/src/host/publish-roots-doors.ts 1
 packages/user/Supervisor/ui/src/own-events.ts 1
 packages/user/Supervisor/ui/src/plugin/service-context.ts 2
 packages/user/Supervisor/ui/src/supervisor.ts 1
-# packages/user/Vault (a page)
-packages/user/Vault/ui/src/cli-login/chain-record.ts 1
 
 # == plugins that send GraphQL text ==
 # A plugin source that sends GraphQL text itself: a call of the old plugin library's sender,
@@ -52,8 +50,6 @@ packages/system/AuthDelegate/plugin/src/lib.rs 2
 packages/system/AuthSig/plugin/src/helpers.rs 2
 # packages/system/MultiAuth (an old plugin)
 packages/system/MultiAuth/plugin/src/lib.rs 1
-# packages/user/Branding (an old plugin)
-packages/user/Branding/plugin/src/lib.rs 1
 # packages/user/Host (an old plugin)
 packages/user/Host/plugin/http/src/lib.rs 2
 # packages/user/Tokens (an old plugin)

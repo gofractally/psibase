@@ -126,8 +126,6 @@ TABLE = [
      'auth-sig-service.wasm', []),
     ('cpu-limit-service', 'packages/system/CpuLimit/service-rs/Cargo.toml',
      'cpu-limit-service.wasm', []),
-    ('credentials-service', 'packages/system/Credentials/service/Cargo.toml',
-     'credentials.wasm', []),
     ('db-service', 'packages/system/Db/service-rs/Cargo.toml',
      'db-service.wasm', []),
     ('producers-service', 'packages/system/Producers/service-rs/Cargo.toml',

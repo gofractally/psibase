@@ -126,12 +126,16 @@ set_tests_properties(secret-text-vectors-current wif-vectors-current PROPERTIES 
 
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
-# It reads built artefacts only (the .psi files of the packages directory,
-# and what a package's own chain test wrote under client-state/), so it
-# needs the packages built, as every test of a build does; it builds
-# nothing and takes about a second. A package's site files are
-# brotli-compressed: with no `brotli` program the checks that read a
-# plugin's wasm are shown as not run, never as passed.
+# It reads built artefacts only (the .psi files of the packages directory
+# that this build declares, which the root CMakeLists.txt lists in
+# declared-packages.txt, and what a package's own chain test wrote under
+# client-state/), so it needs the packages built, as every test of a build
+# does; it builds nothing and takes about a second. A .psi of the directory
+# that this build does not declare is not read and fails the entry: the
+# file of a package that left the tree, which cmake/RetiredPackages.cmake
+# removes at a configure once the package is in its list. A package's site
+# files are brotli-compressed: with no `brotli` program the checks that
+# read a plugin's wasm are shown as not run, never as passed.
 # -unit is the tool's own tests, on made-up artefacts: it needs no build.
 find_program(PSIBASE_BROTLI brotli)
 set(CLIENT_STATE_AUDIT_BROTLI)
@@ -140,7 +144,7 @@ if(PSIBASE_BROTLI)
 endif()
 add_test(
     NAME client-state-audit
-    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/client-state-audit ${CMAKE_BINARY_DIR} ${CLIENT_STATE_AUDIT_BROTLI}
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/client-state-audit ${CMAKE_BINARY_DIR} --declared ${CMAKE_BINARY_DIR}/declared-packages.txt ${CLIENT_STATE_AUDIT_BROTLI}
 )
 add_test(
     NAME client-state-audit-unit
@@ -200,6 +204,30 @@ add_test(
 )
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
+# No module of the build's packages holds such a path either
+# (gofractally/psibase#3752): a package publishes its modules, and a compiler
+# writes the machine's folders into what it builds unless the build renames
+# them (tools/without-machine-paths.sh). The script says what it looks at
+# and the three paths it lets through. It reads the packages this build
+# declares (declared-packages.txt, as client-state-audit does), so it needs
+# them built; it builds nothing. A packed member is read with the `brotli`
+# program or with Node: with neither the entry fails, and is never skipped.
+# -unit is the rule's own cases, on modules and packages made in memory.
+find_program(PSIBASE_NODE node)
+set(BUILT_MODULE_PATHS_READERS ${CLIENT_STATE_AUDIT_BROTLI})
+if(PSIBASE_NODE)
+    list(APPEND BUILT_MODULE_PATHS_READERS --node ${PSIBASE_NODE})
+endif()
+add_test(
+    NAME built-modules-hold-no-home-path
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-built-module-paths.py ${CMAKE_BINARY_DIR}/share/psibase/packages --declared ${CMAKE_BINARY_DIR}/declared-packages.txt ${BUILT_MODULE_PATHS_READERS}
+)
+add_test(
+    NAME built-modules-hold-no-home-path-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-built-module-paths.py --self-test
+)
+set_tests_properties(built-modules-hold-no-home-path built-modules-hold-no-home-path-unit PROPERTIES TIMEOUT 300)
 
 # A claim names its code by the whole hash, and no file names code by a
 # shorter name unseen (gofractally/psibase#3275). The script holds the
@@ -974,17 +1002,6 @@ if(SIGNER_HOST_TRIPLE)
     )
     # (The folder is also where the system suites' build step works: not beside it.)
     set_tests_properties(SystemCores-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK cargo-psibase-system-target)
-
-    # The plugins of that workspace that are built as components, their own tests linked for the host: what a
-    # claim for a key names as its checker, in the credentials plugin and in the recovery plugin. Each plugin's
-    # `tests/claim.rs` includes its `src/claim.rs` and links nothing of the component's bindings, so the one test
-    # target is named (`--test claim`: both crates have it) and the crates' libraries are not built for the host.
-    # No entry ran them before.
-    add_test(
-        NAME SystemPlugins-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/packages/system/target --target ${SIGNER_HOST_TRIPLE} --no-fail-fast -p credentials-plugin --test claim
-    )
-    set_tests_properties(SystemPlugins-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK cargo-psibase-system-target)
 endif()
 
 # The plugins built as components (workspace packages), their own tests linked for the host, in the target

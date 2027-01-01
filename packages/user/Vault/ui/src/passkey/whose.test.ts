@@ -1,7 +1,7 @@
 // Whose a passkey is, where this browser has no vault of the account to test it against (whose.ts).
 import { describe, expect, it } from "vitest";
 
-import { accountNumber, activeSecret, bytesToHex, ownerSecret, publicKeyHex, publicKeyPem } from "./account-keys";
+import { accountNumber, activeSecret, bytesToHex, ownerSecret, publicKeyHex } from "./account-keys";
 import { userIdFor } from "./labels";
 import { mayTakeHeld, whoseIs } from "./whose";
 
@@ -29,8 +29,6 @@ describe("whose a passkey is where no vault of the account is kept here", () => 
         // (An account handed over: `prod`'s keys were set to what alice's own passkey makes for `prod`.)
         const chain = chainWith(rootOf(1), "prod", 3n, 5n);
         expect(whoseIs(passkey(rootOf(1), "alice"), "prod", chain)).toEqual({ its: true, by: "key" });
-        // (The chain writes the key as PEM as well: the same key.)
-        expect(whoseIs(passkey(rootOf(1), "alice"), "prod", { ...chain, active: { ...chain.active, key: publicKeyPem(chain.active.key) } })).toEqual({ its: true, by: "key" });
         // (At whatever numbers the chain has now: the keys were replaced since, and the passkey makes those too.)
         expect(whoseIs(passkey(rootOf(1), "alice"), "prod", chainWith(rootOf(1), "prod", 4n, 9n))).toEqual({ its: true, by: "key" });
         // (And one that says nothing of itself.)

@@ -3,7 +3,16 @@
 // What is held here: WHEN it does so (only where the browser lists this frame's ancestors as the app's page and,
 // at the top, the dock's; only for the page that embeds this frame; only when the app is not already entered as
 // the dock's account; once), and AS WHOM (who `home` is entered as, by the plugins' own word, never a message's).
-import { createTestSupervisor } from "@/test/supervisor-test-harness";
+//
+// AND THAT THE DEVICE'S RECORD FOLLOWS, BY THE ONE RULE FOR A SESSION THE KEY STORE SETS (host/session-line.ts;
+// gofractally/psibase#3742): `seedFromDock` once wrote the record's line itself, after its log-in. The frame now
+// writes it where the node answers the request that set the session, so THE LOG-IN HERE IS THE REAL ONE: the frame's
+// own call of host:login, carried to host:auth, whose request leaves through the plugins' host. The plugins and the
+// node's cookie door are played (test/played-key-store.ts). UNDER THE DOCK THE LINE IS WRITTEN WHATEVER STORAGE THE
+// FRAME SEES (`writesLineHere`): the last case here is the frame kept apart, which finds no mark of the sign-in
+// pages and writes its own copy all the same. (Kept apart under any other page it writes none:
+// session-line.test.ts.)
+import { type Played, RECORD, frameOver, playDoors, played } from "@/test/played-key-store";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { markSigned, signed } from "./signed-mark";
@@ -41,8 +50,8 @@ vi.mock("./utils", () => ({
 // THE RECORD'S REAL WRITER, LISTENED TO (gofractally/psibase#3415): what it is asked is kept for the cases below, and it
 // writes as it does in a browser. No stand-in answers for the line that deleted the browser's mark.
 const remembered: [string, string][] = [];
-vi.mock("./sign-in/device", async (importOriginal) => {
-    const real = await importOriginal<typeof import("./sign-in/device")>();
+vi.mock("./sign-in/device-store", async (importOriginal) => {
+    const real = await importOriginal<typeof import("./sign-in/device-store")>();
     return {
         ...real,
         rememberChoice: (app: string, account: string) => {
@@ -57,26 +66,35 @@ const HOME = "https://home.psibase.example";
 const FAVOR = "https://favor.psibase.example";
 const OTHER = "https://evil.psibase.example";
 
-/** A legacy frame whose plugins say `entered` (app → account), under the ancestors `above`. */
-const frame = (above: string[] | undefined, entered: Record<string, string | undefined>, opts: { loginFails?: boolean } = {}) => {
+type LoginArgs = { service: string; plugin: string; intf: string; method: string; params: unknown[] };
+
+/**
+ * A legacy frame whose key store says `entered` (app → account), under the ancestors `above`. `refused`: the node
+ * takes no token at any app's cookie door (403). `logins`: each call the frame made for itself, as it was asked;
+ * `atLoginEnd`: the device's record as it was kept when each of them ended.
+ */
+const frame = (above: string[] | undefined, entered: Record<string, string | undefined>, opts: { refused?: boolean } = {}) => {
     Object.defineProperty(window, "origin", { configurable: true, value: SUPERVISOR });
     Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: above });
-    const supervisor = createTestSupervisor() as unknown as {
+    const world: Played = { ...played(), entered };
+    if (opts.refused) world.door = () => 403;
+    playDoors(world);
+    const supervisor = frameOver(world) as unknown as {
         seedFromDock(origin: string): Promise<void>;
-        parentOrigination?: { app?: string };
         supervisorCall: (args: { method: string }) => unknown;
-        lockedEntry: (origin: string, id: string, args: { service: string; plugin: string; intf: string; method: string; params: unknown[] }) => Promise<unknown>;
-        preload: () => Promise<void>;
+        lockedEntry: (origin: string, id: string, args: LoginArgs, since: number) => Promise<unknown>;
     };
     const logins: unknown[][] = [];
-    vi.spyOn(supervisor, "preload").mockResolvedValue(undefined);
-    vi.spyOn(supervisor, "supervisorCall").mockImplementation(() => entered[supervisor.parentOrigination?.app ?? ""]);
-    vi.spyOn(supervisor, "lockedEntry").mockImplementation(async (origin, id, args) => {
+    const atLoginEnd: (string | null)[] = [];
+    // (Both are listened to and go on as they are: the key store's answers and the log-in are the frame's own calls.)
+    vi.spyOn(supervisor, "supervisorCall");
+    const login = supervisor.lockedEntry;
+    vi.spyOn(supervisor, "lockedEntry").mockImplementation(async (origin, id, args, since) => {
         logins.push([origin, id.startsWith("own-call-"), args.service, args.plugin, args.intf, args.method, ...args.params]);
-        if (opts.loginFails) throw new Error("No key for this account");
-        entered[String(args.params[0])] = String(args.params[1]);
+        await login.call(supervisor, origin, id, args, since);
+        atLoginEnd.push(window.localStorage.getItem(RECORD));
     });
-    return { supervisor, logins };
+    return { supervisor, logins, atLoginEnd, world };
 };
 
 describe("the legacy frame under the dock enters the app as the dock's account (`seedFromDock`)", () => {
@@ -92,6 +110,16 @@ describe("the legacy frame under the dock enters the app as the dock's account (
         await supervisor.seedFromDock(FAVOR);
         expect(logins).toEqual([[SUPERVISOR, true, "host", "login", "admin", "login-for", "favor", "alice"]]);
         expect(remembered).toEqual([["favor", "alice"]]);
+    });
+
+    it("THE RECORD'S LINE IS THE FRAME'S, WRITTEN AS THE NODE ANSWERS: it is there when the log-in's own call ends, and `seedFromDock` writes none after it", async () => {
+        const { supervisor, atLoginEnd, world } = frame([FAVOR, HOME], { home: "alice" });
+        await supervisor.seedFromDock(FAVOR);
+        expect({ answered: world.posted, atLoginEnd: atLoginEnd.map((record) => JSON.parse(record ?? "null")), written: remembered.length }).toEqual({
+            answered: [{ app: "favor", name: "SESSION", valued: true, status: 200 }],
+            atLoginEnd: [{ accounts: [], apps: { favor: "alice" } }],
+            written: 1,
+        });
     });
 
     it("an app entered as ANOTHER account (the dock's account was switched): entered as the dock's", async () => {
@@ -132,10 +160,11 @@ describe("the legacy frame under the dock enters the app as the dock's account (
         expect(remembered).toEqual([]);
     });
 
-    it("the vault does not sign (no key here, or locked): the failure is the caller's to log, and no record is written", async () => {
-        const { supervisor } = frame([FAVOR, HOME], { home: "alice" }, { loginFails: true });
-        await expect(supervisor.seedFromDock(FAVOR)).rejects.toThrow("No key");
-        expect(remembered).toEqual([]);
+    it("the node takes neither the token kept nor a new one at the app's cookie door (no session was set): no record is written", async () => {
+        const { supervisor, world } = frame([FAVOR, HOME], { home: "alice" }, { refused: true });
+        world.kept.set("alice at favor", "made-up-kept-session");
+        await supervisor.seedFromDock(FAVOR);
+        expect({ answered: world.posted.map((one) => one.status), remembered }).toEqual({ answered: [403, 403], remembered: [] });
     });
 });
 

@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
 """The client-state compliance audit: every client plugin of a build, held to the checks of the pattern.
 
-    client-state-audit <build-dir> [--base FILE] [--brotli PROGRAM] [--lists DIR] [--write-known FILE]
+    client-state-audit <build-dir> [--base FILE] [--brotli PROGRAM] [--declared FILE] [--lists DIR]
+                       [--write-known FILE]
+      --declared FILE  audit only the package files FILE names, a file name a line (the build
+                       writes the list, <build-dir>/declared-packages.txt, when it is configured).
+                       Any other .psi of the packages directory is not read and FAILS the audit:
+                       it is named, with its cure (the file of a package that left the tree is
+                       removed by cmake/RetiredPackages.cmake at the next configure, once the
+                       package is in that list). A named file that is not there fails it too.
+                       Without the option every .psi of the directory is audited.
 
 Reads BUILT ARTEFACTS ONLY: the packages of the build (<build-dir>/share/psibase/packages/*.psi; with
---packages DIR, another directory of them) and, for the dynamic checks, the result files a package's own
-chain test wrote (<build-dir>/client-state/<Package>.json). Never source text.
+--packages DIR, another directory of them; with --declared FILE, only the ones FILE names) and, for the
+dynamic checks, the result files a package's own chain test wrote (<build-dir>/client-state/<Package>.json).
+Never source text.
 
 Prints one table, a row per client plugin and a column per check, writes it to
 <build-dir>/client-state/report.md, and exits 0 when the result rule holds, 1 when it does not, 2 on an
@@ -380,6 +389,7 @@ def wasm_imports(data):
 
 PLUGIN_AT = re.compile(r"^(?:site|data)/([^/]+)/client/client-plugin\.wasm(\.br)?$")
 LEGACY_AT = re.compile(r"^(?:site|data)/([^/]+)/plugin\.wasm(\.br)?$")
+PACKAGE_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*\.psi$")
 
 
 class Plugin:
@@ -406,16 +416,41 @@ def unbrotli(data, program):
     return done.stdout, ""
 
 
-def read_packages(directory, brotli):
+def read_declared(path):
+    """The package files a build declares (--declared FILE): a file's name a line, blank lines passed
+    over. ValueError for a line that is not a plain <Name>.psi (a path, `..`)."""
+    names = []
+    with open(path, encoding="utf-8") as f:
+        for number, line in enumerate(f, 1):
+            name = line.strip()
+            if not name:
+                continue
+            if not PACKAGE_FILE.match(name):
+                raise ValueError("%s: line %d is not the plain name of a package file (<Name>.psi, no path): %s" % (path, number, name))
+            names.append(name)
+    return names
+
+
+def package_files(directory, declared=None):
+    """(audited, undeclared, missing): the .psi files of a packages directory that are audited. All of
+    them; or, given the names a build declares, only those: `undeclared` is then the .psi files of the
+    directory the build does not declare, and `missing` the declared names the directory does not hold."""
+    present = sorted(file for file in os.listdir(directory) if file.endswith(".psi"))
+    if declared is None:
+        return present, [], []
+    return ([file for file in present if file in declared], [file for file in present if file not in declared],
+            sorted(set(declared) - set(present)))
+
+
+def read_packages(directory, brotli, files=None):
     """(plugins, legacy): every client plugin of every package, and the accounts that serve a legacy plugin.
+    `files`: the package files to read (as package_files gives them); None: every .psi of the directory.
 
     A plugin's services are the schemas of its own package and, from any package, the service at the
     plugin's own account and that account's sub-accounts (`invite`, `invite+1`: a plugin is sometimes
     packaged apart from the service it is the plugin of)."""
     plugins, legacy, everywhere, sizes = [], [], [], {}
-    for file in sorted(os.listdir(directory)):
-        if not file.endswith(".psi"):
-            continue
+    for file in package_files(directory)[0] if files is None else files:
         with zipfile.ZipFile(os.path.join(directory, file)) as z:
             names = z.namelist()
             try:
@@ -692,7 +727,7 @@ def main(argv):
     args, options = [], {}
     it = iter(argv)
     for a in it:
-        if a in ("--base", "--brotli", "--lists", "--packages", "--write-known"):
+        if a in ("--base", "--brotli", "--declared", "--lists", "--packages", "--write-known"):
             options[a] = next(it, None)
             if options[a] is None:
                 return usage()
@@ -718,11 +753,13 @@ def main(argv):
         for file in sorted(os.listdir(allow)) if os.path.isdir(allow) else []:
             if file.endswith(".txt"):
                 allowed[file[:-4]] = set(" ".join(line.split()) for line in read_names(os.path.join(allow, file)))
+        declared = read_declared(options["--declared"]) if "--declared" in options else None
     except (OSError, ValueError) as e:
         print(str(e), file=sys.stderr)
         return 2
 
-    plugins, legacy = read_packages(packages, brotli)
+    files, undeclared, missing = package_files(packages, declared)
+    plugins, legacy = read_packages(packages, brotli, files)
     context = Context(build, allowed)
     cells = audit(plugins, context)
     lines = report(plugins, cells, legacy, compliant)
@@ -735,7 +772,11 @@ def main(argv):
                 if failed:
                     f.write("%s: %s\n" % (plugin.account, " ".join(failed)))
 
-    broken = judge({name: {c: v[0] for c, v in row.items()} for name, row in cells.items()}, compliant, known, CEILING, base)
+    broken = ["%s is declared by this build and is not in %s: the build did not make it" % (file, packages) for file in missing]
+    broken += [
+        "%s is in the packages folder and this build does not declare it. A package that left the tree is added to "
+        "cmake/RetiredPackages.cmake, which removes the file at the next configure." % file for file in undeclared]
+    broken += judge({name: {c: v[0] for c, v in row.items()} for name, row in cells.items()}, compliant, known, CEILING, base)
     lines += ["", "only shrink: within the audit's CEILING; " + ("within the base given" if base is not None else "NOT CHECKED AGAINST A BASE (no --base)")]
     lines += ["", "RESULT: " + ("the result rule holds" if not broken else "%d thing(s) break the result rule:" % len(broken))] + ["  " + b for b in broken]
     print("\n".join(lines))

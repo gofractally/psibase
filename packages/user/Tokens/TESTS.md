@@ -279,8 +279,6 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 
 - `packages/user/Tokens/test/src/Tokens-test.cpp` (`t-Tokens-test`): 1 case, the C++
   header's schema equals the package's.
-- `packages/system/Credentials/service/cpp/test/Credentials-test.cpp`
-  (`t-Credentials-test`): 2 cases; creates a tokens token and buys fuel with it.
 - `packages/user/Events/test/EventsTest.cpp` (`t-Events-test`): 10 cases; names tokens
   only in comments (index shapes modelled on its history); does not call the service.
 - `packages/user/Tokens/test/src/TransferBench.cpp`: a benchmark with `tokens-direct`
@@ -526,7 +524,7 @@ Chain tests through the tester. The test names and commands are verified from
 and from `wasm/packages/CTestTestfile.cmake` in the build tree:
 
 ```sh
-# ctest names: rs-test-Tokens, rs-test-Genesis (also rs-test-Nft, rs-test-Credentials)
+# ctest names: rs-test-Tokens, rs-test-Genesis (also rs-test-Nft)
 ctest --test-dir ~/psibase-t2-build/cmake -R '^rs-test-(Tokens|Genesis)$'
 # what rs-test-Tokens runs (verbatim from the build tree):
 ~/psibase-t2-build/cmake/rust/release/cargo-psibase test \
@@ -574,7 +572,7 @@ C++ (names and commands verified from the build tree's `CTestTestfile.cmake` fil
 working directory is the build tree):
 
 ```sh
-ctest --test-dir ~/psibase-t2-build/cmake -R '^t-(Tokens|Credentials|Events|Invite|Transact|XSignup)-test$'
+ctest --test-dir ~/psibase-t2-build/cmake -R '^t-(Tokens|Events|Invite|Transact|XSignup)-test$'
 # each is: ./psitest -v <Name>-test.wasm -s
 ```
 
