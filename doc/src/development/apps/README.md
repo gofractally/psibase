@@ -388,11 +388,11 @@ Suppose your app needs the user's token balances.
 3. Return what your UI needs from your own plugin function, as a typed record.
 
 The tokens plugin decides whether your app may have the answer. Its function is
-`authorized(High, whitelist = [RESOURCE_APP])`: the one account on its list is the network's
-resource app (`vserver`), which a network that bills installs with a package of its own. Your app
-is not on that list, so the first time, the user is asked whether your app may do this; the call is
-abandoned and the user repeats the action after approving. Design the screen so that repeating is
-natural.
+`authorized(High, whitelist = names(&billing_apps()?))`: the one app on its list is the app of the
+service the network names as billing, asked of the chain when the call is made. Where the network
+names no billing service the list is empty. Your app is not on that list, so the first time, the
+user is asked whether your app may do this; the call is abandoned and the user repeats the action
+after approving. Design the screen so that repeating is natural.
 
 When you write the function another app will call, you are deciding what that app learns. Return the least that serves the purpose: one balance, not the list; yes or no, not the amount. That decision lives in your plugin, not in your service, and no chain state records it.
 
