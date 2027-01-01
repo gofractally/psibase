@@ -898,7 +898,10 @@ impl App {
             // IT ENDED AFTER THIS TURN TOOK IT (decided, or ended with
             // nothing decided, in a burst the turn carried): it is passed
             // over, and that end is acted on with this. A request that
-            // is over is not shown.
+            // is over is not shown. (So too one the terminal showed
+            // when this turn took it once more, whose view it gave up
+            // for another on the way here: that end was left on the
+            // list for this, [`App::leave_presentation`].)
             let terminal = driver.terminal(self.seat);
             if terminal.take_end(&presentation.app, &presentation.request) {
                 continue;
@@ -991,8 +994,17 @@ impl App {
     ///     of that name that is open now is another one, presented
     ///     since (for another terminal, it may be). The one door would
     ///     end that.
-    ///   - THE END THAT WAITED IS ACTED ON WITH THIS, and is taken off
-    ///     the terminal's list.
+    ///   - THE END THAT WAITED IS LOOKED AT, AND STAYS ON THE TERMINAL'S
+    ///     LIST. There is one end of a request however often the
+    ///     terminal holds it, and the turn that runs may have the same
+    ///     request before it once more (presented again while it was
+    ///     shown): the turn passes over that one by this end. (Taken
+    ///     here, nothing told the turn that the one it took is over:
+    ///     it was shown, and the request that had just taken its place
+    ///     was ended undecided for it.) The end is taken where the
+    ///     terminal reads its list next: at the end of the turn that
+    ///     runs, or in the settle the home key ends with. A terminal
+    ///     that leaves takes its list with it.
     /// So on every road here: another presentation that takes its place
     /// in a turn, the home key, the terminal's leaving; and the view
     /// that says it is done, which this terminal comes to only after it
@@ -1000,8 +1012,8 @@ impl App {
     fn leave_presentation(&mut self, driver: &mut Driver) {
         if let Some((presentation, back)) = self.presenting.take() {
             self.front = back;
-            let terminal = driver.terminal(self.seat);
-            if terminal.take_end(&presentation.app, &presentation.request) {
+            let terminal = driver.term(self.seat);
+            if terminal.end_waits(&presentation.app, &presentation.request) {
                 return;
             }
             // (Remembered as left, the newest last; the oldest is
@@ -5765,6 +5777,166 @@ mod tests {
         let waits = (answers_to(&first, 1), queued_at(&driver, 1));
         one.settle(&mut driver);
         assert_eq!((waits, shown(&one)), ((Vec::new(), vec![r1()]), Some(r1())));
+    }
+
+    /// THE APP'S VIEW AS ONE THAT HAS A REQUEST ENDED WHERE AN ASKING OF
+    /// ITS OWN IS ANSWERED, played. Poked with what its plugin is to do
+    /// and a request's name, it asks its plugin for that
+    /// ([`presents_and_ends`] says what each is). WHEN ITS ASKING OF THE
+    /// NUMBER IN `when` IS ANSWERED it has its plugin present the
+    /// request named there for nobody, in the burst that carries the
+    /// answer: that request ends there, undecided. Once. `told` counts
+    /// how often it was told to present; what its askings were answered
+    /// it keeps (`answered`: the asking's number, then the answer's kind
+    /// and its words).
+    struct EndsAnotherWhenAnswered {
+        when: Option<(u64, String)>,
+        asked: u64,
+        told: std::rc::Rc<std::cell::Cell<u64>>,
+        answered: AnsweredByNumber,
+    }
+
+    /// What a played view's askings were answered, each with the number
+    /// of its asking.
+    type AnsweredByNumber = std::rc::Rc<std::cell::RefCell<Vec<(u64, (String, String))>>>;
+
+    impl psibase_broker::ModuleIo for EndsAnotherWhenAnswered {
+        fn deliver(
+            &mut self,
+            envelope: &psibase_client_plugin::envelope::Envelope,
+        ) -> Result<Vec<psibase_client_plugin::envelope::Envelope>> {
+            let (method, request) = match (envelope.in_reply_to, envelope.method.as_str()) {
+                (None, "poke") => match psio::from_pssz::<(String, String)>(&envelope.body) {
+                    Ok(asked) => asked,
+                    Err(_) => return Ok(vec![]),
+                },
+                (None, "present") => {
+                    self.told.set(self.told.get() + 1);
+                    return Ok(vec![]);
+                }
+                // (The broker's word that an asking is held for the person
+                // is no answer to it.)
+                (Some(_), psibase_client_plugin::envelope::HELD) => return Ok(vec![]),
+                (Some(asking), kind) => {
+                    let words = psio::from_pssz::<String>(&envelope.body).unwrap_or_default();
+                    let said = (kind.to_string(), words);
+                    self.answered.borrow_mut().push((asking, said));
+                    if !matches!(&self.when, Some((at, _)) if *at == asking) {
+                        return Ok(vec![]);
+                    }
+                    let ends = self.when.take().map(|(_, ends)| ends);
+                    ("nobody".to_string(), ends.unwrap_or_default())
+                }
+                _ => return Ok(vec![]),
+            };
+            self.asked += 1;
+            Ok(vec![psibase_client_plugin::envelope::Envelope {
+                instance: envelope.instance,
+                request: self.asked,
+                to: ASKS.to_string(),
+                method,
+                body: psio::to_pssz(&(request,)),
+                ..Default::default()
+            }])
+        }
+    }
+
+    /// A REQUEST THAT ENDS WHILE THE TURN HAS IT BEFORE IT ONCE MORE IS
+    /// NOT BROUGHT UP AGAIN, AND THE ONE SHOWN IN ITS PLACE STAYS. The
+    /// person left `r1` before (the home key), and the terminal shows
+    /// the app's view for `r2`. QUEUED FOR IT, IN THIS ORDER: `r1`
+    /// (presented again), `r3` (new), and `r2` (presented again while
+    /// it is shown). ITS TURN TAKES ALL THREE.
+    /// - `r1` is one the person left: it is ended again. IN THE BURST
+    ///   THAT CARRIES, `r2` ENDS (the view, answered for `r1`, has its
+    ///   plugin present `r2` for nobody): its end waits for the
+    ///   terminal.
+    /// - `r3` takes the place of `r2`, which is over: the view is given
+    ///   up, and `r3` is shown.
+    /// - `r2`, as the turn took it: IT IS OVER, AND IS PASSED OVER, by
+    ///   the one end there is of it.
+    /// So after the turn, and after one more: `r3` is shown and its
+    /// asking waits for the person; the view was told to present three
+    /// times (`r1`, `r2`, `r3`: each once); the terminal holds `r3`, and
+    /// no end waits for it. Both askings for `r2` have the plugin's
+    /// refusal. AND `r3` IS NOT ONE THE PERSON LEFT: decided, and then
+    /// presented anew, it is shown.
+    ///
+    /// FAULT CAUGHT: the end of the request that is shown taken off the
+    /// terminal's list where another takes its place. (Nothing then
+    /// tells the turn that the `r2` it took is over: it is shown, for a
+    /// decision nobody waits for, and to show it `r3`, which is live,
+    /// is ended undecided and remembered as one the person left.)
+    #[test]
+    fn a_request_that_ends_while_the_turn_has_it_once_more_is_not_brought_up_again() {
+        use crate::driver::tests::queued_at;
+        let told = std::rc::Rc::new(std::cell::Cell::new(0));
+        let answered = AnsweredByNumber::default();
+        let view = EndsAnotherWhenAnswered {
+            when: Some((3, "r2".to_string())),
+            asked: 0,
+            told: told.clone(),
+            answered: answered.clone(),
+        };
+        let (mut driver, _home, mut app) =
+            at_a_view_and_its_plugin("tui-over-taken-twice", Box::new(view), presents_and_ends());
+        let has = |driver: &mut Driver, what: &str, request: &str| {
+            let named = psio::to_pssz(&(what.to_string(), request.to_string()));
+            driver.tell_view(1, ASKS, "poke", named);
+            driver.settle();
+        };
+        let answered_to = |asking: u64| -> Vec<(String, String)> {
+            let all = answered.borrow();
+            let its = all.iter().filter(|(to, _)| *to == asking);
+            its.map(|(_, said)| said.clone()).collect()
+        };
+        let named = |request: &str| format!("{ASKS} {request}");
+        // THE PERSON LEAVES `r1` (asking 1); then `r2` is shown (asking 2).
+        has(&mut driver, "decide", "r1");
+        app.settle(&mut driver);
+        press(&mut app, &mut driver, &["F1"]);
+        has(&mut driver, "decide", "r2");
+        app.settle(&mut driver);
+        let before = shown(&app);
+        // QUEUED: `r1` again (asking 3), `r3` (asking 4), `r2` again (asking 5).
+        has(&mut driver, "decide", "r1");
+        has(&mut driver, "decide", "r3");
+        has(&mut driver, "decide", "r2");
+        let queued = queued_at(&driver, 1);
+        // THE TURN, AND ONE MORE.
+        app.settle(&mut driver);
+        let turn = (shown(&app), told.get(), waits_at(&driver, 1));
+        app.settle(&mut driver);
+        let stays = (shown(&app), told.get());
+        let waits = (
+            answered_to(2),
+            answered_to(3),
+            answered_to(4),
+            answered_to(5),
+        );
+        // `r3` IS DECIDED (asking 7), and presented anew (asking 8).
+        has(&mut driver, "done", "r3");
+        app.settle(&mut driver);
+        let back = (shown(&app), app.front.clone());
+        has(&mut driver, "decide", "r3");
+        app.settle(&mut driver);
+        assert_eq!(
+            (before, queued, turn, stays, waits, back, shown(&app)),
+            (
+                Some(named("r2")),
+                vec![named("r1"), named("r3"), named("r2")],
+                (Some(named("r3")), 3, (0, 1, 0)),
+                (Some(named("r3")), 3),
+                (
+                    vec![refused("r2")],
+                    vec![refused("r1")],
+                    Vec::new(),
+                    vec![refused("r2")]
+                ),
+                (None, Some("shop".to_string())),
+                Some(named("r3"))
+            )
+        );
     }
 
     /// THE APP'S PLUGIN AS ONE THAT HAS ITS VIEW PRESENTED AND GOES ON

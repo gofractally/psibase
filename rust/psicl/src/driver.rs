@@ -2128,6 +2128,17 @@ impl Terminal {
             .retain(|ended| ended.app != app || ended.request != request);
         self.dismissed.len() < waited
     }
+
+    /// WHETHER AN END OF THIS REQUEST WAITS FOR THE TERMINAL
+    /// ([`Terminal::dismissed`]); IT WAITS ON. For the terminal that
+    /// gives up the view of a request that is over before it read its
+    /// list (`tui::App::leave_presentation`): the end stays for the
+    /// turn that has the same request before it once more, and for the
+    /// read of the list.
+    pub fn end_waits(&self, app: &str, request: &str) -> bool {
+        let mut ends = self.dismissed.iter();
+        ends.any(|ended| ended.app == app && ended.request == request)
+    }
 }
 
 /// NEVER `Debug`: its terminals hold passphrases (`Terminal::passphrase`,
@@ -4742,15 +4753,18 @@ impl Driver {
                 // it the one that is queued.)
                 // PRESENTED FOR THIS TERMINAL NOW, IT IS NO LONGER ONE THAT
                 // ENDED THERE: what the terminal was told of an end of
-                // this request, and has not acted on yet, was an end of
-                // the record before this one. (Kept, the terminal's turn
-                // passes over the queued one where it shows a view for
-                // the request already, and then leaves that view: the
-                // asking waits for a view that is not shown.) AND THE
-                // TERMINAL HOLDS THE REQUEST AGAIN: it has not acted on
-                // that end, so it shows the view still, or has the
-                // request before it in the turn that runs, and the next
-                // end of the request is one it is told.
+                // this request, and has not read off its list yet, was
+                // an end of the record before this one. (Kept, the
+                // terminal's turn passes over the queued one where it
+                // shows a view for the request already, and then leaves
+                // that view: the asking waits for a view that is not
+                // shown.) AND THE TERMINAL HOLDS THE REQUEST AGAIN: it
+                // has not read that end, so it shows the view still, or
+                // has the request before it in the turn that runs, or
+                // gave the view up for that end a moment ago
+                // (`tui::App::leave_presentation`) and takes the
+                // request, which is queued here, at its next turn. The
+                // next end of the request is one it is told.
                 let terminal = self.terminal(seat);
                 if terminal.take_end(&presentation.app, &presentation.request) {
                     let pair = (presentation.app.clone(), presentation.request.clone());
