@@ -59,6 +59,30 @@ namespace
 
    // ---- the two files held to the running service -----------------------
 
+   // The names a prepared query is asked for: the value of its one
+   // variable, as the JSON object of the variables has it.
+   struct FileValues
+   {
+      std::vector<std::string> accountNames;
+   };
+   PSIO_REFLECT(FileValues, accountNames)
+
+   // The second pair of the case: what the case's own query asks, in a
+   // text that names no account. The names are its variable
+   // `$accountNames`, a parameter of the compiled query, and `values` gives
+   // them. It is the form a reader prepares once, when it is built, and
+   // asks for any names. `query` and `values` are written by hand.
+   struct FilePrepared
+   {
+      std::string query;
+      FileValues  values;
+      // As `request` and `answer` of the case: hex, written by a run with
+      // PSIO_WRITE_FIXTURES=1, never by hand.
+      std::optional<std::string> request;
+      std::optional<std::string> answer;
+   };
+   PSIO_REFLECT(FilePrepared, query, values, request, answer)
+
    // One query of vectors/accounts-pql.json.
    struct FileCase
    {
@@ -70,8 +94,10 @@ namespace
       // been written yet, and the test fails for it.
       std::optional<std::string> request;
       std::optional<std::string> answer;
+      // Nothing: the case has no second pair, and the test fails for it
+      std::optional<FilePrepared> prepared;
    };
-   PSIO_REFLECT(FileCase, name, query, request, answer)
+   PSIO_REFLECT(FileCase, name, query, request, answer, prepared)
 
    struct File
    {
@@ -88,6 +114,11 @@ namespace
    // test chain, and between them one that is no account's.
    const char* const vectorQuery =
        "query { getAccounts(accountNames: [\"alice\", \"nobody\", \"bob\"]) { authService } }";
+
+   // The text of the second pair: the same selection, the names a variable.
+   const char* const preparedQuery =
+       "query ($accountNames: [String!]!) { getAccounts(accountNames: $accountNames) { "
+       "authService } }";
 
    bool writing()
    {
@@ -323,6 +354,26 @@ namespace
          REQUIRE(reply.status == HttpStatus::ok);
          REQUIRE(reply.contentType == "application/octet-stream");
          return std::move(reply.body);
+      }
+
+      // The request of a query that is prepared once and asked many times,
+      // as a reader that keeps it has it: no variable's value is in the
+      // query, each is a parameter of it, and their values follow the query
+      // in the request. `values` is the JSON object of the variables.
+      std::vector<char> preparedRequest(const pql::published_schema& schema,
+                                        std::string_view             query,
+                                        std::string_view             values,
+                                        pql::compiled_query&         compiled)
+      {
+         const auto handlers = psibase::psibase_types();
+         auto       made = pql::prepare(schema, query, pql::compile_options{.handlers = &handlers});
+         INFO(query << ": " << (made ? std::string{} : made.error().to_string()));
+         REQUIRE(made.has_value());
+         compiled  = std::move(*made);
+         auto body = pql::request(schema, compiled, values, &handlers);
+         INFO(values << ": " << (body ? std::string{} : body.error()));
+         REQUIRE(body.has_value());
+         return std::move(*body);
       }
 
       // ... as the JSON of a GraphQL response.
@@ -640,6 +691,17 @@ TEST_CASE("accounts' schema file is the schema the query service publishes")
 // the chain says of the three names, when the file's query is another text,
 // or when the file has no bytes. A run with PSIO_WRITE_FIXTURES=1 writes
 // the bytes into the file and fails.
+//
+// THE CASE HAS A SECOND PAIR, `prepared`: the same selection in a text that
+// names no account, the names its variable `$accountNames`. A reader that
+// prepares its query once, when it is built, is held to this pair's request
+// and not to the first's, which has the names written into the query. The
+// query is prepared here, its values are the pair's `values`, and it is
+// asked of the same chain after the first. The second pair fails for what
+// the first fails for, and also when its text is another text, when its
+// values are not the three names of the first query in their order, when
+// the compiled query has not exactly one parameter, when its answer is not
+// the first pair's answer byte for byte, or when the case has no `prepared`.
 TEST_CASE("accounts answers the query of accounts-pql.json byte for byte")
 {
    auto bytes = readFile(vectorPath);
@@ -702,10 +764,38 @@ TEST_CASE("accounts answers the query of accounts-pql.json byte for byte")
    REQUIRE(!(*list)[2].is_null());
    CHECK(psio::to_ijson(at((*list)[2], {"authService"})) == "\"" + bobs->str() + "\"");
 
+   // THE SECOND PAIR, asked of the same rows.
+   {
+      INFO("the case has no `prepared`: its `query` and `values` are written by hand, and its "
+           "bytes are made by a run of this test with PSIO_WRITE_FIXTURES=1");
+      REQUIRE(c.prepared.has_value());
+   }
+   auto& prepared = *c.prepared;
+   // The text and the names are written by hand, here and in the file.
+   REQUIRE(prepared.query == preparedQuery);
+   REQUIRE(prepared.values.accountNames ==
+           std::vector<std::string>{f.alice.str(), nobody.str(), bob.str()});
+   pql::compiled_query preparedCompiled;
+   auto                preparedRequest =
+       f.preparedRequest(schema, prepared.query,
+                         "{\"accountNames\":" + psio::to_ijson(prepared.values.accountNames) + "}",
+                         preparedCompiled);
+   // The names are the query's one parameter.
+   REQUIRE(preparedCompiled.parameters.size() == 1);
+   auto preparedReply = f.t.post(Accounts::service, "/pql", OctetBody{preparedRequest});
+   REQUIRE(preparedReply.status == HttpStatus::ok);
+   const auto& preparedAnswer = preparedReply.body;
+   REQUIRE(!preparedAnswer.empty());
+   REQUIRE(preparedAnswer[0] == 0);
+   // The same selection of the same rows: the same answer, to the byte.
+   REQUIRE(hex(preparedAnswer) == hex(answer));
+
    if (writing())
    {
-      c.request    = hex(*request);
-      c.answer     = hex(answer);
+      c.request        = hex(*request);
+      c.answer         = hex(answer);
+      prepared.request = hex(preparedRequest);
+      prepared.answer  = hex(preparedAnswer);
       auto laidOut = psio::format_json(psio::to_ijson(file), psio::json_layout{.indent = 1});
       laidOut += '\n';
       writeFile(vectorPath, laidOut);
@@ -717,4 +807,10 @@ TEST_CASE("accounts answers the query of accounts-pql.json byte for byte")
    REQUIRE(c.answer.has_value());
    CHECK(hex(*request) == *c.request);
    CHECK(hex(answer) == *c.answer);
+   REQUIRE(prepared.request.has_value());
+   REQUIRE(prepared.answer.has_value());
+   CHECK(hex(preparedRequest) == *prepared.request);
+   CHECK(hex(preparedAnswer) == *prepared.answer);
+   // The two pairs of the file ask the same thing: one answer.
+   REQUIRE(*prepared.answer == *c.answer);
 }
