@@ -1036,6 +1036,49 @@ class Check(unittest.TestCase):
                 ["--built", "ui/site"], ["--built", ".."], ["--built", ""], ["--built"]):
             self.assertEqual(status(*not_read), 2, not_read)
 
+    def test_a_folder_under_which_nothing_would_be_read_is_2_and_says_why(self):
+        def refused(*arguments):
+            status, said = self.run_check(*arguments)
+            self.assertEqual(status, 2, said)
+            self.assertNotIn("RESULT", said)
+            return said
+
+        nothing = "`%s` is a folder under which nothing would be read: "
+        self.put("home/ui/src/main.ts", ONE_MORE_FETCH)
+        self.put("rust/client/src/lib.rs", POSTS)
+        # Given as the folders are spelled, both are read.
+        self.broken("2 thing(s) break", "home/ui/src/main.ts is not on the list and holds 1", "rust/client/src/lib.rs is not on the list and holds 1",
+                    more=["--pages", "home/ui", "--client-plugins", "rust/client"])
+        # IN ANOTHER LETTER CASE. A file system that does not tell letter case finds the folder, and no
+        # path of the tree begins so. (One that does tell finds no such folder, which is 2 as well.)
+        for switch, given, part, own in (("--pages", "Home/ui", "Home", "home"), ("--pages", "home/UI/", "UI", "ui"), ("--client-plugins", "RUST/client", "RUST", "rust")):
+            said = refused(switch, given)
+            if os.path.isdir(os.path.join(self.tree, *given.split("/"))):
+                self.assertIn((nothing + "`%s` is not how the folder is spelled (it is `%s`), and files are read by their paths") % (given, part, own), said)
+            else:
+                self.assertIn("`%s` is not a folder of the tree" % given, said)
+        # A LINK to a folder of the tree, and a folder reached through one.
+        os.symlink(os.path.join(self.tree, "home"), os.path.join(self.tree, "linked"))
+        os.symlink(os.path.join(self.tree, "rust", "client"), os.path.join(self.tree, "rust", "other"))
+        for switch, given, part in (("--pages", "linked", "linked"), ("--pages", "linked/ui", "linked"), ("--client-plugins", "rust/other", "other")):
+            self.assertIn((nothing + "`%s` is a link, and no file is read through a link") % (given, part), refused(switch, given))
+        # A NAME THAT IS NEVER READ: the folder itself, or one above it.
+        self.put("pkg/ui/src/main.ts", ONE_MORE_FETCH)
+        self.put("home/ui/test/main.ts", ONE_MORE_FETCH)
+        self.put("rust/target/client/src/lib.rs", POSTS)
+        for switch, given, name in (("--pages", "pkg/ui", "pkg"), ("--pages", "pkg", "pkg"), ("--pages", "home/ui/test", "test"), ("--client-plugins", "rust/target/client", "target")):
+            self.assertIn((nothing + "a folder named `%s` is never read") % (given, name), refused(switch, given))
+        # A name given with --built is one: until it is given the folder is read.
+        self.put("home/site/main.js", ONE_MORE_FETCH)
+        self.broken("1 thing(s) break", "home/site/main.js is not on the list and holds 1", more=["--pages", "home/site"])
+        self.assertIn((nothing + "a folder named `site` is never read") % "home/site", refused("--pages", "home/site", "--built", "site"))
+        # Where the tree is no git checkout: a hidden folder and a build folder, which are not entered.
+        self.put(".tools/ui/main.ts", ONE_MORE_FETCH)
+        self.put("out/CMakeCache.txt", "")
+        self.put("out/ui/main.ts", ONE_MORE_FETCH)
+        for given, part in ((".tools/ui", ".tools"), ("out/ui", "out"), ("out", "out")):
+            self.assertIn((nothing + "`%s` is a hidden folder or a build folder, and the tree is no git checkout") % (given, part), refused("--pages", given))
+
     # -- only shrink
 
     def test_a_base_refuses_a_new_line_and_a_raised_one(self):
@@ -1254,6 +1297,18 @@ class Check(unittest.TestCase):
         self.assertIn("read from the tracked files", self.holds())
         self.git("add", "--", "packages/user/Shop/ui/src/prices.ts")
         self.broken("packages/user/Shop/ui/src/prices.ts is not on the list and holds 1")
+
+    def test_in_a_git_checkout_a_hidden_folder_that_is_tracked_may_be_given(self):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        # A checkout's tracked files are read wherever they lie, so a hidden folder of one is a folder
+        # like any other. (Where the tree is walked it is not entered, and giving it is 2.)
+        self.put(".tools/ui/main.ts", ONE_MORE_FETCH)
+        status, said = self.run_check("--pages", ".tools/ui")
+        self.assertEqual(status, 2, said)
+        self.git("init", "-q")
+        self.git("add", "--", "packages", "rust", ".tools")
+        self.broken("1 thing(s) break", ".tools/ui/main.ts is not on the list and holds 1", more=["--pages", ".tools/ui"])
 
     def test_a_tracked_file_that_is_gone_from_the_folder_is_passed_over(self):
         if not shutil.which("git"):

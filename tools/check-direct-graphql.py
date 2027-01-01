@@ -29,8 +29,9 @@ list or a tree it cannot read (a git checkout where git cannot be run is such a 
 every counted line.
 
 For a tree laid out otherwise, each of these may be given more than once. A DIR is a folder by its
-path from the top of the tree (`.` is the tree itself), and one that is not there is an argument the
-check cannot read:
+path from the top of the tree (`.` is the tree itself). One that is not there is an argument the check
+cannot read, and so is one under which nothing would be read (spelled in another letter case than the
+folder's own, a link, or in a folder that is never read):
 
   --pages DIR            its sources are read as page sources, beside the built-in folders
   --built NAME           a folder of this name is never read, beside the built-in names
@@ -166,12 +167,42 @@ def kind_of(path, also=NOTHING_MORE):
     return None
 
 
-def folder_of(tree, given):
+def is_checkout(tree):
+    """Whether the tree is the top of a git checkout: then its tracked files are what is read."""
+    return os.path.exists(os.path.join(tree, ".git"))
+
+
+def entered(folder, name):
+    """Whether the folder `name` of `folder` is entered where a tree is walked: not a hidden folder (a
+    tool's own), and not one that holds a CMakeCache.txt (a build folder)."""
+    return not name.startswith(".") and not os.path.exists(os.path.join(folder, name, "CMakeCache.txt"))
+
+
+def folder_of(tree, given, built=()):
     """A folder given by its path from the top of the tree, as the beginning its files' paths have
-    ("" for `.`, the tree itself); ValueError for what is no folder of the tree."""
+    ("" for `.`, the tree itself); ValueError for what is no folder of the tree, and for a folder the
+    file system finds and under which nothing would be read. built: the names given with --built."""
     parts = [p for p in given.replace(os.sep, "/").split("/") if p not in ("", ".")]
     if not given or os.path.isabs(given) or ".." in parts or not os.path.isdir(os.path.join(tree, *parts)):
         raise ValueError("`%s` is not a folder of the tree, by its path from the top of %s" % (given, tree))
+    # The tree's files are known by their paths as the tree spells them, and these begin with no path
+    # that is spelled otherwise, leads through a link, or lies in a folder that is never read. Such a
+    # folder would be read as nothing, and the run would pass in silence: it is said instead.
+    nothing = "`%s` is a folder under which nothing would be read: " % given
+    at = tree
+    for part in parts:
+        names = os.listdir(at)
+        if part not in names:
+            own = [name for name in names if name.lower() == part.lower()]
+            raise ValueError(nothing + "`%s` is not how the folder is spelled%s, and files are read by their paths as the tree spells them" % (
+                part, " (it is `%s`)" % own[0] if own else ""))
+        if os.path.islink(os.path.join(at, part)):
+            raise ValueError(nothing + "`%s` is a link, and no file is read through a link (give the folder it leads to)" % part)
+        if part in LEFT_OUT_FOLDERS or part in TEST_FOLDERS or part in built:
+            raise ValueError(nothing + "a folder named `%s` is never read" % part)
+        if not is_checkout(tree) and not entered(at, part):
+            raise ValueError(nothing + "`%s` is a hidden folder or a build folder, and the tree is no git checkout: such a folder is not entered" % part)
+        at = os.path.join(at, part)
     return "/".join(parts) + "/" if parts else ""
 
 
@@ -223,7 +254,7 @@ NOT_HANDED_TO_GIT = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 
 def files_of(tree):
     """(paths from the top of the tree, how they were found)."""
-    if os.path.exists(os.path.join(tree, ".git")):
+    if is_checkout(tree):
         # (Where git cannot say what is tracked the check stops, exit 2. To walk the folder then would
         # read what is not tracked, and to pass would say the rule holds of a tree nobody read.)
         cannot = "%s is a git checkout, and the check reads a checkout's tracked files: " % tree
@@ -238,10 +269,7 @@ def files_of(tree):
         return [p for p in found.stdout.decode("utf-8", "replace").split("\0") if p], "the tracked files"
     paths = []
     for folder, folders, names in os.walk(tree):
-        # (A folder with a CMakeCache.txt is a build folder; a hidden folder is a tool's own.)
-        folders[:] = sorted(
-            f for f in folders
-            if not f.startswith(".") and not os.path.exists(os.path.join(folder, f, "CMakeCache.txt")))
+        folders[:] = sorted(f for f in folders if entered(folder, f))
         for name in sorted(names):
             paths.append(os.path.relpath(os.path.join(folder, name), tree).replace(os.sep, "/"))
     return paths, "every file under it but hidden folders and build folders (not the top of a git checkout)"
@@ -738,10 +766,11 @@ def main(argv):
         print("no source tree at %s" % tree, file=sys.stderr)
         return 2
     try:
+        built = tuple(name_of(given) for given in options.get("--built", []))
         also = Also(
-            tuple(folder_of(tree, given) for given in options.get("--pages", [])),
-            tuple(name_of(given) for given in options.get("--built", [])),
-            tuple(folder_of(tree, given) for given in options.get("--client-plugins", [])))
+            tuple(folder_of(tree, given, built) for given in options.get("--pages", [])),
+            built,
+            tuple(folder_of(tree, given, built) for given in options.get("--client-plugins", [])))
         found, how = survey(tree, also)
     except (OSError, ValueError) as e:
         print(str(e), file=sys.stderr)

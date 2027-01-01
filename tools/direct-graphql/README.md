@@ -80,6 +80,22 @@ itself, for a tree that is one app with its pages at the top or in folders of it
 that was given. A `DIR` that is not a folder of the tree, and a `NAME` that is a path, are arguments
 the check cannot read (exit 2): a folder that was renamed must not be passed over in silence.
 
+So is a `DIR` the file system finds and under which nothing would be read. The tree's files are
+known by their paths as the tree spells them, and the check stops, exit 2, and says which of these
+the `DIR` is:
+
+- spelled in another letter case than the folder's own (`Home/ui` for `home/ui`): a file system
+  that does not tell letter case finds the folder, and no path of the tree begins so;
+- a link, or reached through one: no file is read through a link, so give the folder it leads to;
+- a folder whose name is never read, or one inside such a folder (`pkg/ui`; `home/site` together
+  with `--built site`);
+- where the tree is no git checkout, a hidden folder or a folder that holds a `CMakeCache.txt`, or
+  one inside such a folder: those are not entered there. In a git checkout a hidden folder that is
+  tracked is a folder like any other.
+
+A `DIR` of a git checkout that holds no tracked file is taken, and reads nothing: the check reads
+tracked files, there as everywhere.
+
 `site` is not among the built-in names, though a tree may keep a built bundle in a folder so named.
 This tree keeps sources in folders of that name (`packages/system/AuthSig/ui/site`,
 `packages/system/MultiAuth/ui/site`), and they would go unread. A tree whose `site` is built says
