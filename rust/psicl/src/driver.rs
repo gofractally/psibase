@@ -3479,9 +3479,10 @@ impl Driver {
     /// IS REFUSED, ENDED OR TOLD THEN. What is left is where it was, in
     /// the broker's queue and the views', and the next call goes on from
     /// there: a chain longer than a burst arrives whole and in order.
-    /// Whoever steps the driver comes round again at once
-    /// ([`Driver::step`]), and between two bursts the process's own loop
-    /// does what it does between two steps.
+    /// Whoever steps the driver comes round again at once: a step whose
+    /// first burst left work carries no other ([`Driver::step`]), so
+    /// after such a burst the process's own loop does what it does after
+    /// a step.
     pub fn settle(&mut self) -> bool {
         let mut left = false;
         for _ in 0..psibase_broker::broker::MAX_IN_A_PASS {
@@ -3509,15 +3510,20 @@ impl Driver {
     /// passed, and no work is left.
     ///
     /// WHERE ITS FIRST BURST LEFT WORK ([`Driver::settle`]) IT WAITS FOR
-    /// NOTHING. It gives the thread to the runtime once, so that what
-    /// else runs there has its turn (a terminal's record is read, its
-    /// frame is written, a timer comes due) and the loop that called
-    /// this step looks at what it waits for beside the step; then it
-    /// takes what the channel holds now, and carries the next burst. It
-    /// is `true` then: whoever steps comes round again at once. No clock
-    /// is in it and no message to itself, and nothing is kept that says
-    /// work is left: each burst says it anew. A driver with no work left
-    /// waits as long as its caller said, and nothing wakes it.
+    /// NOTHING AND CARRIES NO SECOND ONE: ONE BURST A STEP. It gives the
+    /// thread to the runtime once, so that what else runs there has its
+    /// turn (a terminal's record is read, its frame is written, a timer
+    /// comes due) and the loop that called this step looks at what it
+    /// waits for beside the step; then it takes what the channel holds
+    /// now, tells the broker the time, and is over. It is `true` then:
+    /// whoever steps comes round again at once, and the next step's
+    /// first burst goes on from where this one stopped. No clock is in
+    /// it and no message to itself, and nothing is kept that says work
+    /// is left: each burst says it anew.
+    ///
+    /// WHERE ITS FIRST BURST LEFT NO WORK it waits as long as its caller
+    /// said, and nothing wakes it; what it then handled is carried in
+    /// the same step, by its one other burst.
     pub async fn step(&mut self, limit: Duration) -> bool {
         let left = self.settle();
         // From time to time: is each running module still what its app
@@ -3576,7 +3582,12 @@ impl Driver {
             None => false,
         };
         self.tick();
-        let left = self.settle() || left;
+        // ONE BURST A STEP WHERE IT LEFT WORK: the next step's first
+        // burst follows at once, and whoever steps has come round.
+        if left {
+            return true;
+        }
+        let left = self.settle();
         handled || left
     }
 
@@ -5303,12 +5314,13 @@ impl Driver {
     //   - Answers are handed to a plugin as they come, and none is held
     //     back or handed over later. What goes between the modules and
     //     the host is carried in bursts of at most the broker's most of
-    //     a pass in turns, and after a burst that left work the step
-    //     waits for nothing and gives the thread up once before the next
-    //     ([`Driver::settle`], [`Driver::step`]): a key, a terminal's
-    //     leaving, the socket and a timer are taken in between, and
-    //     nothing is paced. There, past 200 with no turn in between, each
-    //     further one is handed over 50 ms later.
+    //     a pass in turns, and a step whose burst left work waits for
+    //     nothing, gives the thread up once and is over, one burst a
+    //     step ([`Driver::settle`], [`Driver::step`]): a key, a
+    //     terminal's leaving, the socket and a timer are taken before
+    //     the next step's burst, and nothing is paced. There, past 200
+    //     with no turn in between, each further one is handed over 50 ms
+    //     later.
     //   - A command of a run stands in for a view, and ends at once where
     //     only a held subscription is left ([`Driver::not_live`]: a
     //     subscription that was sent and not yet answered is waited for;
@@ -8405,6 +8417,26 @@ pub(crate) mod tests {
         assert_eq!(pair.rounds() - before, BURST);
     }
 
+    /// A STEP WHOSE FIRST BURST LEFT WORK CARRIES THAT BURST ALONE, AND
+    /// SAYS THAT WORK IS LEFT. The next step's first burst goes on from
+    /// there, and whoever steps the driver has come round in between.
+    ///
+    /// FAULTS CAUGHT: a second burst carried in such a step (the pair
+    /// goes round twice the figure in it); the step saying only whether
+    /// it handled something (`false` here, which its caller takes for
+    /// nothing having happened).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_left_work_carries_that_burst_alone_and_says_so() {
+        let (mut driver, _plugin, _home) = a_driver("pair-step", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let pair = Pair::goes_round(&mut driver, 1, 8 * BURST);
+        // (The first burst begins with the modules' start.)
+        driver.settle();
+        let before = pair.rounds();
+        let left = driver.step(Duration::ZERO).await;
+        assert_eq!((left, pair.rounds() - before), (true, BURST));
+    }
+
     /// A PAIR THAT GOES ROUND ENDS WHERE ITS VIEW IS STARTED AGAIN: what
     /// the view that ran asked and sent is dropped with it
     /// (`Views::start`), and the plugin is asked nothing more. (A terminal
@@ -8448,8 +8480,11 @@ pub(crate) mod tests {
     /// it until it takes it ([`Driver::heard`]). A terminal takes it at
     /// each of its turns, and its turn comes after each step of the
     /// driver (`tui::App::after`): stepped and taken so here, a terminal
-    /// is never kept more than the two bursts of one step said, however
-    /// long the pair goes round.
+    /// is never kept more than one step said, however long the pair goes
+    /// round. AND ONE STEP SAYS LESS THAN TWO BURSTS: where its first
+    /// burst left work, that burst alone (so at each step of this pair
+    /// until its end); where it left none, what that carried and one
+    /// burst more, after what the step handled.
     ///
     /// FAULT CAUGHT: the count left out of `settle` (the first step
     /// carries the pair to its own end, and the terminal is kept all of

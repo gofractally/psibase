@@ -254,12 +254,13 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   said above, and given as it is after the last asking; the browser host waits for the
   head BEFORE it sends the query (on a timer too), and sends it once.
   (13) Answers are handed to a plugin as they come, and none is handed over later. What
-  goes between the modules and the host is carried at most 4096 turns at a time (the
-  broker's `MAX_IN_A_PASS`, by its name); where such a run left work, the host's own loop
-  comes round once (a key, a terminal that leaves, the event socket and a timer are taken)
-  and the next run begins at once, with no pause: nothing is refused, ended or told, and a
-  chain longer than a run arrives whole and in order. Past 200 with no turn in between,
-  the browser host hands each further one over 50 ms later.
+  goes between the modules and the host is carried at most the broker's `MAX_IN_A_PASS`
+  turns at a time. Where a step's run left work the step is over with it: the host's own
+  loop comes round (a key, a terminal that leaves, the event socket and a timer are
+  taken; each attached terminal's own turn carries one run more) and the next step's run
+  begins at once, with no pause: nothing is refused, ended or told, and a chain longer
+  than a run arrives whole and in order. Past 200 with no turn in between, the browser
+  host hands each further one over 50 ms later.
   (14) It asks in the same three ways whether a subscription ends the row and the count
   (`Driver::ends_the_record`), but at a head it asks every one it follows before any
   plugin hears of that head; the browser host asks each when its turn comes, after the
