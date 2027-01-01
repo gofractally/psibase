@@ -8,13 +8,31 @@ use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::{self, testing as broker};
-use psibase_client_plugin::Connection;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use vserver_client_plugin::__dispatcher as plugin;
 
 pub const VIEW: &str = "vserver/view";
 pub const APP: &str = "vserver";
+
+/// What a host answers `table_scan`: the page asked for, of the rows it
+/// keeps under that table, read as every table's page is read
+/// (`psibase_client_plugin::store::Store::scan`).
+fn scanned<'a>(
+    rows: impl Iterator<Item = (&'a (String, Vec<u8>), &'a Vec<u8>)>,
+    body: &[u8],
+) -> Vec<u8> {
+    let asked = psio::from_pssz::<args::table_scan>(body).unwrap();
+    let mut store = psibase_client_plugin::store::Store::default();
+    for ((table, key), value) in rows {
+        store
+            .tables
+            .entry(table.clone())
+            .or_default()
+            .insert(key.clone(), value.clone());
+    }
+    psio::to_pssz(&store.scan(&asked.table, &asked.page).unwrap())
+}
 
 thread_local! {
     static OUT: RefCell<Vec<Envelope>> = RefCell::default();
@@ -67,13 +85,9 @@ fn file(sent: Vec<Envelope>) {
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&row));
                     continue;
                 }
-                "table_range" => {
-                    broker::reply(
-                        plugin,
-                        e.request,
-                        OK,
-                        psio::to_pssz(&Connection::<Vec<u8>>::default()),
-                    );
+                "table_scan" => {
+                    let page = STORE.with(|s| scanned(s.borrow().iter(), &e.body));
+                    broker::reply(plugin, e.request, OK, page);
                     continue;
                 }
                 "table_apply" => {

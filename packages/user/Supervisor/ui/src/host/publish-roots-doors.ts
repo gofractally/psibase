@@ -49,7 +49,7 @@ const APPS_BEFORE = APPS_AFTER.map((byte, at) => (at === APPS_AFTER.length - 1 ?
  * ./publications.ts reads an app's mark by its own key too, never from a list.
  */
 const appMarks = async (chain: string, account: string) =>
-    (await marksOf(chain, account).range!({ first: MAX_PAGE, after: APPS_AFTER, last: null, before: APPS_BEFORE })).edges;
+    (await marksOf(chain, account).scan!({ first: MAX_PAGE, after: APPS_AFTER, last: null, before: APPS_BEFORE })).edges;
 /** Whether the key the chain holds (its hex, of either case, made bytes here) is `own`, the vault's bytes. */
 const sameAsChain = (own: Uint8Array, chain: string): boolean => {
     const held = bytesOfCall(chain);

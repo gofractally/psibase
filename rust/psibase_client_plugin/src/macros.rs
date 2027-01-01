@@ -112,14 +112,19 @@ macro_rules! __result {
 ///
 /// ```ignore
 /// export! {
-///     contract: 4,
+///     contract: 6,
 ///     interfaces: [api::Tag],
 ///     tables: [],
 ///     dispatch: |message| async move { api_dispatch(&Plugin, &message.method, &message.body).await },
 /// }
 /// ```
 ///
-/// Without `contract` a module is of [`CONTRACT`](crate::CONTRACT).
+/// Without `contract` a module is of [`CONTRACT`](crate::CONTRACT). The
+/// number written is [`CONTRACT_STREAMS`](crate::CONTRACT_STREAMS), as a
+/// literal: any other number does not compile, so a source written for an
+/// older contract is not built as a module of this one by being built
+/// again. (`contract: 6` with one of the three parts missing or out of
+/// place does not compile either, and is told so: not told its number.)
 #[macro_export]
 macro_rules! export {
     (
@@ -139,7 +144,7 @@ macro_rules! export {
         }
     };
     (
-        contract: 4,
+        contract: 6,
         interfaces: [$($interface:ty),* $(,)?],
         tables: [$($table:ty),* $(,)?],
         dispatch: $dispatch:expr $(,)?
@@ -159,6 +164,30 @@ macro_rules! export {
             tables: [$($table),*],
         }
     };
+    // `contract: 6` is said and what follows it is not the three parts:
+    // the number is right, so the words are about the rest. (Without this
+    // arm such a source fell to the next one and was told to write the
+    // `contract: 6` it has.)
+    (
+        contract: 6,
+        $($rest:tt)*
+    ) => {
+        ::core::compile_error!(
+            "export!: `contract: 6` is right; after it come `interfaces: [..]`, \
+             `tables: [..]` and `dispatch: ..`, each once and in that order, and \
+             one of them is missing, misspelled or out of place"
+        );
+    };
+    (
+        contract: $other:literal,
+        $($rest:tt)*
+    ) => {
+        ::core::compile_error!(
+            "export!: a module that answers more than once says `contract: 6` \
+             (psibase_client_plugin::CONTRACT_STREAMS); no other number is a \
+             contract of this library, and a module that does not names none"
+        );
+    };
 }
 
 #[doc(hidden)]
@@ -171,6 +200,17 @@ macro_rules! __export_rest {
     ) => {
         /// The contract this module is of: what its export `contract` says.
         pub const __CONTRACT: u32 = $contract;
+
+        /// What the export `contract` answers: the module's own number,
+        /// or the one THIS BUILD says in its place
+        /// (`PSIBASE_CLIENT_CONTRACT`, for the test of a client refusing
+        /// a module it does not know). Worked out as the module is built:
+        /// an override that is no number, or is 5 or 6, does not compile
+        /// (see `__said_contract`).
+        pub const __CONTRACT_SAID: u32 = $crate::__said_contract(
+            __CONTRACT,
+            ::core::option_env!("PSIBASE_CLIENT_CONTRACT"),
+        );
 
         /// The packed schema: the interfaces with their argument lists, and
         /// the tables' row types as `table.<Name>`.
@@ -211,12 +251,7 @@ macro_rules! __export_rest {
         #[cfg(target_arch = "wasm32")]
         #[no_mangle]
         pub extern "C" fn contract() -> u32 {
-            // (A build may say another number, for the test of a client
-            // refusing a module it does not know: PSIBASE_CLIENT_CONTRACT.)
-            match ::core::option_env!("PSIBASE_CLIENT_CONTRACT") {
-                ::core::option::Option::Some(text) => text.parse().unwrap_or(__CONTRACT),
-                ::core::option::Option::None => __CONTRACT,
-            }
+            __CONTRACT_SAID
         }
 
         #[cfg(target_arch = "wasm32")]

@@ -99,8 +99,9 @@ use std::collections::{HashMap, VecDeque};
 /// How long a module may take to answer another.
 pub const REQUEST_TIMEOUT_MS: u64 = 120_000;
 
-/// The most actions of one transaction.
-pub const MAX_ACTIONS: usize = 64;
+/// The most actions of one transaction: the plugin library's figure,
+/// stated there once.
+pub use psibase_client_plugin::host::MAX_ACTIONS;
 
 /// How long the fuel app's plugin has to say what it adds to a transaction
 /// before the transaction goes on without it.
@@ -293,6 +294,34 @@ pub const PRESENT: &str = "present";
 pub const CANCELLED: &str = "cancelled";
 pub const DISMISS: &str = "dismiss";
 
+/// Why a request or a notification whose envelope lends accounts
+/// (`Envelope::lends`) is refused: the rule the member stands for is not
+/// carried here. An envelope that has it is delivered to nobody; read and
+/// passed by, the list would drop unseen and the plugin asked would act
+/// without what the asker meant to lend.
+pub const LENDS_NOT_BUILT: &str =
+    "a request that lends accounts is refused: this client does not carry what is lent";
+
+/// The call by which a client asks the plugin of a sign-in service its
+/// last say over a transaction (the plugin library's `signin`). The
+/// client alone asks it: a module's request or notification by this name
+/// is delivered to nobody, whoever it is for.
+pub const LAST_SAY: &str = "last_say";
+/// Why a module's [`LAST_SAY`] is refused.
+pub const LAST_SAY_IS_THE_CLIENTS: &str =
+    "last_say: only the client asks a sign-in service its last say, and this client does not ask it";
+
+/// The host calls by which an app's stored actions are shown by the apps
+/// that own them (the plugin library's `host::show`, `host::shown`). No
+/// host is handed either: a plugin is answered what a host without the
+/// call answers (`Error::unknown_method`).
+pub const SHOW: &str = "show";
+pub const SHOWN: &str = "shown";
+/// The name of what a client asks its host before it asks a sign-in
+/// service its last say: who signs for an account. No module asks it: one
+/// that does is answered as for [`SHOW`], and no host is handed it.
+pub const WHO_SIGNS: &str = "who_signs";
+
 /// The host call (a notification) by which a broker that cannot load a
 /// plugin itself ([`Broker::set_host_loads`]) asks its host to add the fuel
 /// app's client plugin, and the plugins that one calls, before a
@@ -319,6 +348,97 @@ pub const LOAD_PLUGIN: &str = "load_plugin";
 /// One more is refused: a module cannot have the broker keep without end
 /// what it sends to names that are being looked for.
 pub const MAX_LOAD_WAITS: usize = 64;
+/// THE MOST MESSAGES OF A KIND A MODULE IS HANDED IN ONE PASS. A pass is
+/// one call of [`Broker::pump`]: the messages modules send each other
+/// until every module waits for the client. The broker keeps TWO COUNTS an
+/// address (an app's plugin and its view each have their own), each from
+/// nothing at each pass, each with this one figure:
+///   - BEGUN: what others begin for it, a request or a notification;
+///   - ANSWERED: what answers a call of its own, an envelope with
+///     `in_reply_to` (an answer, a failure, an item of a stream, the
+///     host's `held`).
+/// What the host hands a module between two passes is in neither. One more
+/// than the figure of either is not delivered:
+///   - past BEGUN, THE MODULE THE MESSAGE WAS FOR IS NOT ENDED: a REQUEST
+///     is refused to its sender in words, and a NOTIFICATION is not
+///     delivered, which the log says with both addresses. Only a module
+///     that sent the notification to itself is ended: that is its own
+///     doing. The module goes on and is still handed the answers to its
+///     own calls. One thing it has open fails then: a request that waited
+///     for a person's decision is handed to the plugin once more when the
+///     plugin says the decision is made ([`Broker::end_presentation`]);
+///     that delivery is of BEGUN, and past the figure the request is
+///     failed to its requester in the words of a refused request;
+///   - past ANSWERED, the module is ended, as a failed delivery ends it.
+///     The refusal a sender is handed is an answer to its own call, and is
+///     counted as one.
+/// WHAT FILLS ANSWERED: every answer the module is handed in the pass,
+/// whatever its call was made for and however many answers one call has.
+/// So other modules can fill it, and have the module ended, in three ways:
+///   - BY THE REQUESTS THEY SEND IT, where the module makes calls to serve
+///     a request. A call that counts is one to another module, or a host
+///     call the broker answers itself inside the pass: one it refuses,
+///     `dismiss`, and a transaction's calls but for those that wait for a
+///     host (the ones that submit it, and `tx_prove` while the host has
+///     not said which verify services are the app's). What a host answers
+///     comes between passes and is in neither count. A module that makes
+///     at most one such call for each request it serves, each answered
+///     once, and has no other call answered in that pass, is not ended by
+///     the requests it is sent: at most the figure of requests are handed
+///     on, and they draw at most the figure of answers. A module that
+///     makes k such calls for each request it serves can be ended by a
+///     sender of more than the figure / k requests in one pass, where the
+///     answers come in that pass;
+///   - BY THE ITEMS OF A STREAM: each item is an answer, so a module whose
+///     one call is answered with more than the figure of items in one pass
+///     is ended by the module it asked;
+///   - BY `held`: it is said once for each time a request comes to wait
+///     for a person's decision, to the requester of that request and to
+///     the requester of each request above it that is not held already
+///     (`hold`). A callee's `present`, its `needs-user` refusal and its
+///     `dismiss` are all handled inside the pass, so one call can be
+///     answered `held` and then its answer in one pass, two of the count:
+///     a module that makes one call for each request it serves can so be
+///     ended by a sender of more than half the figure of requests in one
+///     pass, where its callee holds each. And a request above is said
+///     `held` anew for each request below it that comes to wait after its
+///     last hold ended.
+/// A module that was ended so is not started again in that pass, and none
+/// is started at an address whose BEGUN is at the figure: its login could
+/// not be handed. So a pass ends whatever modules send each other. A
+/// module need not be built on the library, so the broker's check is the
+/// check.
+pub const MAX_IN_A_PASS: u32 = 4096;
+
+/// What the broker counts while a pass runs, by address
+/// ([`MAX_IN_A_PASS`]).
+#[derive(Default)]
+struct Pass {
+    /// What others began for the address: requests and notifications.
+    begun: HashMap<String, u32>,
+    /// What answered the address's own calls: envelopes with
+    /// `in_reply_to`.
+    answered: HashMap<String, u32>,
+    /// The addresses whose module was ended for this pass.
+    stopped: std::collections::HashSet<String>,
+}
+
+/// What the sender of a request for `to` is told where `to` had its most
+/// of what others begin for it in this pass, or was ended for the pass
+/// ([`MAX_IN_A_PASS`]).
+fn no_more_requests(to: &str) -> String {
+    failure(
+        kind::HOST,
+        format!("{to} takes no more requests in this pass: {MAX_IN_A_PASS} messages were for it"),
+    )
+}
+
+/// The log's line for a notification of `from`'s that was not delivered:
+/// `to` had its most of what others begin for it in this pass, or was
+/// ended for the pass ([`MAX_IN_A_PASS`]).
+fn not_delivered(from: &str, to: &str) -> String {
+    format!("{from} to {to}: not delivered: {MAX_IN_A_PASS} messages were for {to} in this pass")
+}
 
 /// An app's view to bring to the front, and on whose account. Everything
 /// but `route` and `request` is the broker's word, not the plugin's.
@@ -780,6 +900,10 @@ pub struct Broker {
     next_instance: u64,
     /// (sender's address, what it sent)
     queue: VecDeque<(String, Envelope)>,
+    /// While a pass runs ([`Broker::pump`]): what each address was handed
+    /// in it ([`MAX_IN_A_PASS`]). None between passes: what the host hands
+    /// a module then is not counted.
+    pass: Option<Pass>,
     host_calls: Vec<HostCall>,
     outside: Vec<Outside>,
     /// Apps for which events to views also go outside (`psicl call` is the view).
@@ -862,6 +986,7 @@ impl Broker {
             next_id: 0,
             next_instance: 0,
             queue: VecDeque::new(),
+            pass: None,
             host_calls: Vec::new(),
             outside: Vec::new(),
             listening: Vec::new(),
@@ -1541,14 +1666,105 @@ impl Broker {
         );
     }
 
-    /// Delivers to a member and queues what it sends in turn.
-    fn hand(&mut self, address: &str, envelope: Envelope) {
+    /// Counts one more message for `address` in the pass that runs, where
+    /// one runs: an answer to a call of its own (`answer`), or what another
+    /// begins for it. False, and nothing is counted, where the address had
+    /// its most of that kind ([`MAX_IN_A_PASS`]).
+    fn counted(&mut self, address: &str, answer: bool) -> bool {
+        let Some(pass) = self.pass.as_mut() else {
+            return true;
+        };
+        let count = match answer {
+            true => &mut pass.answered,
+            false => &mut pass.begun,
+        };
+        match count.get_mut(address) {
+            Some(handed) if *handed >= MAX_IN_A_PASS => false,
+            Some(handed) => {
+                *handed += 1;
+                true
+            }
+            None => {
+                count.insert(address.to_string(), 1);
+                true
+            }
+        }
+    }
+
+    /// Whether no module is started at `address` in the pass that runs:
+    /// its module was ended for this pass, or the address had its most of
+    /// what others begin for it, so that a new start's login could not be
+    /// handed.
+    fn not_started_in_this_pass(&self, address: &str) -> bool {
+        self.pass.as_ref().map_or(false, |pass| {
+            pass.stopped.contains(address)
+                || pass
+                    .begun
+                    .get(address)
+                    .map_or(false, |handed| *handed >= MAX_IN_A_PASS)
+        })
+    }
+
+    /// `envelope` is one more message of its kind for the module at
+    /// `address` in this pass ([`MAX_IN_A_PASS`]): it is not delivered.
+    fn one_more(&mut self, address: &str, envelope: Envelope) {
+        // An answer to a call of its own: the module is ended.
+        if envelope.in_reply_to.is_some() {
+            return self.stop_for_the_pass(address);
+        }
+        // A request: refused to its sender in words. The module goes on.
+        if envelope.request != 0 {
+            return self.fail(envelope.request, &no_more_requests(address));
+        }
+        // A notification: the log says so, and the module goes on. One it
+        // sent to itself ends it.
+        self.log.push(not_delivered(&envelope.from, address));
+        if envelope.from == address {
+            self.stop_for_the_pass(address);
+        }
+    }
+
+    /// Ends the module at `address` for this pass, as after a failed
+    /// delivery: more than a pass hands a module answered its own calls,
+    /// or it sent itself more than a pass hands it ([`MAX_IN_A_PASS`]).
+    fn stop_for_the_pass(&mut self, address: &str) {
         let Some(member) = self.members.get_mut(address) else {
+            return;
+        };
+        member.dead = true;
+        if let Some(pass) = self.pass.as_mut() {
+            pass.stopped.insert(address.to_string());
+        }
+        self.log.push(format!(
+            "{address} stopped: more than {MAX_IN_A_PASS} messages were for it in one pass"
+        ));
+        self.end_instance(
+            address,
+            &failure(
+                kind::INSTANCE_ENDED,
+                format!(
+                    "the module was stopped: more than {MAX_IN_A_PASS} messages were for it in one pass"
+                ),
+            ),
+        );
+    }
+
+    /// Delivers to a member and queues what it sends in turn. In a pass a
+    /// member is handed at most [`MAX_IN_A_PASS`] answers to its own calls
+    /// and, apart, as many of what others begin for it.
+    fn hand(&mut self, address: &str, envelope: Envelope) {
+        let Some(member) = self.members.get(address) else {
             return;
         };
         if member.dead || member.instance != envelope.instance {
             return;
         }
+        if !self.counted(address, envelope.in_reply_to.is_some()) {
+            return self.one_more(address, envelope);
+        }
+        let Some(member) = self.members.get_mut(address) else {
+            return;
+        };
         match member.module.deliver(&envelope) {
             Ok(sent) => {
                 for out in sent {
@@ -1587,14 +1803,61 @@ impl Broker {
     /// as the app's own view). Its reply comes out of [`Broker::take_outside`]
     /// with `in_reply_to` the number returned here.
     pub fn request_as(&mut self, from: &str, to: &str, method: &str, body: Vec<u8>) -> u64 {
+        self.request_as_sent(
+            from,
+            Envelope {
+                to: to.to_string(),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+        )
+    }
+
+    /// [`Broker::request_as`] for a requester that hands on WHAT A MODULE
+    /// OF ITS OWN SENT (a host that runs its terminals' views outside the
+    /// broker): `sent` is that module's envelope. Whom it is for, its
+    /// method, its body AND EVERYTHING ELSE A MODULE WRITES ON A REQUEST
+    /// (the accounts it lends) go in as the module wrote them, so the one
+    /// look at them is the look every member's envelope gets
+    /// ([`LENDS_NOT_BUILT`]): a host that passed on the address, the method
+    /// and the body alone would drop the rest unseen. What the broker
+    /// writes is written here whatever the module put there: the number,
+    /// and nothing of whose start it is, whom it answers, whom it is from,
+    /// what it is served for or where its chain began.
+    ///
+    /// EVERY MEMBER OF AN ENVELOPE IS NAMED HERE, where `sent` is taken
+    /// apart and where what goes on is built, and none is passed by `..`:
+    /// a member the library adds to an envelope does not compile here
+    /// until this function says which side writes it.
+    pub fn request_as_sent(&mut self, from: &str, sent: Envelope) -> u64 {
         self.next_id += 1;
         let local = self.next_id;
-        let envelope = Envelope {
-            request: local,
-            to: to.to_string(),
-            method: method.to_string(),
+        let Envelope {
+            // The module's, as it wrote them.
+            to,
+            method,
             body,
-            ..Envelope::default()
+            lends,
+            // The broker's: what the module put there is read by nobody.
+            instance: _,
+            request: _,
+            in_reply_to: _,
+            from: _,
+            on_behalf_of: _,
+            origin: _,
+        } = sent;
+        let envelope = Envelope {
+            instance: 0,
+            request: local,
+            in_reply_to: None,
+            from: String::new(),
+            to,
+            method,
+            body,
+            on_behalf_of: None,
+            origin: None,
+            lends,
         };
         self.route_request(
             from,
@@ -1818,6 +2081,12 @@ impl Broker {
     /// decision may take, and each requester that is a module is told
     /// (`held`), so that its own clock stops too. They are timed again
     /// when the presentation ends ([`Broker::end_presentation`]).
+    ///
+    /// `held` IS SAID ONCE FOR EACH TIME A REQUEST COMES TO WAIT: a
+    /// requester whose request is held already is not told again, however
+    /// often the callee refuses, and whatever else below it comes to wait
+    /// meanwhile. A request that went on (`unhold`) and comes to wait
+    /// anew is said `held` anew.
     fn hold(&mut self, id: u64, deadline: u64) {
         let mut at = Some(id);
         let mut told = Vec::new();
@@ -1828,12 +2097,13 @@ impl Broker {
             if pending.deadline != 0 {
                 pending.deadline = pending.deadline.max(deadline);
             }
-            pending.held = true;
-            told.push((
-                pending.requester.clone(),
-                pending.requester_instance,
-                pending.local,
-            ));
+            if !std::mem::replace(&mut pending.held, true) {
+                told.push((
+                    pending.requester.clone(),
+                    pending.requester_instance,
+                    pending.local,
+                ));
+            }
             at = pending.parent;
         }
         for (requester, instance, local) in told {
@@ -1954,6 +2224,16 @@ impl Broker {
         instance: u64,
         envelope: Envelope,
     ) {
+        // AN ENVELOPE THAT LENDS IS DELIVERED TO NOBODY, whoever it is for:
+        // every envelope a module is handed is built here afresh and lends
+        // nothing, so one that was only read would lose its list unseen.
+        if envelope.lends.is_some() {
+            return self.refuse(sender, instance, &envelope, LENDS_NOT_BUILT);
+        }
+        // AND SO IS A MODULE'S `last_say`: the client alone asks it.
+        if envelope.method == LAST_SAY {
+            return self.refuse(sender, instance, &envelope, LAST_SAY_IS_THE_CLIENTS);
+        }
         // On whose behalf: a view's requests are its own app's; a plugin's
         // are whoever's the request it is serving was.
         let origin = match kind {
@@ -2141,15 +2421,26 @@ impl Broker {
                 }
                 return;
             }
+            // SHOWING STORED ACTIONS IS NOT CARRIED HERE, AND WHO SIGNS IS
+            // NO MODULE'S TO ASK. A module that asks either is answered
+            // what a host without the call answers, in the plugin library's
+            // words for it, and no host is handed it: so every host answers
+            // the same.
+            // (A notification is under no number, and nobody is answered:
+            // `fail` does nothing for a number that is not an open call.)
+            if matches!(call.method.as_str(), SHOW | SHOWN | WHO_SIGNS) {
+                self.counters.refused += 1;
+                let why = psibase_client_plugin::Error::unknown_method(&call.method);
+                self.fail(call.id, why.message());
+                return;
+            }
             // A TABLE CALL IS READ HERE, ONCE, FOR EVERY HOST, and held to
             // the mosts of table_bounds.rs. One that is over a most, or
             // that does not read as the call, is refused to the module in
             // words; no host is handed it, so nothing of it is written.
             if let Some(why) = crate::table_bounds::refusal(&call.method, &call.body) {
                 self.counters.refused += 1;
-                if !call.notification {
-                    self.fail(call.id, &failure(kind::HOST, why));
-                }
+                self.fail(call.id, &failure(kind::HOST, why));
                 return;
             }
             self.host_calls.push(call);
@@ -2236,6 +2527,17 @@ impl Broker {
                     &format!("{to:?} is not an account's name"),
                 );
             }
+            // No module is started in this pass where one was ended for
+            // it, or where the address had its most of what others begin
+            // for it ([`MAX_IN_A_PASS`]): what is for it is one more, and
+            // nothing is loaded.
+            if self.not_started_in_this_pass(&to) {
+                if envelope.request == 0 {
+                    self.log.push(not_delivered(sender, &to));
+                    return;
+                }
+                return self.refuse(sender, instance, &envelope, &no_more_requests(&to));
+            }
             // A host that adds plugins in its own time is asked, and the call waits
             // (`set_host_loads_plugins`). Only for an app nothing was ever started
             // for: a plugin that stopped is not started again by being addressed.
@@ -2301,6 +2603,9 @@ impl Broker {
             body: envelope.body,
             on_behalf_of: None,
             origin: Some(origin),
+            // Never delivered: a request that lends is refused where it
+            // comes in (`LENDS_NOT_BUILT`).
+            lends: None,
         };
         self.hand(&to, delivered);
     }
@@ -2425,6 +2730,7 @@ impl Broker {
                         body,
                         on_behalf_of: None,
                         origin: Some(pending.origin.clone()),
+                        lends: None,
                     });
                 }
             }
@@ -3292,6 +3598,12 @@ impl Broker {
             return None;
         }
         if !self.has(&fuel) {
+            // Its plugin is not started in this pass where it was ended
+            // for it, or had its most of what others begin for it
+            // ([`MAX_IN_A_PASS`]): the transaction goes on as it was.
+            if self.not_started_in_this_pass(&fuel) {
+                return Some(wait);
+            }
             let loaded = match self.loader.as_mut() {
                 Some(loader) => loader(&fuel),
                 None => Err(anyhow::anyhow!("no client plugin {fuel}")),
@@ -3366,6 +3678,7 @@ impl Broker {
             body: psio::to_pssz(&()),
             on_behalf_of: None,
             origin: Some(fuel.clone()),
+            lends: None,
         };
         self.hand(&fuel, envelope);
         None
@@ -3920,7 +4233,13 @@ impl Broker {
 
     /// Carries messages until every module waits. Returns the calls to the
     /// host's services that came up.
+    ///
+    /// ONE CALL IS ONE PASS, and it ends whatever modules send each other:
+    /// in a pass a module is handed at most [`MAX_IN_A_PASS`] answers to
+    /// its own calls and as many of what others begin for it, each counted
+    /// from nothing at each call.
     pub fn pump(&mut self) -> Vec<HostCall> {
+        self.pass = Some(Pass::default());
         while let Some((sender, envelope)) = self.queue.pop_front() {
             let Some(member) = self.members.get(&sender) else {
                 continue;
@@ -3936,6 +4255,7 @@ impl Broker {
                 None => self.route_request(&sender, app, kind, instance, envelope),
             }
         }
+        self.pass = None;
         self.sweep_transactions();
         let pending = &self.pending;
         self.submits.retain(|id, _| pending.contains_key(id));
@@ -8943,11 +9263,12 @@ mod tests {
     /// A TABLE CALL IS HELD TO ITS MOSTS BEFORE ANY HOST IS HANDED IT. Of
     /// the calls a plugin makes in one turn the host is handed the one that
     /// is exactly at a most, as the plugin packed it, and nothing of the
-    /// others: so nothing of them is written. A group with a row one byte
-    /// over is refused to the plugin in the most's words; a call whose bytes
-    /// are no record of it is refused in words too; a notification over a
-    /// most is answered nothing. Each of the three is counted. (Each most
-    /// by itself: table_bounds.rs.)
+    /// others: so nothing of them is written. A group whose table's name
+    /// is one byte over is refused to the plugin in the most's words; a
+    /// call whose bytes are no record of it is refused in words too; a
+    /// notification over a most is answered nothing. Each of the three is
+    /// counted. The call handed on is at two mosts: its table's name, and
+    /// its row. (Each most by itself: table_bounds.rs.)
     #[test]
     fn a_table_call_over_a_most_or_that_does_not_read_is_refused_and_no_host_is_handed_it() {
         let mut broker = Broker::new("alice", "c");
@@ -8955,12 +9276,14 @@ mod tests {
         broker.add_plugin("tokens", Box::new(tokens.clone()));
         broker.pump();
         let before = broker.counters.refused;
-        let a_row_of = |len: usize| {
+        // A row of exactly a row's most, in a table whose name is `name`
+        // bytes.
+        let a_row_in = |name: usize| {
             psio::to_pssz(&args::table_apply {
                 writes: vec![psibase_client_plugin::store::Write {
-                    table: "t".to_string(),
+                    table: "t".repeat(name),
                     key: vec![7],
-                    value: Some(vec![0xcd; len]),
+                    value: Some(vec![0xcd; 8 << 20]),
                     check: false,
                     expect: None,
                 }],
@@ -8973,11 +9296,11 @@ mod tests {
             body,
             ..Envelope::default()
         };
-        let at_the_most = a_row_of(8 << 20);
-        tokens.send_next(to_host("table_apply", 5, a_row_of((8 << 20) + 1)));
+        let at_the_most = a_row_in(64);
+        tokens.send_next(to_host("table_apply", 5, a_row_in(65)));
         tokens.send_next(to_host("table_apply", 6, at_the_most.clone()));
         tokens.send_next(to_host("table_get", 7, vec![7]));
-        tokens.send_next(to_host("table_apply", 0, a_row_of((8 << 20) + 1)));
+        tokens.send_next(to_host("table_apply", 0, a_row_in(65)));
         let calls = poke(&mut broker, "tokens");
         assert_eq!(
             (
@@ -8993,13 +9316,339 @@ mod tests {
                 vec![("table_apply", true)],
                 (
                     ERROR.to_string(),
-                    "host: table_apply: a row is at most 8388608 bytes".to_string()
+                    "host: table_apply: a table's name is at most 64 bytes".to_string()
                 ),
                 (
                     ERROR.to_string(),
                     "host: table_get: unreadable arguments".to_string()
                 ),
                 3,
+            )
+        );
+    }
+
+    /// AN ENVELOPE THAT LENDS REACHES NOBODY. Of two requests a plugin
+    /// sends another app's plugin, alike but for the list, the one that
+    /// lends nothing is delivered (and what is delivered lends nothing)
+    /// and the one that lends is answered the words; so is a host call
+    /// that lends, which no host is handed; a notification that lends is
+    /// answered nothing. Each of the three is counted.
+    #[test]
+    fn a_request_that_lends_is_refused_in_words_and_reaches_neither_a_plugin_nor_a_host() {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, shop) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.pump();
+        let before = (broker.counters.refused, shop.seen().len());
+        let lends = Some(vec![account("alice")]);
+        tokens.send_next(request("shop", "price", 5));
+        tokens.send_next(Envelope {
+            lends: lends.clone(),
+            ..request("shop", "price", 6)
+        });
+        tokens.send_next(Envelope {
+            lends: lends.clone(),
+            ..host_request("table_get", 7, a_get(), 0)
+        });
+        tokens.send_next(Envelope {
+            lends,
+            ..host_request("sleep", 0, vec![], 0)
+        });
+        let calls = poke(&mut broker, "tokens");
+        let words =
+            "a request that lends accounts is refused: this client does not carry what is lent";
+        assert_eq!(
+            (
+                shop.seen()[before.1..]
+                    .iter()
+                    .map(|e| (e.method.as_str(), e.lends.clone()))
+                    .collect::<Vec<_>>(),
+                said(&tokens, 6),
+                said(&tokens, 7),
+                calls.len(),
+                broker.counters.refused - before.0,
+            ),
+            (
+                vec![("price", None)],
+                (ERROR.to_string(), words.to_string()),
+                (ERROR.to_string(), words.to_string()),
+                0,
+                3,
+            )
+        );
+    }
+
+    /// A REPLY LENDS NOTHING, WHATEVER IT CARRIES: the envelope an asker is
+    /// handed is the broker's own, with the answer's method and body and
+    /// no list. A plugin answers another's request with an envelope that
+    /// names an account to lend: the asker is handed that one answer, as
+    /// it would be without the list, and no list with it.
+    #[test]
+    fn a_reply_that_carries_a_list_is_handed_on_as_the_answer_it_is_and_without_the_list() {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, shop) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.pump();
+        tokens.send_next(request("shop", "price", 5));
+        poke(&mut broker, "tokens");
+        let asked = shop.seen().last().expect("the request").request;
+        shop.send_next(Envelope {
+            lends: Some(vec![account("alice")]),
+            ..item(asked, OK, &[9])
+        });
+        poke(&mut broker, "shop");
+        let answers: Vec<(String, Vec<u8>, Option<Vec<AccountNumber>>)> = tokens
+            .seen()
+            .into_iter()
+            .filter(|e| e.in_reply_to == Some(5))
+            .map(|e| (e.method, e.body, e.lends))
+            .collect();
+        assert_eq!(answers, vec![(OK.to_string(), vec![9], None)]);
+    }
+
+    /// WHAT A PLUGIN IS HANDED OF A VIEW RUN OUTSIDE THE BROKER IS THE
+    /// BROKER'S OWN, WHATEVER THE VIEW PUT THERE. Another app's plugin
+    /// serves an open request. A view sends its own app's plugin an
+    /// envelope in which every member the broker writes carries a value
+    /// of that other app's: its plugin's start, the open request as what
+    /// it answers and as what it is served for, the other plugin's
+    /// address, the other app as where the chain began; and a number of
+    /// the view's own. The plugin is handed the request for its own start,
+    /// as its own app's view's, of its own app's origin, answering nothing
+    /// and served for nothing; and its answer comes out for the view under
+    /// the number the broker returned, which is not the view's.
+    #[test]
+    fn what_a_plugin_is_handed_of_a_view_run_outside_the_broker_is_the_brokers_own_whatever_the_view_put_there(
+    ) {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, shop) = (Fake::default(), Fake::echo());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        // The other app's plugin serves a request, which stays open.
+        broker.request_as("tokens/view", "tokens", "hold", vec![1]);
+        broker.pump();
+        let (another_start, open) = (tokens.last().instance, tokens.last().request);
+        let before = shop.seen().len();
+        let local = broker.request_as_sent(
+            "shop/view",
+            Envelope {
+                instance: another_start,
+                request: 99,
+                in_reply_to: Some(open),
+                from: "tokens".to_string(),
+                to: "shop".to_string(),
+                method: "list".to_string(),
+                body: vec![7],
+                on_behalf_of: Some(open),
+                origin: Some("tokens".to_string()),
+                lends: None,
+            },
+        );
+        broker.pump();
+        assert_eq!(
+            (
+                shop.seen()[before..]
+                    .iter()
+                    .map(|e| (
+                        e.instance,
+                        e.in_reply_to,
+                        e.from.clone(),
+                        e.to.clone(),
+                        e.method.clone(),
+                        e.body.clone(),
+                        e.on_behalf_of,
+                        e.origin.clone(),
+                        e.lends.clone(),
+                    ))
+                    .collect::<Vec<_>>(),
+                broker
+                    .take_outside()
+                    .into_iter()
+                    .map(|o| (o.to, o.from, o.in_reply_to, o.method, o.body))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                vec![(
+                    broker.instance_of("shop").unwrap(),
+                    None,
+                    "shop/view".to_string(),
+                    "shop".to_string(),
+                    "list".to_string(),
+                    vec![7],
+                    None,
+                    Some("shop".to_string()),
+                    None,
+                )],
+                vec![(
+                    "shop/view".to_string(),
+                    "shop".to_string(),
+                    Some(local),
+                    OK.to_string(),
+                    vec![7],
+                )],
+            )
+        );
+    }
+
+    /// A MODULE'S REQUEST NAMED `last_say` IS DELIVERED TO NOBODY: the
+    /// client alone asks a sign-in service its last say. A plugin that
+    /// asks another app's plugin by that name is answered the words and
+    /// the plugin it named is handed nothing, where the same request by
+    /// another name is delivered.
+    #[test]
+    fn a_modules_request_named_last_say_is_answered_the_words_and_the_plugin_it_names_is_handed_nothing(
+    ) {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, signer) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("auth-sig", Box::new(signer.clone()));
+        broker.pump();
+        let before = (broker.counters.refused, signer.seen().len());
+        tokens.send_next(request("auth-sig", "last_say", 5));
+        tokens.send_next(request("auth-sig", "keys", 6));
+        poke(&mut broker, "tokens");
+        assert_eq!(
+            (
+                signer.seen()[before.1..]
+                    .iter()
+                    .map(|e| e.method.clone())
+                    .collect::<Vec<_>>(),
+                said(&tokens, 5),
+                broker.counters.refused - before.0,
+            ),
+            (
+                vec!["keys".to_string()],
+                (
+                    ERROR.to_string(),
+                    "last_say: only the client asks a sign-in service its last say, and this client does not ask it"
+                        .to_string()
+                ),
+                1,
+            )
+        );
+    }
+
+    /// AND SO IS A NOTIFICATION BY THAT NAME: an app's own view, whose
+    /// notifications its plugin is handed, is not handed this one. It is
+    /// counted and the log says why; nobody is answered.
+    #[test]
+    fn a_modules_notification_named_last_say_is_delivered_to_nobody() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, signer) = (Fake::default(), Fake::default());
+        broker.add_plugin("auth-sig", Box::new(signer.clone()));
+        broker.pump();
+        let before = (broker.counters.refused, signer.seen().len());
+        view.send_next(request("auth-sig", "last_say", 0));
+        view.send_next(request("auth-sig", "changed", 0));
+        broker.add_view("auth-sig", Box::new(view.clone()));
+        broker.pump();
+        assert_eq!(
+            (
+                signer.seen()[before.1..]
+                    .iter()
+                    .map(|e| e.method.clone())
+                    .collect::<Vec<_>>(),
+                broker
+                    .log
+                    .iter()
+                    .filter(|line| line.contains("refused"))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                broker.counters.refused - before.0,
+            ),
+            (
+                vec!["changed".to_string()],
+                vec![
+                    "auth-sig/view: last_say to auth-sig refused: last_say: only the client asks a sign-in service its last say, and this client does not ask it"
+                        .to_string()
+                ],
+                1,
+            )
+        );
+    }
+
+    /// SHOWING STORED ACTIONS: a plugin that asks the host to show, or
+    /// what it is to show, is answered what a host without the call
+    /// answers, in the plugin library's words for it (so the plugin reads
+    /// it as "this host has no such call"), and no host is handed either
+    /// call. A notification by the name is answered nothing. Each is
+    /// counted.
+    #[test]
+    fn show_and_shown_are_answered_as_by_a_host_without_them_and_no_host_is_handed_either() {
+        let mut broker = Broker::new("alice", "c");
+        let tokens = Fake::default();
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.pump();
+        let before = broker.counters.refused;
+        let shown: Vec<psibase_client_plugin::host::Stored> = Vec::new();
+        tokens.send_next(host_request("show", 5, psio::to_pssz(&(shown,)), 0));
+        tokens.send_next(host_request("shown", 6, psio::to_pssz(&()), 0));
+        tokens.send_next(host_request("show", 0, vec![], 0));
+        tokens.send_next(host_request("table_get", 7, a_get(), 0));
+        let calls = poke(&mut broker, "tokens");
+        let unknown = |method: &str| {
+            let (kind, words) = said(&tokens, if method == "show" { 5 } else { 6 });
+            (
+                kind,
+                words.clone(),
+                psibase_client_plugin::Error::new(words).is_unknown_method(),
+            )
+        };
+        assert_eq!(
+            (
+                calls
+                    .iter()
+                    .map(|call| call.method.as_str())
+                    .collect::<Vec<_>>(),
+                unknown("show"),
+                unknown("shown"),
+                broker.counters.refused - before,
+            ),
+            (
+                vec!["table_get"],
+                (ERROR.to_string(), "no such method: show".to_string(), true),
+                (ERROR.to_string(), "no such method: shown".to_string(), true),
+                3,
+            )
+        );
+    }
+
+    /// WHO SIGNS is the name of what a client itself asks its host for the
+    /// last say. A plugin's host call by the name is answered what a host
+    /// without the call answers, in the plugin library's words for it, and
+    /// no host is handed it; a notification by the name is answered
+    /// nothing. Each is counted.
+    #[test]
+    fn a_modules_who_signs_is_answered_as_by_a_host_without_it_and_no_host_is_handed_it() {
+        let mut broker = Broker::new("alice", "c");
+        let tokens = Fake::default();
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.pump();
+        let before = broker.counters.refused;
+        tokens.send_next(host_request("who_signs", 5, vec![7], 0));
+        tokens.send_next(host_request("who_signs", 0, vec![7], 0));
+        tokens.send_next(host_request("table_get", 7, a_get(), 0));
+        let calls = poke(&mut broker, "tokens");
+        let (kind, words) = said(&tokens, 5);
+        assert_eq!(
+            (
+                calls
+                    .iter()
+                    .map(|call| call.method.as_str())
+                    .collect::<Vec<_>>(),
+                kind,
+                psibase_client_plugin::Error::new(words.clone()).is_unknown_method(),
+                words,
+                broker.counters.refused - before,
+            ),
+            (
+                vec!["table_get"],
+                ERROR.to_string(),
+                true,
+                "no such method: who_signs".to_string(),
+                2,
             )
         );
     }
@@ -11640,6 +12289,69 @@ mod tests {
         vserver.0.borrow_mut().trap = true;
         let (_view, _tokens, calls) = a_send(&mut broker);
         assert_eq!(submitted(&calls[0]), ["tokens.transfer"]);
+    }
+
+    /// THE FUEL APP'S PLUGIN, STOPPED FOR A PASS, IS NOT STARTED AGAIN IN
+    /// THAT PASS ([`MAX_IN_A_PASS`]), where the host starts a plugin when
+    /// it is needed. It sends itself one notification more than a pass
+    /// hands it and is ended; the wallet submits in the same pass. Nothing
+    /// is loaded, and the transaction is handed out as it was asked for.
+    #[test]
+    fn a_fuel_app_whose_plugin_was_stopped_for_a_pass_is_not_started_again_in_it_and_the_transaction_goes_on(
+    ) {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let (vserver, view, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        view.send_next(request("tokens", "send", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
+        broker.pump();
+        let loads = Rc::new(RefCell::new(0));
+        let count = loads.clone();
+        broker.set_loader(Box::new(move |_| {
+            *count.borrow_mut() += 1;
+            Ok(Box::new(Fake::default()) as Box<dyn ModuleIo>)
+        }));
+        for _ in 0..=MAX_IN_A_PASS {
+            vserver.send_next(Envelope {
+                to: "vserver".into(),
+                method: "again".into(),
+                ..Envelope::default()
+            });
+        }
+        tokens.send_next(host_request(
+            "submit",
+            4,
+            psio::to_pssz(&(action("transfer"),)),
+            tokens.last().request,
+        ));
+        // One pass: the fuel app's notifications, then the wallet's `submit`.
+        broker.notify("vserver", "poke", vec![]);
+        let calls = poke(&mut broker, "tokens");
+        assert_eq!(
+            (
+                *loads.borrow(),
+                broker.has("vserver"),
+                calls.iter().map(submitted).collect::<Vec<_>>(),
+                broker
+                    .log
+                    .iter()
+                    .filter(|line| line.ends_with(" pass"))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                0,
+                false,
+                vec![vec!["tokens.transfer".to_string()]],
+                vec![
+                    "vserver to vserver: not delivered: 4096 messages were for vserver in this pass"
+                        .to_string(),
+                    "vserver stopped: more than 4096 messages were for it in one pass".to_string(),
+                ],
+            )
+        );
     }
 
     /// WHAT LEADS A TRANSACTION FOR FUEL HOLDS NO ACCOUNT-CONTROL SERVICE'S

@@ -79,19 +79,19 @@ describe("the sealing is the legacy store's", () => {
 });
 
 describe("a plugin's tables as rows: one row for each table", () => {
-    it("apply, get, range: as the tables in IndexedDB answer", async () => {
+    it("apply, get, scan: as the tables in IndexedDB answer", async () => {
         const { records, held } = await world();
         const t = records.tables("alice");
         expect(await t.get("tokens", "Watched", bytes(0x01))).toBeNull();
-        expect((await t.range("tokens", "Watched", { first: 10, after: null, last: null, before: null })).edges).toEqual([]);
+        expect((await t.scan("tokens", "Watched", { first: 10, after: null, last: null, before: null })).edges).toEqual([]);
         expect(await t.apply("tokens", [put("Watched", bytes(0x02), bytes(0xbb)), put("Watched", bytes(0x01), bytes(0xaa)), put("Asked", bytes(0x09), bytes(0xcc))])).toBe(true);
         expect(await t.get("tokens", "Watched", bytes(0x01))).toEqual(bytes(0xaa));
         expect(await t.get("tokens", "Asked", bytes(0x09))).toEqual(bytes(0xcc));
-        expect((await t.range("tokens", "Watched", { first: 10, after: null, last: null, before: null })).edges).toEqual([
+        expect((await t.scan("tokens", "Watched", { first: 10, after: null, last: null, before: null })).edges).toEqual([
             { node: bytes(0xaa), cursor: bytes(0x01) },
             { node: bytes(0xbb), cursor: bytes(0x02) },
         ]);
-        expect((await t.range("tokens", "Watched", { first: 1, after: bytes(0x01), last: null, before: null })).edges).toEqual([{ node: bytes(0xbb), cursor: bytes(0x02) }]);
+        expect((await t.scan("tokens", "Watched", { first: 1, after: bytes(0x01), last: null, before: null })).edges).toEqual([{ node: bytes(0xbb), cursor: bytes(0x02) }]);
         // Two tables and the index: three rows. Another user's and another app's tables are other rows.
         expect(held().size).toBe(3);
         expect(await records.tables("bob").get("tokens", "Watched", bytes(0x01))).toBeNull();
@@ -113,7 +113,7 @@ describe("a plugin's tables as rows: one row for each table", () => {
         expect(await write).toBe(true);
         key.set([0, 255]);
         const read = t.get("tokens", "Watched", key);
-        const page = t.range("tokens", "Watched", { first: 1, after: key, before: null, last: null });
+        const page = t.scan("tokens", "Watched", { first: 1, after: key, before: null, last: null });
         key.fill(255);
         expect(await read).toEqual(bytes(1, 0, 128));
         expect((await page).edges).toEqual([{ node: bytes(), cursor: bytes(1) }]);
@@ -170,7 +170,7 @@ describe("a plugin's tables as rows: one row for each table", () => {
         const page = { first: 10, after: null, last: null, before: null };
         const allFail = async (how: string) => {
             expect(await rejects(t.get("tokens", "Standing", bytes(0x01))), how).toMatch(/^unavailable: /);
-            expect(await rejects(t.range("tokens", "Standing", page)), how).toMatch(/^unavailable: /);
+            expect(await rejects(t.scan("tokens", "Standing", page)), how).toMatch(/^unavailable: /);
             expect(await rejects(t.apply("tokens", [put("Standing", bytes(0x02), bytes(0xbb))])), how).toMatch(/^unavailable: /);
         };
         for (const fault of [401, 500, "network"] as const) {
@@ -221,7 +221,7 @@ describe("compare-and-swap is the only exclusion", () => {
         const mine = hostRecords(store, sealer).tables("alice");
         expect(await mine.apply("tokens", [put("Standing", bytes(0xaa), bytes(0x01))])).toBe(true);
         expect(store.batches).toBe(2);
-        expect((await mine.range("tokens", "Standing", { first: 10, after: null, last: null, before: null })).edges.map((e) => e.cursor)).toEqual([bytes(0x01), bytes(0xaa)]);
+        expect((await mine.scan("tokens", "Standing", { first: 10, after: null, last: null, before: null })).edges.map((e) => e.cursor)).toEqual([bytes(0x01), bytes(0xaa)]);
     });
     it("the plugin's check is evaluated again on the fresh copy: it passed on the old one, fails on the new one, apply answers false", async () => {
         const { rows, sealer, records } = await world();

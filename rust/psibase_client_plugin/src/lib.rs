@@ -33,6 +33,8 @@
 //! - [`term`]: a terminal view's side of the screen.
 //! - [`message`]: an app's message schema: the types it sends app to app
 //!   outside the chain, declared once, published, and one envelope for all.
+//! - [`signin`]: the records of a sign-in service's last say over a
+//!   transaction.
 //!
 //! Built natively the three imports are a thread-local outbox and clock
 //! ([`rt::testing`]), so a module's logic is tested with `cargo test`.
@@ -51,6 +53,7 @@ pub mod message_calls;
 pub mod names;
 pub mod page;
 pub mod rt;
+pub mod signin;
 pub mod stamp;
 pub mod store;
 pub mod table;
@@ -84,9 +87,26 @@ pub use psibase_names::{account, method};
 /// From 3 on an action a module adds to a transaction is two numbers and
 /// bytes ([`host::Action`]): a module of 1 or 2 hands its method as text,
 /// which no client reads.
-pub const CONTRACT: u32 = 3;
+///
+/// 5 is ONE STEP from 3 (4 was the number of [`CONTRACT_STREAMS`], which
+/// went to 6 in the same step). What an older reader cannot ignore in it:
+/// - a persistent table is read with `table_scan`, whose cursors are the
+///   rows' keys as bytes ([`page::ScanPage`], [`page::ScanConnection`]).
+///   `table_range`, whose cursors were text, is gone: a client of 5 does
+///   not answer it, and a module of 3 asks a table's page no other way.
+/// - the envelope's last member is [`Envelope::lends`], and the records
+///   [`host::Stored`], [`signin::Sending`] and [`signin::Said`] are this
+///   contract's names for a stored action and for a sign-in service's
+///   last say. The step carries their SHAPES. A client that knows a shape
+///   and does not yet act on it MUST REFUSE it in words, and never read
+///   one and pass it by (not built at this commit: no client in the tree
+///   refuses one yet).
+///
+/// A client of 5 runs modules of 5 and of 6 and refuses an older one
+/// whole, as it refuses any number it does not know.
+pub const CONTRACT: u32 = 5;
 /// The contract of a module that answers a request more than once, or is
-/// answered so by another module (`export!` with `contract: 4`): everything
+/// answered so by another module (`export!` with `contract: 6`): everything
 /// of [`CONTRACT`], and
 /// - [`rt::next`]: one more answer to the request a task is serving;
 /// - a notification `cancel` from the host, whose body is the number of a
@@ -94,7 +114,65 @@ pub const CONTRACT: u32 = 3;
 ///   drops the tasks that serve it ([`live::withdrawn`]).
 /// A client carries a stream only from a module of this contract and only
 /// to one; a module of [`CONTRACT`] is run as before.
-pub const CONTRACT_STREAMS: u32 = 4;
+///
+/// It was 4 while [`CONTRACT`] was 3: the two moved in one step, and a
+/// source that still says `contract: 4` does not compile.
+pub const CONTRACT_STREAMS: u32 = 6;
+
+/// The number a module's export `contract` answers: its `own`, or the one
+/// a BUILD says in its place (`PSIBASE_CLIENT_CONTRACT` in the build's
+/// environment). The override is for one thing: building a module that
+/// says a number NO client knows, for the test that a client refuses such
+/// a module in words.
+///
+/// LOOKED AT WHEN THE MODULE IS BUILT: `export!` calls this in a `const`,
+/// so what it refuses does not compile.
+/// - Text that is not decimal digits, or a number too large for 32 bits.
+///   (It was passed by in silence, and the module said its own number: a
+///   build meant to be refused was run.)
+/// - 5 and 6, the two contracts of this library. A source that names no
+///   contract and is built to say 6 has the dispatcher of 5, which does
+///   not drop a request its asker withdrew; one that says `contract: 6`
+///   and is built to say 5 is the other way round. A module says which
+///   contract it is of in its source, and there only.
+///
+/// NOT REFUSED: any other number, an OLDER contract's (4 and below) among
+/// them. The rule knows this library's two contracts and cannot see which
+/// numbers a client still runs: whoever sets the variable chooses one
+/// that no client does.
+#[doc(hidden)]
+pub const fn __said_contract(own: u32, in_its_place: Option<&str>) -> u32 {
+    let Some(text) = in_its_place else {
+        return own;
+    };
+    let digits = text.as_bytes();
+    if digits.is_empty() {
+        panic!("PSIBASE_CLIENT_CONTRACT is empty: it is a number in decimal digits");
+    }
+    let mut said: u32 = 0;
+    let mut at = 0;
+    while at < digits.len() {
+        let digit = digits[at];
+        if !digit.is_ascii_digit() {
+            panic!("PSIBASE_CLIENT_CONTRACT is not a number: decimal digits and nothing else");
+        }
+        said = match said.checked_mul(10) {
+            Some(tens) => match tens.checked_add((digit - b'0') as u32) {
+                Some(sum) => sum,
+                None => panic!("PSIBASE_CLIENT_CONTRACT is too large for a contract's number"),
+            },
+            None => panic!("PSIBASE_CLIENT_CONTRACT is too large for a contract's number"),
+        };
+        at += 1;
+    }
+    if said == CONTRACT || said == CONTRACT_STREAMS {
+        panic!(
+            "PSIBASE_CLIENT_CONTRACT is for a number no client knows: 5 and 6 are this \
+             library's contracts, and a module says which it is of in its source (`export!`)"
+        );
+    }
+    said
+}
 pub use page::{Connection, Edge, Page, PageInfo};
 pub use rt::{log, now_ms, spawn, Incoming, LocalFuture};
 pub use table::{Batch, Row, Table};

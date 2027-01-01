@@ -50,7 +50,7 @@ views may give them.
 
 The wallet's page reads through LIVE QUERIES (gofractally/psibase#2583), not
 by calling the reads below one by one and again after each event. The plugin
-is of contract 4 and has one method for it, `live(query)`: `query` is the
+is of contract 6 and has one method for it, `live(query)`: `query` is the
 bytes of a query prepared against the schema the plugin publishes
 (`api/schema.bin`; the same as text, with each field's description, is
 `api/schema.graphql`), and it is answered at once and again whenever its

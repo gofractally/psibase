@@ -574,7 +574,7 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
 // failing is delayed. A SUBSCRIPTION is not asked for again because time passed: the app's next one is held for
 // a person's moment (a page of the app calls, here), not sooner than the wait (host-let-go.test.ts has the rest).
 describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
-    /** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, contract (it says 4), _initialize. */
+    /** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, contract (it says 6), _initialize. */
     const smallest = (): Uint8Array => {
         const name = (s: string) => [s.length, ...new TextEncoder().encode(s)];
         const section = (id: number, body: number[]) => [id, body.length, ...body];
@@ -586,7 +586,7 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
             ...section(3, [5, 0, 1, 2, 1, 3]),
             ...section(5, [1, 0, 1]),
             ...section(7, [exports.length, ...exports.flat()]),
-            ...section(10, [5, ...[4, 0, 0x41, 4, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
+            ...section(10, [5, ...[4, 0, 0x41, 6, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
         ]);
     };
     const made = (deps: Partial<HostDeps>) => {

@@ -501,6 +501,9 @@ export const fromHex = (hex: string) => {
  */
 export const validApp = (name: string) => appNamePattern.test(name) && !name.startsWith("x-");
 
+/** Why a plugin's table call is refused whose stamp cannot be an app's name (`tableCall`). */
+export const TABLES_ARE_AN_APPS = "only an app has tables, and the call's stamp is no app's name";
+
 /**
  * The page a transaction is signed for: the one whose OWN call, still open,
  * is at the root of the chain the broker says the transaction belongs to
@@ -2015,12 +2018,14 @@ export class ClientHost {
     }
 
     /**
-     * A PLUGIN'S TABLE CALL (`table_get`, `table_range`, `table_apply`), answered by the store through the one reader
+     * A PLUGIN'S TABLE CALL (`table_get`, `table_scan`, `table_apply`), answered by the store through the one reader
      * of its packed record (./table-wire.ts `tableRequest`), and answered to the broker AS ONE PACKED RECORD by the
      * one way a table call is (broker.ts `tableReply`): its result, or the packed words of why it failed. The broker
      * takes no JSON for a table call, so a refusal goes this way too: `gone` (the app has no client plugin any more),
-     * a call that cannot be read, and what the store refused. The tables are those of `call.app`, the broker's stamp.
-     * A notification is answered nothing; its write is counted the same (`kept`).
+     * a call that cannot be read, and what the store refused. The tables are those of `call.app`, the broker's stamp,
+     * AND ONLY WHERE THAT TEXT CAN BE AN APP (`validApp`): the host's own rows are kept in the same store under a
+     * name no app has (storage-keys.ts `HOST_OWN_APP`), so a stamp that is no app's name is refused here, before the
+     * store is called. A notification is answered nothing; its write is counted the same (`kept`).
      */
     private tableCall(call: HostCall, method: TableMethod, gone: string | undefined) {
         const id = call.id;
@@ -2028,6 +2033,8 @@ export class ClientHost {
             if (!call.notification) this.answered(id, (broker) => broker.tableReply(id, failed, body, this.deps.now()));
         };
         if (gone !== undefined) return said(true, tableWire.words.encode(gone));
+        if (!validApp(call.app)) return said(true, tableWire.words.encode(failure("host", `${method}: ${TABLES_ARE_AN_APPS}`)));
+        // The broker read and bounded the call before it handed it out: no bound is repeated here.
         void tableRequest(this.deps.tables, call.app, method, call.packed, (write) => this.kept(write)).then(
             (body) => said(false, body),
             (e) => said(true, tableWire.words.encode(String((e as Error)?.message ?? e))),
@@ -2533,7 +2540,7 @@ export class ClientHost {
             // (`key_checkers`, WHICH CODE CHECKS A KEY, is answered above, before the arguments are read: `keyCheckers`.)
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
-            // (A PLUGIN'S TABLES, `table_get`, `table_range` and `table_apply`, are answered above, before any JSON is read: `tableCall`.)
+            // (A PLUGIN'S TABLES, `table_get`, `table_scan` and `table_apply`, are answered above, before any JSON is read: `tableCall`.)
             case "present": {
                 // INSIDE A CALL THAT ONLY READS (`Open.reads`) NOBODY IS SHOWN ANYTHING AND NOBODY IS TOLD: no page
                 // is put on top, no page of the app is told to show its request or that one waits, and no way to
