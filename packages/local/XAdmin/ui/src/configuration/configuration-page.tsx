@@ -9,7 +9,6 @@ import {
 import { useLocation } from "react-router-dom";
 
 import { PageHeading } from "@/components/page-heading";
-import { NO_BILLING_SERVICE } from "@/lib/billing";
 import { tabNamed } from "@/lib/boot-end";
 
 import { Button } from "@shared/shadcn/ui/button";
@@ -34,6 +33,7 @@ import { useConfig, useConfigUpdate } from "../hooks/use-config";
 import { useServerSpecs } from "../hooks/use-server-specs";
 import { useChainReady } from "../hooks/use-statuses";
 import { Logger } from "../log/logger";
+import { NodeSpecsBody } from "./billing-parts";
 import { PsinodeConfigUI, PsinodeConfigUpdate } from "./interfaces";
 import { NodeAdminsContent } from "./node-admins";
 import { ProducerAccountContent } from "./producer-account";
@@ -44,98 +44,20 @@ import { newId, writeConfig } from "./utils";
 
 import { NODE_PRODUCER_WORDS, quietProps } from "@/lib/quiet";
 
-const getHumanFriendlyNumber = (
-    value: number,
-    baseUnit: string,
-    decimals: number = 0,
-): string => {
-    if (value >= 1e15) {
-        return `${(value / 1e15).toFixed(decimals)} P${baseUnit}`;
-    }
-    if (value >= 1e12) {
-        return `${(value / 1e12).toFixed(decimals)} T${baseUnit}`;
-    }
-    if (value >= 1e9) {
-        return `${(value / 1e9).toFixed(decimals)} G${baseUnit}`;
-    }
-    if (value >= 1e6) {
-        return `${(value / 1e6).toFixed(decimals)} M${baseUnit}`;
-    }
-    if (value >= 1e3) {
-        return `${(value / 1e3).toFixed(decimals)} K${baseUnit}`;
-    }
-    return `${Math.round(value)} ${baseUnit}`;
-};
-
 const NodeSpecsContent = () => {
     const chainReady = useChainReady();
-    const { data: answered, isLoading: isLoadingSpecs } = useServerSpecs();
-    // (Where the network has no billing service there are no figures: one sentence says so.)
-    const serverSpecs = answered && answered.billing !== null ? answered : undefined;
-    const ramBytes = serverSpecs?.recommendedMinMemoryBytes;
-
+    const {
+        data: answered,
+        isLoading: isLoadingSpecs,
+        error: specsError,
+    } = useServerSpecs();
     return (
-        <div className="space-y-4">
-            <div className="space-y-4 rounded-lg border p-4">
-                {!chainReady ? (
-                    <p className="text-muted-foreground text-sm">
-                        Required specs depend on the network. They appear after
-                        this node is part of one.
-                    </p>
-                ) : isLoadingSpecs ? (
-                    <div className="space-y-3">
-                        <Skeleton className="h-6 w-32" />
-                        <Skeleton className="h-6 w-32" />
-                        <Skeleton className="h-6 w-32" />
-                    </div>
-                ) : answered?.billing === null ? (
-                    <p
-                        className="text-muted-foreground text-sm"
-                        data-testid="node-specs-no-billing"
-                    >
-                        {NO_BILLING_SERVICE}
-                    </p>
-                ) : (
-                    <>
-                        <div className="flex items-center justify-between">
-                            <span className="text-sm font-medium">
-                                Bandwidth:
-                            </span>
-                            <span className="text-sm">
-                                {serverSpecs
-                                    ? getHumanFriendlyNumber(
-                                          serverSpecs.bandwidthBps,
-                                          "bps",
-                                          1,
-                                      )
-                                    : "N/A"}
-                            </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                            <span className="text-sm font-medium">
-                                Storage:
-                            </span>
-                            <span className="text-sm">
-                                {serverSpecs
-                                    ? getHumanFriendlyNumber(
-                                          serverSpecs.storageBytes,
-                                          "B",
-                                      )
-                                    : "N/A"}
-                            </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                            <span className="text-sm font-medium">RAM:</span>
-                            <span className="text-sm">
-                                {ramBytes
-                                    ? getHumanFriendlyNumber(ramBytes, "B")
-                                    : "N/A"}
-                            </span>
-                        </div>
-                    </>
-                )}
-            </div>
-        </div>
+        <NodeSpecsBody
+            chainReady={chainReady}
+            loading={isLoadingSpecs}
+            answered={answered}
+            error={specsError}
+        />
     );
 };
 

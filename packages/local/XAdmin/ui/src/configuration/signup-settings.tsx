@@ -32,6 +32,7 @@ import {
     withGithubClientId,
 } from "../lib/signup-providers";
 import { vaultAdmin } from "../lib/vault-admin";
+import { AcceptToken, SignupBillingLines, SignupIntro } from "./billing-parts";
 import {
     signupConfigKey,
     signupSecretsKey,
@@ -71,8 +72,9 @@ export const SignupSettingsContent = ({
     // (After the producer's account is handed over, the node's vault no longer signs for it: no button then.)
     const { producer, standing: producerStanding } = useProducerStanding();
     const instead = insteadOfBootstrap(producerStanding, producer);
-    // (`null`: the chain names no billing service. The account is then made with no fuel payment, and is given nothing.)
-    const { data: bills } = useBillingService();
+    // (`null`: the chain names no billing service. The account is then made with no fuel payment, and is given nothing.
+    // Where the chain did not say, the error is shown under the key: `SignupBillingLines`.)
+    const { data: bills, error: billsError } = useBillingService();
     const { data: contents } = useQuery({
         queryKey: vaultContentsKey,
         queryFn: () => vault.contents(),
@@ -128,11 +130,7 @@ export const SignupSettingsContent = ({
                 <h3 className="text-lg font-semibold tracking-tight">
                     Sign-up
                 </h3>
-                <p className="text-muted-foreground text-sm">
-                    This node invites each new person as one account of the
-                    chain and pays for the invitation out of that
-                    account&apos;s balance.
-                </p>
+                <SignupIntro bills={bills} />
             </div>
 
             {nobodyCanSignUp(view, secrets?.secrets) && (
@@ -183,15 +181,11 @@ export const SignupSettingsContent = ({
                         {standing.words}
                     </p>
                 )}
-                {inviter?.ready && (
-                    <p className="text-muted-foreground text-sm" data-testid="signup-funds">
-                        {inviter.balance != null
-                            ? `It holds ${inviter.balance} ${inviter.unit ?? ""} and ${inviter.fuel ?? "0"} of fuel: enough for ${inviter.covers ?? 0} more invitations. `
-                            : "It holds nothing that this node can read yet. "}
-                        {inviter.made_today} made today, {String(inviter.made_total)} in
-                        all.
-                    </p>
-                )}
+                <SignupBillingLines
+                    inviter={inviter}
+                    bills={bills}
+                    error={billsError}
+                />
                 {inviter?.key &&
                     (inviter.token != null ||
                         (bills === null && !inviter.ready)) && (
@@ -288,23 +282,16 @@ export const SignupSettingsContent = ({
                     </div>
                 )}
                 {inviter?.ready && (
-                    <div>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={busy}
-                            data-testid="signup-accept"
-                            onClick={() =>
-                                void run(
-                                    () => signup.accept(),
-                                    "The account now accepts the network's token: what is sent to it lands in its balance.",
-                                )
-                            }
-                        >
-                            Accept the network&apos;s token
-                        </Button>
-                    </div>
+                    <AcceptToken
+                        bills={bills}
+                        busy={busy}
+                        onAccept={() =>
+                            void run(
+                                () => signup.accept(),
+                                "The account now accepts the network's token: what is sent to it lands in its balance.",
+                            )
+                        }
+                    />
                 )}
             </div>
 

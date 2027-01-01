@@ -14,7 +14,7 @@
 // route.
 import { z } from "zod";
 
-import { u64, understood } from "./node-answers.ts";
+import { sayError, u64, understood } from "./node-answers.ts";
 import { amountUnits } from "./signup-amounts.ts";
 
 /** A GraphQL query asked of one service's host: what it answers as `data` (src/lib/admin-graphql.ts). */
@@ -28,6 +28,26 @@ export const whoBills = async (ask: Ask): Promise<string | null> =>
 
 /** What the Node Specs tab says where nobody bills. */
 export const NO_BILLING_SERVICE = "This network has no billing service, so it states no specs for a node.";
+
+/** What the Node Specs tab says where the specs could not be read: what was asked for, then the error's own words. */
+export const specsAskFailed = (error: unknown): string => `What a node of this network needs could not be read: ${sayError(error)}`;
+
+/** What the Sign-up tab says where the chain did not say who bills. */
+export const billsAskFailed = (error: unknown): string =>
+    `Who bills on this network could not be read, so this tab cannot say what the sign-up account needs: ${sayError(error)}`;
+
+/**
+ * The Sign-up tab's first sentence. `bills`: the account Transact names,
+ * `null` where it names none, `undefined` while it has not said. Who pays for
+ * an invitation is said only once the chain has said who bills.
+ */
+export const signupIntro = (bills: string | null | undefined): string =>
+    "This node invites each new person as one account of the chain" +
+    (bills === undefined
+        ? "."
+        : bills === null
+          ? ". This network has no billing service: an invitation costs that account nothing and carries no gift."
+          : " and pays for the invitation out of that account's balance.");
 
 /** What a node of the network needs, as its billing service states it; `billing: null` where the network has none. */
 export type NodeSpecs =
