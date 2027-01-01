@@ -172,9 +172,6 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #     packages/user/Ipfs/live/live.py (in its `billing` part alone, which switches billing
 #       on and compares what was charged with the file store's estimate: it measures
 #       billing, so it is left whole; the first part pays nobody)
-#   They give an account fuel through one of the four fuel.sh above:
-#     tools/check-app (its check `deploys`, for the app's account; found by a later search
-#       for callers of the four, and not changed)
 #   They pay nobody for fuel any more (gofractally/psibase#3698). Each is here still for
 #   what it asks that no chain of this tree has:
 #     packages/user/Ipfs/ui/e2e/files.mjs, packages/user/Ipfs/ui/e2e/link.mjs: each signs a
