@@ -2004,16 +2004,29 @@ pub struct Terminal {
     /// THE REQUESTS THIS TERMINAL'S TURN TOOK FROM ITS QUEUE AND THAT HAVE
     /// NOT ENDED SINCE ([`Driver::take_presentations`]): the one it shows
     /// a view for, and within a turn those the turn has not come to yet.
+    /// AND A REQUEST THAT IS HELD AGAIN, though no turn has taken it
+    /// since: one presented anew for this terminal while an end of it
+    /// still waited here ([`Terminal::dismissed`]). It is queued for the
+    /// terminal then, and need not be the one the terminal shows.
     /// The end of a request is kept for this terminal only while the
     /// request is here ([`Driver::presentation_over`]).
     taken: HashSet<(String, String)>,
-    /// The requests THIS TERMINAL TOOK whose presentation is over, until
-    /// the terminal acts on them: decided (its plugin's `dismiss`), or
-    /// ended with nothing decided ([`Driver::presentation_undecided`]).
-    /// One that is presented for this terminal anew leaves this list and
-    /// is held again (`taken`). Between two turns of the terminal `taken`
-    /// and this list together hold at most the one request it shows, and
-    /// within a turn at most what that turn took and one.
+    /// The requests THIS TERMINAL HELD (`taken`) whose presentation is
+    /// over, until the terminal acts on them: decided (its plugin's
+    /// `dismiss`), or ended with nothing decided
+    /// ([`Driver::presentation_undecided`]). One that is presented for
+    /// this terminal anew leaves this list and is held again (`taken`).
+    /// BETWEEN TWO TURNS OF THE TERMINAL `taken` and this list together
+    /// hold the one request it shows, and beside it only requests that
+    /// are queued for the terminal, or the one end of such a one that
+    /// ended since: within the most of its queue ([`MOST_QUEUED`] of an
+    /// app); within a turn, at most that and what the turn took.
+    /// (What is held beside the one that is shown, between two turns,
+    /// was presented anew for the terminal while an end of it still
+    /// waited here, and is held again though no turn has taken it
+    /// since. So it is queued: a `present` holds a request again only
+    /// where it has it queued too, an end takes it out of both, and a
+    /// turn leaves each request it took over, or shown.)
     pub dismissed: VecDeque<Presentation>,
     /// Apps whose client plugin was started again because it changed
     /// (`true`), or whose view is to be (`false`): until the terminal
@@ -3087,15 +3100,21 @@ impl Driver {
     /// brought up. (Brought up, it took the place of the one the person
     /// was deciding, which was ended undecided for it.)
     ///
-    /// ITS END IS KEPT ONLY FOR A TERMINAL WHOSE TURN TOOK THE REQUEST
-    /// ([`Terminal::taken`], where it is held no more): that terminal
-    /// shows a view for it and leaves the view at its next turn, or has
-    /// it before it in the turn that runs and passes over it
-    /// ([`Terminal::dismissed`]). For a terminal that had it queued, or
-    /// never had it, nothing is kept. A plugin names its requests, and
-    /// presents and ends as many as it likes between two turns of a
-    /// terminal: what is kept of an end is bounded by what the terminal
-    /// itself took, and by nothing a plugin says.
+    /// ITS END IS KEPT ONLY FOR A TERMINAL THAT HOLDS THE REQUEST
+    /// ([`Terminal::taken`], where it is held no more): its turn took
+    /// the request, or the request was presented for it anew while an
+    /// end of it still waited there. That terminal acts on the end
+    /// where it next comes to it, unless the request is presented for
+    /// it anew before ([`Terminal::dismissed`]): it shows a view for
+    /// the request and leaves the view, or has the request before it
+    /// in the turn that runs and passes over it, or has it queued and
+    /// no more and drops the end. For a terminal that had it queued
+    /// and did not hold it, or never had it, nothing is kept. A plugin
+    /// names its requests, and presents and ends as many as it likes
+    /// between two turns of a terminal: what is kept of an end is
+    /// bounded by what the terminal holds then (the one request it
+    /// shows, and beside it only what is queued for it), however much
+    /// a plugin says.
     fn presentation_over(&mut self, app: &str, request: &str) {
         let pair = (app.to_string(), request.to_string());
         for terminal in self.terminals.values_mut() {
@@ -4762,9 +4781,12 @@ impl Driver {
                 // has not read that end, so it shows the view still, or
                 // has the request before it in the turn that runs, or
                 // gave the view up for that end a moment ago
-                // (`tui::App::leave_presentation`) and takes the
-                // request, which is queued here, at its next turn. The
-                // next end of the request is one it is told.
+                // (`tui::App::leave_presentation`), or held the request
+                // queued and no more when that end came (it was held
+                // again here before). In the last two it shows no view
+                // for the request, and takes it, queued here, where a
+                // turn of its next takes its queue. The next end of
+                // the request is one it is told.
                 let terminal = self.terminal(seat);
                 if terminal.take_end(&presentation.app, &presentation.request) {
                     let pair = (presentation.app.clone(), presentation.request.clone());
@@ -9125,8 +9147,8 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// What is kept for `seat` of the requests its turns took: how many
-    /// it holds, and how many ends wait for it.
+    /// What is kept for `seat` of its requests: how many it holds
+    /// ([`Terminal::taken`]), and how many ends wait for it.
     pub(crate) fn kept_at(driver: &Driver, seat: SeatId) -> (usize, usize) {
         let terminal = driver.term(seat);
         (terminal.taken.len(), terminal.dismissed.len())

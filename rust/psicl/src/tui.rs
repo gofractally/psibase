@@ -985,9 +985,10 @@ impl App {
     ///
     /// A REQUEST THAT IS OVER IS LEFT AS OVER, WHOEVER COMES TO IT
     /// FIRST. Where an end of the request that is shown waits for this
-    /// terminal (its decision is made, or it ended with nothing decided
-    /// at another terminal), the view is given up for where the person
-    /// was, and that is all:
+    /// terminal (its decision is made, or it ended with nothing
+    /// decided: at another terminal, or by a `present` of it that was
+    /// refused), the view is given up for where the person was, and
+    /// that is all:
     ///   - IT IS NOT AMONG THOSE THIS PERSON LEFT: they decided it, or
     ///     touched nothing. Presented anew, it is shown as any other.
     ///   - IT IS NOT ENDED ONCE MORE: its record is gone, and a request
@@ -1232,11 +1233,15 @@ impl App {
                 // terminal has queued stays too, but for the requests
                 // that end here: such a request is over for every
                 // terminal ([`Driver::presentation_undecided`]). NOTHING
-                // IS KEPT OF WHAT THE KEY ENDS WHILE IT IS QUEUED: it is
-                // not among those the user left, so it is shown when its
-                // plugin presents it again. The one that was shown is
-                // among them, as any the user leaves, unless it was over
-                // when the key came ([`App::leave_presentation`]). And
+                // IS REMEMBERED OF WHAT THE KEY ENDS WHILE IT IS QUEUED:
+                // it is not among those the user left, so it is shown
+                // when its plugin presents it again. The one that was
+                // shown is among them, as any the user leaves, unless
+                // it was over when the key came
+                // ([`App::leave_presentation`]). (A queued one that
+                // this terminal held has its end on the terminal's
+                // list, as any request it holds has:
+                // [`Driver::presentation_over`].) And
                 // an app whose plugin presents a NEW request each time
                 // one of its requests is ended undecided comes up again
                 // after the key. (The one the user left, presented again
@@ -5237,8 +5242,7 @@ mod tests {
 
     /// What waits at the terminal `seat` for its next turn, and what is
     /// kept for it: how many presentations are queued for it, how many
-    /// requests it holds of those its turns took, and how many ends it
-    /// is told of.
+    /// requests it holds, and how many ends it is told of.
     fn waits_at(driver: &Driver, seat: u64) -> (usize, usize, usize) {
         let (held, ends) = crate::driver::tests::kept_at(driver, seat);
         (driver.term(seat).presentations.len(), held, ends)
@@ -5457,10 +5461,13 @@ mod tests {
         assert_eq!((waits, has), ((0, 0, 1), nothing_of_it(1)));
     }
 
-    /// BETWEEN TWO TURNS A TERMINAL IS KEPT THE ONE REQUEST IT SHOWS, AND
-    /// NO MORE: it holds that one, or one end of it waits. Read after
-    /// each step here: how many presentations are queued for the
-    /// terminal, how many requests it holds, how many ends wait for it.
+    /// BETWEEN TWO TURNS A TERMINAL IS KEPT THE ONE REQUEST IT SHOWS (it
+    /// holds that one, or one end of it waits), AND BESIDE IT ONLY WHAT
+    /// IS QUEUED FOR IT, or one end of such a one. On the road walked
+    /// here nothing is beside it (the next case walks one where
+    /// something is). Read after each step here: how many
+    /// presentations are queued for the terminal, how many requests it
+    /// holds, how many ends wait for it.
     /// - ITS TURN TOOK THREE (`r1` to `r3`; each was shown in its turn,
     ///   and the terminal ended the two before `r3` itself): it holds
     ///   `r3`, and no end waits.
@@ -5505,6 +5512,53 @@ mod tests {
                 (1, 1, 0),
                 ((0, 1, 0), Some(format!("{ASKS} r3"))),
                 ((0, 0, 0), None)
+            )
+        );
+    }
+
+    /// A REQUEST THAT IS HELD AGAIN BESIDE THE ONE THAT IS SHOWN IS
+    /// QUEUED FOR THE TERMINAL, AND ITS NEXT TURN TAKES IT LIKE ANY
+    /// OTHER. The terminal shows the app's view for `r1`, and `r1` is
+    /// over (its plugin presents it for nobody): its end waits. `r2` is
+    /// queued. THE TERMINAL'S TURN takes `r2`, which takes the place of
+    /// `r1`: the end is looked at, and stays. As the view is brought to
+    /// the front for `r2` it asks for `r1` again, and its plugin has it
+    /// presented anew for this terminal, in a burst that turn carries:
+    /// the end that waited is taken, `r1` is held again, and it is
+    /// queued. AFTER THAT TURN `r2` is shown; the terminal holds two
+    /// requests, `r2` and `r1`, though no turn has taken `r1` since;
+    /// AND `r1` IS QUEUED FOR IT. No end waits. AFTER THE NEXT TURN
+    /// `r1` is shown, and the terminal holds that one: nothing is
+    /// queued, and no end waits.
+    ///
+    /// FAULT CAUGHT: a `present` that holds a request again and does
+    /// not queue it (the terminal holds, beside the one it shows, a
+    /// request no turn of its takes: it is never shown, and its asking
+    /// waits on).
+    #[test]
+    fn a_request_held_again_beside_the_one_shown_is_queued_for_the_terminal() {
+        use crate::driver::tests::queued_at;
+        let (mut driver, _home, [mut one, _two], [first, _second]) =
+            at_two_terminals_of("tui-kept-beside", presents_and_ends());
+        // THE TERMINAL SHOWS `r1`; `r1` IS OVER; `r2` is queued.
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        one.settle(&mut driver);
+        has_its_plugin(&mut driver, &first, 1, "nobody", "r1", 2);
+        asks_for(&mut driver, &first, 1, "r2", 3);
+        let before = (shown(&one), waits_at(&driver, 1));
+        // (Sent with what the view is told next, in the turn: `r1` anew.)
+        first.will_send(ASKS, 4, "decide", &psio::to_pssz(&("r1".to_string(),)));
+        one.settle(&mut driver);
+        let turn = (shown(&one), queued_at(&driver, 1), waits_at(&driver, 1));
+        one.settle(&mut driver);
+        let next = (shown(&one), waits_at(&driver, 1));
+        let r2 = format!("{ASKS} r2");
+        assert_eq!(
+            (before, turn, next),
+            (
+                (Some(r1()), (1, 0, 1)),
+                (Some(r2), vec![r1()], (1, 2, 0)),
+                (Some(r1()), (0, 1, 0))
             )
         );
     }
