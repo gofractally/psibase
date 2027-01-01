@@ -115,10 +115,10 @@ describe("a page's live query (host.ts `live`)", () => {
         expect(board.got).toEqual([]);
     });
 
-    it("is refused in the broker's own words where the plugin is of contract 3, and nothing stays open", async () => {
+    it("is refused in the broker's own words where the plugin is of contract 5, and nothing stays open", async () => {
         const h = made();
         const old = h.page("old");
-        const words = "old's client plugin answers no live query: it is of contract 3, and only a module of contract 4 answers more than once";
+        const words = "old's client plugin answers no live query: it is of contract 5, and only a module of contract 6 answers more than once";
         h.refuseNext(words);
         h.host.live(old.channel, 1, BYTES);
         await turns();

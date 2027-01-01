@@ -1128,6 +1128,14 @@ describe("A RECORD KEPT BESIDE THE VAULTS IS READ AND WRITTEN IN ONE TRANSACTION
         expect({ left, removed, handed, made }).toEqual({ left: { changed: false, same: true }, removed: { changed: true, kept: false }, handed: [undefined], made: { changed: true, row: { id: AT, said: "anew" } } });
     });
 
+    it("THE RECORD IS REMOVED ONLY WHERE THE CHANGE SAYS `remove: true`: an answer with no `put` that says another `remove`, an empty answer, and a promise (a change somebody made wait) each leave the very row and say that nothing was written, as a change that answers nothing does", async () => {
+        await store.putRecord<Row>({ id: AT, said: "first" });
+        const row = rows.get(AT);
+        const said: unknown[] = [];
+        for (const answered of [{ remove: false }, { remove: 1 }, {}, Promise.resolve({ remove: true })]) said.push({ changed: await store.changeRecord<Row>(AT, () => answered as never), same: rows.get(AT) === row });
+        expect(said).toEqual([0, 1, 2, 3].map(() => ({ changed: false, same: true })));
+    });
+
     it("A CHANGE THAT THROWS WRITES NOTHING, and what it threw is the call's own failure", async () => {
         await store.putRecord<Row>({ id: AT, said: "first" });
         const row = rows.get(AT);

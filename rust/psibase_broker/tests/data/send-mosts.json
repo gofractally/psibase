@@ -1,0 +1,16 @@
+{
+ "about": "The mosts of what a module sends, as every host's send holds them before it copies (rust/psibase_broker/src/send_bounds.rs). A number is text. maxEnvelope: the most bytes of one packed envelope. maxDelivery: the most bytes of the envelopes one delivery leaves, together. cases: an envelope of length bytes handed to send in a delivery that has left left bytes of envelopes so far; refused: the words it is refused in, or null where it is taken. WRITTEN BY the tests of rust/psibase_broker/src/send_bounds.rs (UPDATE_VECTORS=1), which hold this file to the figures and the words there; read by the browser's host.",
+ "maxEnvelope": "34603008",
+ "maxDelivery": "69206016",
+ "cases": [
+  {"name": "an-envelope-of-exactly-the-most", "length": "34603008", "left": "0", "refused": null},
+  {"name": "an-envelope-one-byte-over", "length": "34603009", "left": "0", "refused": "an envelope is at most 34603008 bytes"},
+  {"name": "the-second-of-two-table-calls-of-the-most", "length": "33554432", "left": "33554432", "refused": null},
+  {"name": "the-second-of-two-table-calls-at-their-most-each-in-its-envelope", "length": "33554499", "left": "33554499", "refused": null},
+  {"name": "a-delivery-one-byte-over", "length": "1", "left": "69206016", "refused": "the envelopes of one delivery are together at most 69206016 bytes"},
+  {"name": "the-second-of-two-envelopes-of-the-most", "length": "34603008", "left": "34603008", "refused": null},
+  {"name": "the-second-of-two-envelopes-of-the-most-after-one-byte", "length": "34603008", "left": "34603009", "refused": "the envelopes of one delivery are together at most 69206016 bytes"},
+  {"name": "no-bytes-in-a-delivery-at-its-most", "length": "0", "left": "69206016", "refused": null},
+  {"name": "an-envelope-over-in-a-delivery-at-its-most", "length": "34603009", "left": "69206016", "refused": "an envelope is at most 34603008 bytes"}
+ ]
+}

@@ -234,6 +234,7 @@ fn a_change_of_control_needs_the_control_number() {
         ("auth-multi", "setRecord"),
         ("auth-multi", "setDefiner"),
         ("accounts", "setAuthServ"),
+        ("accounts", "claimOwner"),
         ("transact", "runAs"),
     ] {
         let change = act("larimerllc", service, method, &[]);
@@ -1067,12 +1068,9 @@ fn a_method_named_as_the_chain_keeps_it_is_the_same_method() {
         headline(&act("bob", "auth-multi", &long, &id)),
         "Send approved proposal 7"
     );
-    assert!(is_control(&[act(
-        "larimerllc",
-        "accounts",
-        "setauthserv",
-        &[]
-    )]));
+    for kept in ["setauthserv", "claimowner"] {
+        assert!(is_control(&[act("larimerllc", "accounts", kept, &[])]));
+    }
 }
 
 #[test]

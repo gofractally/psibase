@@ -115,7 +115,12 @@ const launched = async (engine) => {
     // (Nor does WebKit under Playwright extend that acceptance to a shared worker's first request of a host: the
     // host of client plugins is one. Supervisor's e2e/first-contact.mjs has a document ask the host first; it is
     // beside this file where a walk is run from a flat copy.)
-    const { firstContact } = await import("../../../Supervisor/ui/e2e/first-contact.mjs").catch(() => import("./first-contact.mjs"));
+    // THE FILE BESIDE THIS ONE IS TAKEN ONLY WHERE THE TREE'S IS NOT THERE (the import's own code for a module that
+    // is not found): any other failure of the first import is thrown as it came. (first-contact.mjs imports nothing.)
+    const { firstContact } = await import("../../../Supervisor/ui/e2e/first-contact.mjs").catch((e) => {
+        if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;
+        return import("./first-contact.mjs");
+    });
     const newContext = wk.newContext.bind(wk);
     wk.newContext = async (options = {}) => {
         const context = await newContext({ ignoreHTTPSErrors: true, ...options });

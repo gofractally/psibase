@@ -896,7 +896,7 @@ async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
 }
 
 psibase_client_plugin::export! {
-    contract: 4,
+    contract: 6,
     interfaces: [api::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

@@ -1,12 +1,25 @@
 // HOME'S "SIGN OUT" ENDS THE ACCOUNT'S SESSION AT EVERY APP (host/sign-out.ts), walked on a node as a person does
 // it: one browser, two people one after the other. Headless, one window size (1280x800).
 //
-//   1. ONE signs up by passkey from Home (the bar's "Sign in", and "New here?" on the sign-in page).
+//   1. ONE signs up by passkey from Home: the bar's "Sign in", the provider's button on the sign-in page's first
+//      screen, the sign-up service's page, and the name chosen on the invitation's own page.
 //   2. ONE opens the wallet and Profile AT THEIR OWN ADDRESSES, in a tab, as a bookmark or a link from outside Home
 //      opens them (an app shown inside Home takes no session of its own; one opened at its own address does). WHICH
 //      HOSTS THEN HOLD A SESSION AS ONE is read from the browser's own cookies and written down: Home's, the
 //      wallet's and Profile's. Each is asked who it takes the browser for, and says ONE.
 //   3. ONE presses Home's "Sign out", in the account's menu. Home is nobody's, and the sign-in page asked nothing.
+//      WHAT IS IN TRANSIT AT THE VAULT'S HOST ENDS WITH IT (gofractally/psibase#3641; 3a and 3b: RUN IN CHROMIUM,
+//      2026-12-31, each ok; NOT RUN IN WEBKIT, for which they stand as written by reading: THE CHAIN, below, says
+//      why). 3a, before the press: a note is left in transit at the vault's host, as the vault's frame in the
+//      sign-in page leaves one (which account was chosen for an app: no key), and the browser then holds the cookie
+//      of that slot. 3b, after it: the vault's host was asked to end its session; the cookie of the slot is gone
+//      long before its own two minutes are up, which only the node's answer to a request that carried it does (no
+//      script reads or writes that cookie), so the request left with the browser's cookies and was answered,
+//      whatever became of the frame that made it; and the slot gives nothing. OF A COOKIE OF A SLOT THE WALK READS
+//      THE NAME AND NEVER THE VALUE, there and in the request's own record. A RUN SO SLOW THAT 3b LOOKS 90 s OR MORE
+//      AFTER THE NOTE WAS LEFT cannot tell the node's answer from the cookie's own end: where nothing it looked at
+//      failed, 3b then says NOT JUDGED, in a line that is neither ok nor FAIL, and the walk's last line says that a
+//      step was not judged.
 //   4. THE DECIDING STEP, for every host written down in 2, before any other page is opened:
 //        - the browser holds no session cookie for the host any more;
 //        - `GET /common/whoami` with the browser's cookies answers {"account":null};
@@ -34,6 +47,8 @@
 // scrolling, or has something else drawn over it, is a RED (said, and the walk fails). Each step says how many
 // presses it took (a click on a field to type in it is one), what was asked of the passkey, and how many
 // transactions the browser pushed. A step of 4 or 5 that fails does not stop the walk: every host is said.
+// THE WALK ENDS WITH STATUS 0 where every step passed, 1 where a step failed or a press was a RED, and 3 where
+// nothing failed and a step could not judge what it holds (NOT JUDGED): such a run is run again.
 //
 // THE OTHER WALK, REFUSE=<app>: A HOST THAT WILL NOT END ITS SESSION. Steps 1 and 2 as above, then, instead of 3 to 6:
 //   R1. The refusal is PLANTED BY THIS PROGRAM, in the browser: the one request that tells that app's host to drop
@@ -60,10 +75,23 @@
 // (WALK_BROWSER=webkit) is Playwright's WebKit, which is not Safari, with a software passkey
 // (Vault e2e/soft-passkey.mjs), because it has no passkey device to drive.
 //
-// THE CHAIN is any whose sign-up is open with a way that asks nothing of a person (the development sign-in). The one
-// this was written on: packages/local/XAdmin/ui/e2e/production-walk.mjs with OPEN_SIGNUP=1 HAND_OVER=1
-// KEEP_RUNNING=1, which leaves a node running that was started with no test flag. One invitation of its sign-up
-// service is used for each account made: two by the walk, one by the other walk.
+// THE CHAIN is any whose sign-up is open with a way that asks nothing of a person but a name: the first provider on
+// the sign-in page's first screen, and the first on the sign-up service's page, lead to an invitation's page. One
+// invitation of the sign-up service is used for each account made: two by the walk, one by the other walk.
+// ITS NODE'S IDENTITY GATE MUST REQUIRE A SESSION (x-http's `identity_gate`; packages/local/XHttp/src/XHttp.cpp,
+// `identityGate`): an app's own address, opened by a browser with no session there, is then answered with the way
+// to the sign-in page before any page is served, which is the road step 2 takes and step 4 judges. A test node has
+// the gate off unless an admin set it. With it off the wallet's own address serves its page to nobody, Profile's
+// has nothing to press that leads to sign-in, and step 2 fails (seen 2026-12-31 on one chain: step 2 failed where
+// the wallet's own address served its page to nobody; with the gate set on, every step ran).
+// IN WEBKIT THE CHAIN'S NAME DECIDES TOO. To WebKit every *.localhost host is a site of its own, and the sign-up's
+// last step, from the vault's window into Home, does not end there (Home ui/e2e/figures.mjs, its header): the
+// account is made, the window rests at the sign-in page's form, and step 1 fails. Seen so 2026-12-31, on such a
+// name. On a name under one registered name (lvh.me-shaped), which is where other walks' headers say WebKit holds,
+// this walk has NOT BEEN RUN.
+// WHAT RAN, 2026-12-31, on a chain whose Home is not this tree's: Chromium, every step ok, and one RED (7b: with
+// two accounts on the device, that Home's "Sign out" row was drawn past the window's lower edge); Chromium with
+// REFUSE, every step ok; WebKit, step 1 failed as said above and nothing after it ran.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [APPS=tokens,profiles] [SHOTS=<dir>]
 //   [REFUSE=profiles] [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>]
@@ -118,8 +146,14 @@ console.log(`names: ONE = ${kindOf(ONE)}; TWO = ${kindOf(TWO)}`);
 const tag = `[${ENGINE} ${W}x${H}]`;
 
 // ------------------------------------------------------------------ the count
-let passed = 0, failed = 0, presses = 0;
+let passed = 0, failed = 0, notJudged = 0, presses = 0;
 // (The reds are kept in the walks' library's `reds`: what its press says of a row of Home's menus is among this walk's.)
+/**
+ * What a step throws where IT COULD NOT JUDGE what it holds, for a reason that is this run's and not the product's
+ * (the run was too slow for what the step reads). The step is then neither passed nor failed: it is said in a line
+ * of its own, counted apart, and the walk's last line says that a step was not judged.
+ */
+class NotJudged extends Error {}
 /** Every request made of the passkey, in order: { op, at, immediate, ok }. */
 const asked = [];
 /** Every transaction the browser pushed: the node's answer. */
@@ -135,7 +169,10 @@ const red = (what) => {
 };
 let context, browser, page;
 const promptsSince = (from) => asked.slice(from).filter((a) => a.ok || !a.immediate).map((a) => `${a.op}@${a.at.split(".")[0]}${a.ok ? "" : "(refused)"}`);
-/** A step. `fatal`: the walk cannot go on without it. Otherwise the walk goes on, and fails at its end. */
+/**
+ * A step. `fatal`: the walk cannot go on without it. Otherwise the walk goes on, and fails at its end. A step that
+ * could not judge (`NotJudged`) is neither `ok` nor `FAIL`, whatever `fatal` says: the walk goes on.
+ */
 const step = async (label, fn, { fatal = true } = {}) => {
     const from = { presses, asked: asked.length, pushes: pushes.length, said: said.length, at: Date.now() };
     const took = () => `${presses - from.presses} presses, passkey [${promptsSince(from.asked).join(", ")}], ${pushes.length - from.pushes} transactions, ${((Date.now() - from.at) / 1000).toFixed(1)} s`;
@@ -145,6 +182,11 @@ const step = async (label, fn, { fatal = true } = {}) => {
         console.log(`ok   ${tag} ${label}${out ? ` — ${out}` : ""} (${took()})`);
         return true;
     } catch (e) {
+        if (e instanceof NotJudged) {
+            notJudged += 1;
+            console.log(`NOT JUDGED ${tag} ${label} — ${e.message.slice(0, 3000)} (${took()})`);
+            return false;
+        }
         failed += 1;
         console.log(`FAIL ${tag} ${label} — ${String(e?.message ?? e).slice(0, 3000)} (${took()})`);
         let n = 0;
@@ -157,10 +199,13 @@ const step = async (label, fn, { fatal = true } = {}) => {
         return false;
     }
 };
+// (THE LAST LINE. Where a step could not judge what it holds, it says so: such a run has not shown what that step is
+// for, whatever else passed. It then ends with a status of its own, 3, where nothing failed: neither 0 nor 1.)
 const finish = async () => {
-    console.log(`${tag} ${passed} ok, ${failed} FAIL, ${reds.length} RED; ${presses} presses, ${pushes.length} transactions, the passkey asked: ${promptsSince(0).join(", ") || "never"}`);
+    const unjudged = notJudged ? `, ${notJudged} NOT JUDGED (a step could not judge what it holds: this run does not say it, run the walk again)` : "";
+    console.log(`${tag} ${passed} ok, ${failed} FAIL, ${reds.length} RED${unjudged}; ${presses} presses, ${pushes.length} transactions, the passkey asked: ${promptsSince(0).join(", ") || "never"}`);
     await browser?.close().catch(() => {});
-    process.exit(failed || reds.length ? 1 : 0);
+    process.exit(failed || reds.length ? 1 : notJudged ? 3 : 0);
 };
 
 // ------------------------------------------------------------------ the browser
@@ -269,12 +314,45 @@ context.on("response", async (response) => {
 });
 /** What has been asked and not answered for longer than `ms`: what a page that does not go on is waiting for. */
 const unanswered = (ms = 5000) => [...waiting.values()].filter((w) => Date.now() - w.since > ms).map((w) => `${Math.round((Date.now() - w.since) / 1000)} s: ${w.what}`);
+/** The cookies of the vault's host that hold what is in transit there, one for each slot. */
+const TRANSIT = "__Host-TRANSIT-";
+/** THE NAMES in a request's `Cookie` header. No value is kept: each is cut off as the header is read. */
+const cookieNames = (header) => (header ?? "").split(";").map((pair) => pair.split("=")[0].trim()).filter(Boolean);
+/**
+ * EACH REQUEST THAT ASKED THE VAULT'S HOST TO END ITS SESSION, as the browser's own record has it: the document that
+ * made it (`by`; null where the record names none), the names of the cookies it left with (`names`; null while, or
+ * where, the record gives no headers for it), and the status of its answer (`answered`; null while, or where, the
+ * record has none: the page that made the request may be gone by then). Neither of the last two is waited for here.
+ */
+const endsAsked = [];
+context.on("request", (r) => {
+    if (r.method() !== "POST" || r.url().split(/[?#]/)[0] !== `${origin("vault")}/common/end-session`) return;
+    const noted = { by: null, names: null, answered: null };
+    try {
+        noted.by = short(r.frame().url());
+    } catch {
+        // (No document is named for it.)
+    }
+    endsAsked.push(noted);
+    void r.allHeaders().then((headers) => void (noted.names = cookieNames(headers.cookie)), () => {});
+    void r.response().then((reply) => void (noted.answered = reply ? reply.status() : null), () => {});
+});
 let opened;
+/** Where each tab's own document went, in order, of EVERY tab; and beside each the tab it was (`navTabs`, as long). */
 const navs = [];
+const navTabs = [];
+/** The tabs THIS PROGRAM opens for itself: to ask the vault's host as a script of its own (`asVault`), and to read the sign-in pages' record (`record`). No window of the person's. */
+const ownTabs = new Set();
+/** `navs` from the `from`th on, WITHOUT what this program's own tabs did: where the person's windows went. */
+const wentSince = (from) => navs.slice(from).filter((_, i) => !ownTabs.has(navTabs[from + i]));
 const listen = (p) => {
     p.on("console", (m) => (m.type() === "error" || m.type() === "warning") && said.push(`${at()} [console.${m.type()} at ${short(p.url())}] ${m.text().slice(0, 300)}`));
     p.on("pageerror", (e) => said.push(`${at()} [page error at ${short(p.url())}] ${String(e?.message ?? e).slice(0, 300)}`));
-    p.on("framenavigated", (f) => f === p.mainFrame() && navs.push(short(f.url())));
+    p.on("framenavigated", (f) => {
+        if (f !== p.mainFrame()) return;
+        navs.push(short(f.url()));
+        navTabs.push(p);
+    });
 };
 context.on("page", (p) => {
     listen(p);
@@ -405,6 +483,8 @@ const NOBODY = '200 {"account":null}';
 /** The sign-in pages' record (the supervisor's own storage), read from a document of that host that is no page. */
 const record = async () => {
     const tab = await context.newPage();
+    // (This program's own, as `asVault`'s is: wherever it is called, it is not told as a window of the person's. `wentSince`.)
+    ownTabs.add(tab);
     try {
         await tab.goto(`${origin("supervisor")}/common/rootdomain`);
         return JSON.parse((await tab.evaluate(() => window.localStorage.getItem("psibase.accounts.v1"))) ?? "null");
@@ -412,6 +492,20 @@ const record = async () => {
         await tab.close().catch(() => {});
     }
 };
+/** Something asked of the vault's host as a script of its own asks: from a tab at an address of that host where it has no file. */
+const asVault = async (fn, arg) => {
+    const tab = await context.newPage();
+    // (This program's own: what it does is not told as where a window of the person's went. `wentSince`.)
+    ownTabs.add(tab);
+    try {
+        await tab.goto(`${origin("vault")}/assets/nothing-here`);
+        return await tab.evaluate(fn, arg);
+    } finally {
+        await tab.close().catch(() => {});
+    }
+};
+/** What is in transit at the vault's host, BY THE NAMES of the cookies of its slots: the walk reads no value of one. */
+const inTransit = async () => (await context.cookies(`${origin("vault")}/`)).map((cookie) => cookie.name).filter((name) => name.startsWith(TRANSIT));
 
 // ------------------------------------------------------------------ the sign-up, as a person takes it
 /** The vault's window, from the press that opens it to `done()`. */
@@ -459,7 +553,7 @@ await step(`1. ${ONE} signs up by passkey from Home's "Sign in": in Home as ${ON
     await page.goto(`${HOME}/`);
     await press(page, page.getByText("Sign in", { exact: true }).first(), "Home, signed out");
     await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
-    await press(page, "#view-welcome:not([hidden]) #start-providers button >> nth=0", "the sign-in page, New here?");
+    await press(page, "#view-welcome:not([hidden]) #start-providers button >> nth=0", "the sign-in page's first screen, the provider's button");
     const home = await signUp(page, ONE);
     // (The invite's page, which says the account is made, is closed: the person goes on in the window that is Home.)
     if (home !== page) await page.close().catch(() => {});
@@ -631,6 +725,26 @@ if (REFUSE) {
     await finish();
 }
 
+// 3a AND 3b: WHAT IS IN TRANSIT AT THE VAULT'S HOST ENDS WITH THE SIGN-OUT (the header's point 3). The note is no key:
+// which account was chosen for an app, as the vault's frame in the sign-in page leaves it (Vault transit.ts, the slot
+// `chosen`). It is taken by the vault's own page that gives an app its keys and by nothing else (Vault
+// enter/chosen.ts), and no such page is opened between 3a and 3b. A SLOT'S COOKIE ENDS BY ITSELF two minutes after
+// it was left, so 3b holds only what it sees well inside that time. `noteLeft`: when the note was asked to be kept,
+// and where the browser's records stood then; null where 3a did not leave one.
+const NOTE = `${TRANSIT}chosen`;
+const NOTE_LASTS = 120000;
+let noteLeft = null;
+await step(`3a. before the sign-out a note is left in transit at the vault's host: the browser holds the cookie of its slot`, async () => {
+    const since = Date.now();
+    const note = Buffer.from(JSON.stringify({ v: 1, at: since, app: WALLET, account: ONE })).toString("base64url");
+    const kept = await asVault(async (value) => (await fetch("/common/transit/chosen", { method: "PUT", headers: { "Content-Type": "text/plain" }, body: value })).status, note);
+    check(kept === 204, `the vault's host did not keep the note: it answered ${kept}`);
+    const slots = await inTransit();
+    check(slots.includes(NOTE), `the vault's host kept the note, and the browser holds no cookie of its slot; of that host's slots it holds: ${slots.join(", ") || "none"}`);
+    noteLeft = { since, ends: endsAsked.length, navs: navs.length };
+    return `in transit: ${slots.join(", ")}`;
+}, { fatal: false });
+
 await step(`3. ${ONE} presses Home's "Sign out": Home is nobody's`, async () => {
     await press(page, "#me", "Home's bar, the account's menu");
     await pressMenuRow(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
@@ -648,8 +762,45 @@ await step(`3. ${ONE} presses Home's "Sign out": Home is nobody's`, async () => 
     return `Home: ${JSON.stringify(await homeState(page))}`;
 });
 
+// 3b. HELD: the vault's host was asked to end its session after the note was left; the cookie of the note's slot is
+// gone while the note's own time was far from up; and the slot gives nothing. TOLD, and not held: which document
+// asked, the status of each answer and the names of the slots' cookies each request left with, where the browser's
+// record has them (the frame that asked may be gone before its answer came, and not every browser's record names a
+// request's cookies); and the slots in transit afterwards (a page that starts after the sign-out may leave its own).
+// NOT JUDGED, where the look came 90 s or more after the note was left and the cookie is gone, the host was asked and
+// the slot gives nothing: the cookie's own time is then too near for its absence to say what took it. The step says
+// so in a line of its own (`NotJudged`), which is neither `ok` nor `FAIL`. A slot that still gives something FAILS
+// whenever it is looked at.
+await step(`3b. the vault's host was asked to end its session and the note in transit there is gone: the request left with the browser's cookies and was answered`, async () => {
+    check(noteLeft !== null, "no note was in transit before the sign-out (3a): nothing is held here");
+    const ends = () => endsAsked.slice(noteLeft.ends);
+    const slotsOf = (end) => (end.names ?? []).filter((name) => name.startsWith(TRANSIT));
+    // (WHERE THE WINDOW WENT is told of the person's windows alone: the tab this step itself opens at the vault's
+    // host, to ask the note's slot, is not among them. `wentSince`.)
+    const told = () =>
+        `asked ${ends().length} time(s)${ends().map((end) => `; by ${end.by ?? "a document the browser's record does not name"}, answered ${end.answered ?? "nothing the browser's record has"}, ${end.names === null ? "no headers in the browser's record" : `left with ${slotsOf(end).join(", ") || "no cookie of a slot the browser's record names"}`}`).join("")}; the window went ${wentSince(noteLeft.navs).join(" > ") || "nowhere"}`;
+    let slots = await inTransit();
+    const gone = await until("the cookie of the note's slot gone", async () => !(slots = await inTransit()).includes(NOTE), 20000).catch(() => false);
+    const after = Date.now() - noteLeft.since;
+    // (The slot is asked whatever was seen, and only for the status of its answer: a note that was still there is
+    // taken by this, so none is left for the steps that follow.)
+    const left = await asVault(async () => (await fetch("/common/transit/chosen/take", { method: "POST" })).status);
+    check(gone, `the note is still in transit ${Math.round(after / 1000)} s after it was left (the browser holds: ${slots.join(", ")}; asked then, its slot answered ${left}); ${told()}`);
+    check(ends().length > 0, `the cookie of the note's slot is gone, and nothing asked the vault's host to end its session: ${told()}`);
+    check(left === 404, `the note's slot still gives something after the sign-out: the vault's host answered ${left}; ${told()}`);
+    // TOO LATE TO JUDGE. A slot's cookie ends by itself, so a cookie that is gone this long after the note was left
+    // says nothing of what took it, and neither does a slot that gives nothing. That is this run's slowness and not
+    // the product's: the step says that it could not judge, and is neither passed nor failed. (The three lines above
+    // are judged whenever they are looked at: a note that is still there was ended by nothing, a host that was never
+    // asked was not asked, and a slot that still gives something was not emptied.)
+    if (after >= NOTE_LASTS - 30000)
+        throw new NotJudged(`the note's slot was looked at ${Math.round(after / 1000)} s after the note was left, and a slot's cookie ends by itself after ${NOTE_LASTS / 1000} s: that it is gone, and that its slot answers ${left}, says nothing here; ${told()}`);
+    return `gone ${Math.round(after / 1000)} s after the note was left; the note's slot answers ${left}; in transit now: ${slots.join(", ") || "nothing"}; ${told()}`;
+}, { fatal: false });
+
 // THE DECIDING STEP. Each line is one host and one thing held of it; all are said, and any one fails the walk.
-// (Nothing is opened meanwhile: a sign-in page, as it starts, ends what the sign-out left noted.)
+// (No page is opened meanwhile: a sign-in page, as it starts, ends what the sign-out left noted. 3b's tab is at an
+// address of the vault's host where it has no file, and shows no page.)
 for (const { app, token } of held) await ended("4", app, token);
 await step(`4. the sign-in pages' record says of no app that it is entered as ${ONE}, and lists ${ONE} as signed out`, async () => {
     const device = await record();

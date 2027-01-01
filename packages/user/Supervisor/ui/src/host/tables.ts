@@ -32,19 +32,27 @@
 import { firstKey, rowKey, tableReads, type TableReads } from "./idb-table-reads";
 import { HOST_TABLES_DB, HOST_TABLES_ROWS, HOST_TABLES_VERSION, upgradeHostTables } from "./storage-keys";
 
+/**
+ * A SCAN'S PAGE (page.rs `ScanPage`): `first` rows after the key `after`, or `last` rows before the key `before`; both
+ * bounds are exclusive. A bound that is null is NO BOUND; ONE OF NO BYTES IS THE EMPTY KEY, a key like any other.
+ */
 export type Page = { first: number | null; after: Uint8Array | null; last: number | null; before: Uint8Array | null };
 export type Write = { table: string; key: Uint8Array; value: Uint8Array | null; check: boolean; expect: Uint8Array | null };
 export type Edge = { node: Uint8Array; cursor: Uint8Array };
+/**
+ * A PAGE'S ANSWER (page.rs `ScanConnection`). Its two ends are the keys of its first and last row, and NULL WHERE THE
+ * PAGE HAS NO ROWS: an end of no bytes is the empty key's row, so whoever pages on from an end stops on null.
+ */
 export type Connection = {
     edges: Edge[];
-    pageInfo: { hasNextPage: boolean; hasPreviousPage: boolean; startCursor: Uint8Array; endCursor: Uint8Array };
+    pageInfo: { hasNextPage: boolean; hasPreviousPage: boolean; startCursor: Uint8Array | null; endCursor: Uint8Array | null };
     block: number;
 };
 
 /** One table of one app and user, ordered by key. */
 export interface TableBackend {
     /** Ordered stores can seek directly. Small adapters may supply just rows(). */
-    range?(page: Page): Promise<Connection>;
+    scan?(page: Page): Promise<Connection>;
     /** All rows, as [key, row]; any order. */
     rows(): Promise<[Uint8Array, Uint8Array][]>;
     get(key: Uint8Array): Promise<Uint8Array | null>;
@@ -61,7 +69,7 @@ type TableSource = {
 /** Where the tables of one user are. */
 export interface TableStore {
     get(app: string, table: string, key: Uint8Array): Promise<Uint8Array | null>;
-    range(app: string, table: string, page: Page): Promise<Connection>;
+    scan(app: string, table: string, page: Page): Promise<Connection>;
     apply(app: string, writes: Write[]): Promise<boolean>;
 }
 
@@ -141,24 +149,40 @@ export class BytesMap<V> {
     *values() { for (const [, value] of this.#rows) yield value; }
     [Symbol.iterator]() { return this.entries(); }
 
-    range(this: BytesMap<Uint8Array>, page: Page) { return pageOf(this.#rows, page); }
+    scan(this: BytesMap<Uint8Array>, page: Page) { return pageOf(this.#rows, page); }
 }
 
 /** The most rows one page has, whatever size is asked (page.rs `MAX_PAGE`). */
 export const MAX_PAGE = 100;
 
+/**
+ * THE MOST BYTES THE ROWS OF ONE PAGE HAVE TOGETHER: their VALUES' bytes, the keys not counted. A page ends before
+ * the row that would pass it, AND ALWAYS HOLDS AT LEAST ONE ROW where a row is there to give (one row may be larger
+ * than this by itself). What a page left out for it is said as rows beyond the page: a next page of a page asked
+ * with `first`, a previous one of a page asked with `last`. So a page of fewer rows than were asked for is not the
+ * end of a table: the two flags say that.
+ */
+export const MAX_PAGE_BYTES = 32 * 1024 * 1024;
+
+/** Whether a page that holds `rows` rows of `bytes` bytes together ends before a row of `next` bytes, by `most`. */
+const endsBefore = (rows: number, bytes: number, next: number, most: number) => rows > 0 && bytes + next > most;
+
 const pageBounds = (page: Page) => {
-    const forward = page.last === null || page.last === undefined;
-    if (!forward && page.first !== null && page.first !== undefined) throw new Error("a page is `first` or `last`, not both");
-    const size = Math.min(MAX_PAGE, (forward ? page.first : page.last) ?? MAX_PAGE);
+    const first = page.first ?? null;
+    const last = page.last ?? null;
+    if (first === null && last === null) throw new Error("a page needs a size: `first` or `last`");
+    if (first !== null && last !== null) throw new Error("a page is `first` (+ `after`) or `last` (+ `before`), not both");
+    const forward = last === null;
+    const size = Math.min(MAX_PAGE, (forward ? first : last)!);
     if (!Number.isInteger(size) || size < 0) throw new Error("invalid page size");
-    const cursor = (c: Uint8Array | null) => {
+    // (Null is no bound. A `Uint8Array` of no bytes is the empty key.)
+    const bound = (c: Uint8Array | null) => {
         if (c == null) return undefined;
         if (!(c instanceof Uint8Array)) throw new Error("not a cursor");
         return c;
     };
-    const after = cursor(page.after);
-    const before = cursor(page.before);
+    const after = bound(page.after);
+    const before = bound(page.before);
     return { forward, size, after, before };
 };
 
@@ -167,26 +191,34 @@ const connection = (edges: Edge[], hasPreviousPage: boolean, hasNextPage: boolea
     pageInfo: {
         hasNextPage,
         hasPreviousPage,
-        startCursor: edges[0]?.cursor ?? new Uint8Array(),
-        endCursor: edges[edges.length - 1]?.cursor ?? new Uint8Array(),
+        startCursor: edges[0]?.cursor ?? null,
+        endCursor: edges[edges.length - 1]?.cursor ?? null,
     },
     block: 0,
 });
 
-/** page_of of page.rs, over rows sorted by key. */
-export const pageOf = (sorted: [Uint8Array, Uint8Array][], page: Page): Connection => {
+/**
+ * `window` of page.rs, over rows sorted by key: the rows a scan selects, and whether rows lie beyond them. `most`:
+ * the most bytes the page's values have together (`MAX_PAGE_BYTES`; a test gives a smaller one).
+ */
+export const pageOf = (sorted: [Uint8Array, Uint8Array][], page: Page, most = MAX_PAGE_BYTES): Connection => {
     const { forward, size, after, before } = pageBounds(page);
     if (after && before && compareBytes(after, before) >= 0) return connection([], false, false);
     const lo = after ? boundIndex(sorted, after, true) : 0;
     const hi = before ? boundIndex(sorted, before) : sorted.length;
-    const start = forward ? lo : Math.max(lo, hi - size);
-    const end = forward ? Math.min(hi, lo + size) : hi;
+    // The rows are taken from the bound the page is asked from: upward from `lo`, or downward from `hi`.
     const edges: Edge[] = [];
-    for (let i = start; i < end; ++i) {
-        const [key, value] = sorted[i];
+    let bytes = 0;
+    for (let n = 0; n < size && n < hi - lo; ++n) {
+        const [key, value] = sorted[forward ? lo + n : hi - 1 - n];
+        if (endsBefore(edges.length, bytes, value.length, most)) break;
+        bytes += value.length;
         edges.push({ cursor: copy(key), node: copy(value) });
     }
-    return connection(edges, forward ? lo > 0 : start > lo, forward ? end < hi : hi < sorted.length);
+    // (Rows between the two bounds that the page does not hold: by its size, or by its bytes.)
+    const more = edges.length < hi - lo;
+    if (!forward) edges.reverse();
+    return connection(edges, forward ? lo > 0 : more, forward ? more : hi < sorted.length);
 };
 
 export type Locker = <T>(name: string, run: () => Promise<T>) => Promise<T>;
@@ -223,9 +255,9 @@ export const createTableStore = (
             const value = await adapter.get(copy(key));
             return value === null ? null : copy(value);
         },
-        range: async (app, table, page) => {
+        scan: async (app, table, page) => {
             const source = of(app, table);
-            if (source.range) return source.range(page);
+            if (source.scan) return source.scan(page);
             const request = {
                 ...page,
                 after: page.after == null ? null : copy(page.after),
@@ -275,7 +307,7 @@ export const memoryBackend = () => {
         const name = `${app}/${table}`;
         const rows = () => tables.get(name) ?? tables.set(name, new BytesMap<Uint8Array>()).get(name)!;
         return {
-            range: async (page) => rows().range(page),
+            scan: async (page) => rows().scan(page),
             rows: async () => Array.from(rows(), ([key, value]) => [key, copy(value)]),
             get: async (key) => {
                 const value = rows().get(key);
@@ -305,6 +337,13 @@ type OrderedStore = IDBObjectStore & {
 };
 
 /**
+ * THE OPEN OF THE TABLES' DATABASE IS HELD UP (`indexedDbBackend` below, at `blocked`): what a table call fails
+ * with while it is. A KIND OF ITS OWN, so that a caller of the host's tells this failure by what it is and never
+ * by its words. To whoever does not ask it is an Error like any other, with the same words and the same name.
+ */
+export class OpenHeldUp extends Error {}
+
+/**
  * Tables in IndexedDB (database `HOST_TABLES_DB` of the supervisor's
  * origin): a row's key is [chain id, user, app, table, key bytes]. Rows of one
  * user or one network are never read as another's: both are part of every
@@ -329,15 +368,26 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             // are answered by this same refusal: an open of their own would
             // only wait behind this one, without a word). SO A CALL IS
             // REFUSED THAT A MOMENT'S WAIT WOULD HAVE ANSWERED, where the
-            // other connection is on its way to closing: the words say what
-            // is known (not closed YET), and what a person can do. THE
-            // CONNECTION THAT ARRIVES when the other one closes IS CLOSED
-            // AT ONCE (below): nobody waits for it any more. The step has
-            // run by then, and THE NEXT TABLE CALL OPENS THE DATABASE ANEW.
+            // other connection is on its way to closing. THE WORDS MAY BE
+            // READ BY A PERSON (a table call's failure is handed on in its
+            // words), so they name what the tables are to a person, and
+            // say what is known and no more: still open ELSEWHERE IN THIS
+            // BROWSER. Another tab holds such a connection, and so does a
+            // frame or a worker of this same tab that still runs the older
+            // host: `blocked` does not say which, and the words do not
+            // guess. And what a person can do, THE STEPS IN THEIR ORDER:
+            // close the other tabs (for a connection of theirs), load this
+            // page again (for one of this tab's own), and then make the
+            // call again. Neither step answers a call, and nothing tells
+            // the page that the open went through.
+            // THE CONNECTION THAT ARRIVES when the other one closes IS
+            // CLOSED AT ONCE (below): nobody waits for it any more. The
+            // step has run by then, and THE NEXT TABLE CALL OPENS THE
+            // DATABASE ANEW.
             let refused = false;
             request.onblocked = () => {
                 refused = true;
-                reject(new Error("the plugins' tables could not be opened: they are open in another tab that has not closed them yet (close the other tabs, or try again)"));
+                reject(new OpenHeldUp("what the apps saved on this device could not be opened: it is still open elsewhere in this browser (close the other tabs of this network and load this page again, then try again)"));
             };
             request.onsuccess = () => {
                 const made = request.result;
@@ -454,7 +504,7 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
     };
 
     const tableOf = (app: string, table: string): TableBackend => ({
-        range: async (page) => {
+        scan: async (page) => {
             const { forward, size, after, before } = pageBounds(page);
             if (after && before && compareBytes(after, before) >= 0) return connection([], false, false);
             const key = (k: ArrayBuffer | []) => [chain, user, app, table, k];
@@ -471,9 +521,17 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
                 const other = cursor && plan.boundary(table, forward, cursor);
                 const edges: Edge[] = [];
                 let more = false;
+                let bytes = 0;
+                // (Rows come in the order the page takes them. Once one is left out, by the page's size or by its
+                // bytes, the page has ended: what comes after it is left out too.)
                 const accept = (cursor: Uint8Array, node: Uint8Array) => {
-                    if (edges.length === size) more = true;
-                    else edges.push({ node, cursor });
+                    if (more) return;
+                    if (edges.length === size || endsBefore(edges.length, bytes, node.length, MAX_PAGE_BYTES)) {
+                        more = true;
+                        return;
+                    }
+                    bytes += node.length;
+                    edges.push({ node, cursor });
                 };
                 const direction = forward ? "next" : "prev";
                 const single = () => {

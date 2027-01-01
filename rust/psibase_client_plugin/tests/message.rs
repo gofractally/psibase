@@ -9,6 +9,8 @@ use pcp::message::{
 use psibase_client_plugin as pcp;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
+mod data_file;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Ping {
     pub n: u32,
@@ -95,14 +97,7 @@ fn the_vectors_the_dock_reads_are_these_bytes() {
         .iter()
         .map(|(name, bytes)| format!("{name} {}\n", psio::hex::to_hex(bytes)))
         .collect();
-    if std::env::var("UPDATE_VECTORS").is_ok() {
-        std::fs::write(path, &now).unwrap();
-    }
-    assert_eq!(
-        std::fs::read_to_string(path).unwrap_or_default(),
-        now,
-        "run once with UPDATE_VECTORS=1 if the change is meant"
-    );
+    data_file::held_to(path, &now);
 }
 
 #[test]

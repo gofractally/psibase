@@ -35,7 +35,7 @@ const idle = async () => {
     for (let i = 0; i < 4; ++i) await new Promise((r) => setTimeout(r, 0));
 };
 
-/** A smallest client plugin (wasm-module.test.ts) whose schema is `version` bytes long: which file a module was made from can be read off it. It says contract 4. */
+/** A smallest client plugin (wasm-module.test.ts) whose schema is `version` bytes long: which file a module was made from can be read off it. It says contract 6. */
 const pluginFile = (version: number): Uint8Array => {
     const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
     const section = (id: number, body: number[]) => [id, body.length, ...body];
@@ -47,7 +47,7 @@ const pluginFile = (version: number): Uint8Array => {
         ...section(3, [5, 0, 1, 2, 1, 3]),
         ...section(5, [1, 0, 1]),
         ...section(7, [exports.length, ...exports.flat()]),
-        ...section(10, [5, ...[4, 0, 0x41, 4, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, version, 0x0b], ...[2, 0, 0x0b]]),
+        ...section(10, [5, ...[4, 0, 0x41, 6, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, version, 0x0b], ...[2, 0, 0x0b]]),
     ]);
 };
 
@@ -748,15 +748,16 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(await dock.call()).toBe('1 ok "v2"');
     });
 
-    it("WHAT THE HOST HELD FOR THE INSTANCE THAT ENDED is dropped: its subscriptions (the node is told), and the count of its failures", async () => {
+    it("WHAT THE HOST HELD FOR THE INSTANCE THAT ENDED is dropped: its subscriptions (the node is told), the count of its failures, and that its last compiled answer could not be read", async () => {
         const { h } = await running();
         h.subscribes("shop", 41);
         await until(() => h.sent().some((r) => r.query), "the plugin's subscription is on the socket");
         const sub = h.sent().find((r) => r.query)!.query!.sub;
         h.socket.answer(sub, 10);
-        const inner = h.host as unknown as { subs: Map<number, { app: string }>; failedSubs: Map<string, unknown>; failedReads: Map<string, unknown> };
+        const inner = h.host as unknown as { subs: Map<number, { app: string }>; failedSubs: Map<string, unknown>; failedReads: Map<string, unknown>; unread: Set<string> };
         inner.failedSubs.set("shop", { count: 6, at: 0 });
         inner.failedReads.set("shop", { count: 6, at: 0 });
+        inner.unread.add("shop");
         expect([...inner.subs.values()].map((s) => s.app)).toEqual(["shop", "shop"]);
         const answered = h.broker.answered.length;
         upgraded(h, "shop", 12);
@@ -765,6 +766,7 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(h.sent().at(-1)).toEqual({ unsubscribe: [accountNumber("shop")] });
         expect(inner.failedSubs.has("shop")).toBe(false);
         expect(inner.failedReads.has("shop")).toBe(false);
+        expect(inner.unread.has("shop")).toBe(false);
         // Nothing more is said to a call of the instance that is gone: not the head that moves on either.
         h.socket.head(13);
         expect(h.broker.answered.length).toBe(answered);

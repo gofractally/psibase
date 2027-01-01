@@ -78,7 +78,7 @@ mod namer {
     }
 
     pcp::export! {
-        contract: 4,
+        contract: 6,
         interfaces: [api::Tag],
         tables: [],
         dispatch: |m: pcp::Incoming| async move { api_dispatch(&Namer, &m.method, &m.body).await },

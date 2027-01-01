@@ -429,10 +429,18 @@ fn unlock(vault: &VaultClient, home: &Home, key: &str, prompt: &str) -> Result<(
 /// What was taken in while the vault was locked, SHOWN to whoever just
 /// unlocked it: a sign-in they did not make is seen here.
 fn say_taken(status: &vaultd::Status) {
-    for account in &status.dropped {
+    let (dropped, more) = vaultd::listed(&status.dropped, "accounts whose key roots were dropped,");
+    for account in dropped {
         eprintln!("psicl: the key roots this vault held for the account {account} could not be opened and were dropped. Its signing key is kept. Sign in to it again through the browser (`psicl login`) to have its sealed data readable here.");
     }
-    for taken in &status.taken {
+    if let Some(more) = more {
+        eprintln!("psicl: {more}");
+    }
+    let (taken, more) = vaultd::listed(
+        &status.taken,
+        "accounts for which keys were taken in while the vault was locked,",
+    );
+    for taken in taken {
         let when = chrono::DateTime::from_timestamp(taken.when as i64, 0)
             .map(|at| {
                 at.with_timezone(&chrono::Local)
@@ -441,6 +449,9 @@ fn say_taken(status: &vaultd::Status) {
             })
             .unwrap_or_default();
         eprintln!("psicl: while the vault was locked, keys were taken in for the account {} ({when}). If that was not you, `psicl logout` it and replace that account's key.", taken.account);
+    }
+    if let Some(more) = more {
+        eprintln!("psicl: {more}");
     }
 }
 
@@ -690,15 +701,121 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
     Ok(driver)
 }
 
-/// A command's transaction was applied: says in which block (on the error
-/// stream), and writes the block down for the command after this one.
-fn said_applied(context: &Context_, driver: &Driver) {
-    if let Some(applied) = &driver.last_applied {
-        eprintln!("{}", applied_line(applied));
-        if let Some(file) = &context.floor_file {
-            floor_record::record(file, applied.block.number, driver::now_ms());
-        }
+/// A COMMAND'S RUN IS OVER (`psicl call`, `psicl <app> <command>`), and
+/// what it came to is `result`. WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE
+/// SENT WHILE IT RAN ([`Driver::known`]) is said and written down here,
+/// THE SAME WHETHER THE COMMAND WAS ANSWERED OR FAILED, and a failed run's
+/// exit status is made of that same value:
+///   - one WAS APPLIED: in which block, on the error stream (so that the
+///     result alone is on the output), and the block is written down for
+///     the command after this one (`floor_record`; `floor_file`: where,
+///     for a signed-in user). A later call reads its write with
+///     `--at-least-block <number>`;
+///   - the command FAILED and the outcome of one is not known: that is
+///     said too;
+///   - one sent in the background that the network has not answered is
+///     said, not waited for ([`Driver::run_ended`]);
+///   - the command FAILED: its error, with the status the process ends in
+///     ([`Failed`]: [`driver::Known::failed_status`]). A command that was
+///     answered is handed its answer: the run ends 0 whatever was sent.
+fn command_ended<T>(
+    floor_file: Option<&std::path::Path>,
+    driver: &mut Driver,
+    result: Result<T>,
+) -> Result<T> {
+    let known = driver.known();
+    let how = match &result {
+        Ok(_) => Run::Answered,
+        Err(why) if ended_at_the_hold(why) => Run::AtTheHold,
+        Err(_) => Run::Failed,
+    };
+    for line in said_of_the_sent(&known, how) {
+        (driver.to_error_stream)(&line);
     }
+    if let (Some(file), Some(block)) = (floor_file, known.block()) {
+        floor_record::record(file, block, driver::now_ms());
+    }
+    driver.run_ended();
+    result.map_err(|why| {
+        anyhow::Error::new(Failed {
+            status: known.failed_status(),
+            why,
+        })
+    })
+}
+
+/// A `psicl send`'S RUN IS OVER, and what it came to is `ended`. IT ENDS
+/// BY A COMMAND'S RULE ([`command_ended`]), of the transactions that were
+/// sent while it ran on the network it leaves from
+/// ([`across::Ended::known`]). What its run says of them on the error
+/// stream, a line each, and how the process ends:
+///   - it came to its end: status 0, and none of those lines;
+///   - IT DID NOT: what a failed command's run says of them
+///     ([`said_of_the_sent`]: that function, those lines), and a failed
+///     command's status of that same value ([`across::failed_end`]),
+///     WHETHER IT FAILED IN WORDS OF ITS OWN (`Err`: [`Failed`], with the
+///     status) OR SAID WHY AS IT WENT (`Ok`: the status), as one does
+///     that said "Sent" and was not delivered on the other network. AN
+///     UNKNOWN OUTCOME IS SAID BY THE RUN AFTER AN END AT THE HOLD TOO: a
+///     refusal of the send itself has none of the hold's words in it
+///     where something was sent ([`across::Refused`]).
+///
+/// No block is written down for the command after this one: a send that
+/// comes to its end writes none.
+fn send_ended(ended: across::Ended) -> (Vec<String>, Result<i32>) {
+    let across::Ended { came, known } = ended;
+    if matches!(came, Ok(true)) {
+        return (Vec::new(), Ok(0));
+    }
+    let status = across::failed_end(&known).status;
+    let came = match came {
+        Ok(_) => Ok(status),
+        Err(why) => Err(anyhow::Error::new(Failed { status, why })),
+    };
+    (said_of_the_sent(&known, Run::Failed), came)
+}
+
+/// HOW A COMMAND'S RUN ENDED, for what the run says of the transactions
+/// that were sent while it ran ([`said_of_the_sent`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Run {
+    /// The command was answered.
+    Answered,
+    /// It failed, and its failure's words say nothing of a transaction.
+    Failed,
+    /// It ended at the hold: the failure's own words say what is known of
+    /// the transactions ([`driver::Driver::not_live`]).
+    AtTheHold,
+}
+
+/// Whether a command's failure is the end at the hold: a failure of the
+/// kind `not-live`.
+fn ended_at_the_hold(why: &anyhow::Error) -> bool {
+    across::is_kind(&format!("{why:#}"), psibase_client_plugin::kind::NOT_LIVE)
+}
+
+/// A COMMAND THAT FAILED, and the exit status its run ends in
+/// ([`driver::status`]). Its words are the failure's own.
+#[derive(Debug)]
+struct Failed {
+    status: i32,
+    why: anyhow::Error,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.why)
+    }
+}
+
+impl std::error::Error for Failed {}
+
+/// THE EXIT STATUS OF A RUN THAT ENDED WITH `error`: a failed command's
+/// own ([`Failed`]); of every other failure, the plain one.
+fn status_of(error: &anyhow::Error) -> i32 {
+    error
+        .downcast_ref::<Failed>()
+        .map_or(driver::status::FAILED, |failed| failed.status)
 }
 
 async fn run(cli: Cli) -> Result<()> {
@@ -720,12 +837,9 @@ async fn run(cli: Cli) -> Result<()> {
             unlock_vault_here(&vault)?;
             match command {
                 KeyCommand::Generate { name } => {
-                    println!(
-                        "{}",
-                        vault
-                            .generate(&name, &passphrase("A passphrase for the new key: ")?)?
-                            .trim_end()
-                    );
+                    let public =
+                        vault.generate(&name, &passphrase("A passphrase for the new key: ")?)?;
+                    println!("{}", public.printed()?.trim_end());
                 }
                 KeyCommand::Import { file, name } => {
                     let text = std::fs::read_to_string(&file)
@@ -743,6 +857,8 @@ async fn run(cli: Cli) -> Result<()> {
                         &text,
                         &passphrase("A passphrase to keep the key under: ")?,
                     )?;
+                    // (Whether its text is printed is asked BEFORE the line that announces it.)
+                    let public = public.printed()?;
                     eprintln!("the key `{name}` is in the vault; its public key:");
                     println!("{}", public.trim_end());
                 }
@@ -798,10 +914,17 @@ async fn run(cli: Cli) -> Result<()> {
                     }
                     eprintln!("the key `{name}` is under your passphrase now: psicl keeps none for it, and asks for yours when the key is locked");
                 }
-                KeyCommand::Public { name } => println!("{}", vault.public_key(&name)?.trim_end()),
+                KeyCommand::Public { name } => {
+                    println!("{}", vault.public_key(&name)?.printed()?.trim_end())
+                }
                 KeyCommand::List => {
-                    for name in vault.names()? {
+                    let all = vault.names()?;
+                    let (names, more) = vaultd::listed(&all, "keys");
+                    for name in names {
                         println!("{name}");
+                    }
+                    if let Some(more) = more {
+                        eprintln!("psicl: {more}");
                     }
                 }
             }
@@ -861,7 +984,7 @@ async fn run(cli: Cli) -> Result<()> {
                 local: cli.node.local,
                 own: None,
             };
-            if !across::send(
+            let ended = across::send(
                 &setup,
                 across::SendArgs {
                     amount,
@@ -873,11 +996,17 @@ async fn run(cli: Cli) -> Result<()> {
                     details,
                 },
             )
-            .await?
-            {
-                std::process::exit(1);
+            .await;
+            let (said, came) = send_ended(ended);
+            for line in said {
+                eprintln!("psicl: {line}");
             }
-            Ok(())
+            // (One that said why as it went has no more words: the
+            // process ends in its status here.)
+            match came? {
+                0 => Ok(()),
+                status => std::process::exit(status),
+            }
         }
         Command::Login {
             account,
@@ -1021,13 +1150,10 @@ async fn run(cli: Cli) -> Result<()> {
                     json.as_deref().unwrap_or(""),
                     &mut VecDeque::new(),
                 )
-                .await?;
-            // A transaction of this call was applied: in which block (on
-            // the error stream, so that the result alone is on the output).
-            // A later call reads its write with `--at-least-block <number>`.
-            said_applied(&context, &driver);
-            // (One sent in the background that the network has not answered: said, not waited for.)
-            driver.run_ended();
+                .await;
+            // (Answered or failed: what is known of its transactions is
+            // said and written down, and a failed run's status is made.)
+            let result = command_ended(context.floor_file.as_deref(), &mut driver, result)?;
             println!("{result}");
             Ok(())
         }
@@ -1103,11 +1229,16 @@ async fn run(cli: Cli) -> Result<()> {
                     Ok(())
                 }
                 VaultCommand::Status => {
-                    let pid = std::fs::read_to_string(home.path("vault.pid")).unwrap_or_default();
                     let vault = VaultClient::new(&home);
-                    match vault.is_running() {
-                        true => {
-                            println!("the vault process runs (pid {})", pid.trim());
+                    match vault.found() {
+                        vaultd::Found::Answers => {
+                            // The process's number as psicl takes it wherever it reads the home's
+                            // `vault.pid` (`VaultClient::pid`: a number, or none). No text of that file
+                            // is printed.
+                            match vault.pid() {
+                                Some(pid) => println!("the vault process runs (pid {pid})"),
+                                None => println!("the vault process runs"),
+                            }
                             let status = vault.status()?;
                             match (status.password_set, status.locked) {
                                 (false, _) => println!("{}", lock::NO_PASSWORD),
@@ -1120,19 +1251,39 @@ async fn run(cli: Cli) -> Result<()> {
                                     status.wrong
                                 );
                             }
-                            for taken in &status.taken {
+                            let (taken, more) =
+                                vaultd::listed(&status.taken, "taken in while locked,");
+                            for taken in taken {
                                 println!("taken in while locked: {}", taken.account);
                             }
-                            for account in &status.dropped {
+                            if let Some(more) = more {
+                                println!("{more}");
+                            }
+                            let (dropped, more) = vaultd::listed(
+                                &status.dropped,
+                                "key roots dropped at the last unlock,",
+                            );
+                            for account in dropped {
                                 println!("key roots dropped at the last unlock (they did not open): {account}");
+                            }
+                            if let Some(more) = more {
+                                println!("{more}");
                             }
                             if let Some(note) = vaultd::peer_check_note(cfg!(target_os = "linux")) {
                                 println!("{note}");
                             }
                         }
-                        false => println!(
+                        vaultd::Found::Nothing => println!(
                             "no vault process runs (one starts locked when a key is needed)"
                         ),
+                        // (An answer to a question, as the line above is: on standard output, status 0.)
+                        vaultd::Found::LockHeld => {
+                            println!("{}", vaultd::lock_held_said(vaultd::HeldAt::Status))
+                        }
+                        // (The same: what this command found, on standard output, status 0.)
+                        vaultd::Found::LockNotKnown(error) => {
+                            println!("{}", vaultd::lock_not_known_said(&error))
+                        }
                     }
                     Ok(())
                 }
@@ -1161,8 +1312,21 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 VaultCommand::Lock => {
                     let vault = VaultClient::new(&home);
-                    if vault.is_running() {
-                        vault.lock_now()?;
+                    match vault.found() {
+                        vaultd::Found::Answers => vault.lock_now()?,
+                        // (Nothing answers at the home's socket, and the home's lock was given to the
+                        // look or has no file. That much is known, and no more: `vaultd::Found::Nothing`.)
+                        vaultd::Found::Nothing => {}
+                        // What holds the home's lock was not reached, so nothing is said to be locked:
+                        // this command's failure, with status 1.
+                        vaultd::Found::LockHeld => {
+                            bail!("{}", vaultd::lock_held_said(vaultd::HeldAt::Lock))
+                        }
+                        // Whether anything holds the home's lock is not known, so nothing is said to
+                        // be locked either: this command's failure, with status 1.
+                        vaultd::Found::LockNotKnown(error) => {
+                            bail!("{}", vaultd::lock_not_known_said(&error))
+                        }
                     }
                     println!("the vault is locked");
                     Ok(())
@@ -1234,9 +1398,7 @@ async fn run(cli: Cli) -> Result<()> {
                 driver.terminal(0).unattended = Some(Unattended { approve: line.yes });
                 driver.terminal(0).kept = own_kept(&context.home);
                 let result = reflect::command(&mut driver, &plugin, line).await;
-                said_applied(&context, &driver);
-                driver.run_ended();
-                return result;
+                return command_ended(context.floor_file.as_deref(), &mut driver, result);
             }
             let args = OpenArgs {
                 app: Some(app.clone()),
@@ -1936,10 +2098,57 @@ fn test_sign_in(
     Ok(())
 }
 
-/// What `psicl call` says of a transaction it sent, on the error stream:
-/// the block the transaction is in, which the node's reply named.
-fn applied_line(applied: &driver::LastApplied) -> String {
-    format!("psicl: applied in block {}", applied.block.number)
+/// WHAT A COMMAND'S RUN SAYS OF THE TRANSACTIONS THAT WERE SENT WHILE IT
+/// RAN (`known`), a line each, as they go to the error stream behind
+/// `psicl: `:
+///   - one of the command's own was applied: the block the newest of
+///     them is in, which the node's reply named. WHERE THE COMMAND SENT
+///     SEVERAL: how many of how many were applied, after that block;
+///   - one an app's plugin sent OF ITS OWN ACCORD was applied: the same,
+///     and that it was that app's (a line for each such app; where
+///     several of that app's were, how many). It is not called the
+///     command's;
+///   - the command FAILED and the outcome of one is not known: that it
+///     is not (of how many, where several), and to look before sending
+///     again. NOT after an end at the hold ([`Run::AtTheHold`]): there
+///     the failure's own words say it, and it is said once.
+fn said_of_the_sent(known: &driver::Known, how: Run) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(block) = known.its_own() {
+        let line = applied_line(block);
+        lines.push(match (known.applied_of_its_own(), known.sent) {
+            (_, 0 | 1) => line,
+            (applied, sent) => {
+                let said = driver::SOME_OF_THOSE_IT_SENT
+                    .replace("{applied}", &driver::was_or_were(applied))
+                    .replace("{sent}", &sent.to_string());
+                format!("{line}: {said}")
+            }
+        });
+    }
+    for (app, block) in known.of_their_own_accord() {
+        let whose = match known.applied_of(app) {
+            0 | 1 => driver::SENT_OF_ITS_OWN_ACCORD.to_string(),
+            several => {
+                driver::SEVERAL_SENT_OF_ITS_OWN_ACCORD.replace("{applied}", &several.to_string())
+            }
+        };
+        let whose = whose.replace("{app}", app);
+        lines.push(format!("{}: {whose}", applied_line(block)));
+    }
+    match (how, known.not_known) {
+        (Run::Answered | Run::AtTheHold, _) | (Run::Failed, 0) => {}
+        (Run::Failed, 1) => lines.push(driver::A_RUNS_OUTCOME_NOT_KNOWN.to_string()),
+        (Run::Failed, many) => {
+            lines.push(driver::A_RUNS_OUTCOMES_NOT_KNOWN.replace("{many}", &many.to_string()))
+        }
+    }
+    lines
+}
+
+/// That a transaction was applied, and the block it is in.
+fn applied_line(block: u32) -> String {
+    format!("applied in block {block}")
 }
 
 #[cfg(test)]
@@ -1962,15 +2171,279 @@ mod tests {
         );
     }
 
+    /// WHAT A RUN SAYS OF ITS TRANSACTIONS, a line each. Of one of the
+    /// command's own that was applied: its block, the newest. Of one an
+    /// app's plugin sent of its own accord: its block, and that it was
+    /// that app's; said for each app once, with that app's newest block.
+    /// That an outcome is not known: of a failed run only, and NOT of one
+    /// that ended at the hold, whose own words say it. HOW MANY WENT IS
+    /// SAID WHERE IT WAS MORE THAN ONE: of the command's own, how many of
+    /// those it sent were applied; of an app's own accord and of unknown
+    /// outcomes, how many.
+    /// THE FAULTS: the newest block of all said as the command's own; an
+    /// app's own send said in the command's line; the not-known line said
+    /// of a run that was answered, left out of one that failed, or said
+    /// again after an end at the hold; and several said as one (the
+    /// command's own, an app's, the unknown outcomes).
     #[test]
-    fn a_call_names_the_block_of_its_transaction() {
-        let block = psibase_client_plugin::stamp::Stamp {
-            number: 58,
-            id: "ab".repeat(32),
+    fn a_run_says_of_each_applied_transaction_whose_it_was_and_of_an_unknown_outcome_when_it_failed(
+    ) {
+        use driver::{Known, Whose};
+        let shops = || Whose::OwnAccord("shop".to_string());
+        let own = Known {
+            applied: vec![(58, Whose::TheCommands)],
+            not_known: 1,
+            sent: 1,
+        };
+        let mixed = Known {
+            applied: vec![
+                (58, Whose::TheCommands),
+                (60, shops()),
+                (61, Whose::OwnAccord("bank".to_string())),
+                (63, shops()),
+            ],
+            not_known: 2,
+            sent: 3,
+        };
+        let one = "applied in block 58";
+        let of_three = "applied in block 58: of the 3 transactions this command sent, 1 was applied (the newest in this block)";
+        let shops_line = "applied in block 63: the newest of 2 applied transactions shop sent of its own accord while this command ran";
+        let banks_line =
+            "applied in block 61: a transaction bank sent of its own accord while this command ran";
+        let not_known = "the outcome of a transaction sent while this command ran is not known: look before sending it again";
+        let two_not_known = "the outcomes of 2 transactions sent while this command ran are not known: look before sending them again";
+        let lines = |said: &[&str]| -> Vec<String> { said.iter().map(|s| s.to_string()).collect() };
+        assert_eq!(
+            (
+                said_of_the_sent(&own, Run::Failed),
+                said_of_the_sent(&own, Run::AtTheHold),
+                said_of_the_sent(&mixed, Run::Answered),
+                said_of_the_sent(&mixed, Run::Failed),
+                said_of_the_sent(&Known::default(), Run::Failed)
+            ),
+            (
+                lines(&[one, not_known]),
+                lines(&[one]),
+                lines(&[of_three, shops_line, banks_line]),
+                lines(&[of_three, shops_line, banks_line, two_not_known]),
+                Vec::new()
+            )
+        );
+    }
+
+    /// HOW A SEND ENDS, as `main` ends it: the words it fails with (none
+    /// where it said why as it went, or came to its end), what its run
+    /// says on the error stream, and the status of the process.
+    fn a_send_ends(known: &driver::Known, came: Result<bool>) -> (String, Vec<String>, i32) {
+        let ended = across::Ended {
+            came,
+            known: known.clone(),
+        };
+        match send_ended(ended) {
+            (said, Ok(status)) => (String::new(), said, status),
+            (said, Err(error)) => (format!("{error:#}"), said, status_of(&error)),
+        }
+    }
+
+    /// The send itself refused, as `across::send` fails with it.
+    fn refused(known: &driver::Known, refusal: &str) -> Result<bool> {
+        Err(anyhow::Error::new(across::Refused::of(known, refusal)))
+    }
+
+    /// What is known where the send's one transaction was applied, and
+    /// besides it how many outcomes are not known.
+    fn applied_in_61(not_known: usize) -> driver::Known {
+        driver::Known {
+            applied: vec![(61, driver::Whose::TheCommands)],
+            not_known,
+            sent: 1,
+        }
+    }
+
+    /// What the end at the hold says to a run of one command that the
+    /// bridge's plugin was asked by, before what is known of the
+    /// transactions.
+    const AT_THE_BRIDGES_HOLD: &str = "updates of bridge are on hold since a subscription came to nothing, and this command has no answer. This run does not ask again; a new run asks again at once.";
+
+    /// `psicl send` ENDS BY A COMMAND'S RULE. THE SEND ITSELF IS REFUSED
+    /// AND NONE OF ITS TRANSACTIONS IS APPLIED OR OF AN OUTCOME THAT IS
+    /// NOT KNOWN: the refusal's words after "Nothing was sent: ", no line
+    /// of a transaction, the plain status. So where nothing was pushed,
+    /// and so where one was pushed and the network refused it: that one is
+    /// known not to be applied.
+    /// THE FAULTS: the lead-in is never said; it is said by whether one
+    /// was pushed; the refusal is said with its kind.
+    #[test]
+    fn a_send_refused_with_nothing_applied_says_that_nothing_was_sent_and_ends_1() {
+        let nothing = driver::Known::default();
+        let refused_by_the_network = driver::Known {
+            sent: 1,
+            ..driver::Known::default()
+        };
+        let said = "Nothing was sent: alice has 2 psi, not 10".to_string();
+        let refusal = "chain: alice has 2 psi, not 10";
+        assert_eq!(
+            (
+                a_send_ends(&nothing, refused(&nothing, refusal)),
+                a_send_ends(
+                    &refused_by_the_network,
+                    refused(&refused_by_the_network, refusal)
+                )
+            ),
+            ((said.clone(), Vec::new(), 1), (said, Vec::new(), 1))
+        );
+    }
+
+    /// REFUSED AFTER ITS TRANSACTION WAS PUSHED, AND NO WORD CAME OF WHAT
+    /// BECAME OF IT: the refusal's words alone (that nothing was sent is
+    /// not known), the run's line that the outcome is not known, and the
+    /// status of an unknown outcome.
+    /// THE FAULTS: the lead-in is said whatever is known; the plain
+    /// status; the run's lines are left out.
+    #[test]
+    fn a_send_refused_with_an_outcome_that_is_not_known_does_not_say_that_nothing_was_sent() {
+        let pushed = driver::Known {
+            applied: Vec::new(),
+            not_known: 1,
+            sent: 1,
         };
         assert_eq!(
-            applied_line(&driver::LastApplied { block }),
-            "psicl: applied in block 58"
+            a_send_ends(
+                &pushed,
+                refused(&pushed, "unknown-outcome: the connection ended")
+            ),
+            (
+                "the connection ended".to_string(),
+                vec![driver::A_RUNS_OUTCOME_NOT_KNOWN.to_string()],
+                4
+            )
+        );
+    }
+
+    /// What a send says that ended at the hold after something was sent.
+    const NOT_FINISHED: &str = "No answer came on this network, so the send was not finished from here: `psicl bridge` shows under Sent what was sent.";
+
+    /// What the hold's words say after [`AT_THE_BRIDGES_HOLD`] where one
+    /// the command sent was applied, and where an outcome is not known.
+    const WAS_APPLIED: &str = " The transaction this command sent was applied.";
+    const IS_NOT_KNOWN: &str = " The outcome of a transaction sent while this command ran is not known: look before sending it again.";
+
+    /// ENDED AT THE HOLD AFTER ITS TRANSACTION WAS APPLIED: that no answer
+    /// came and where what was sent is shown, IN PLACE OF THE HOLD'S WORDS
+    /// (they say that a new run asks again), and no "Nothing was sent";
+    /// the run's line names the block; the status of an applied one.
+    /// THE FAULTS: the hold's words are said; the lead-in is said whatever
+    /// is known; the plain status; the run's lines are left out.
+    #[test]
+    fn a_send_ended_at_the_hold_after_its_transaction_was_applied_says_where_it_is_shown_and_ends_3(
+    ) {
+        let applied = applied_in_61(0);
+        let hold = format!("not-live: {AT_THE_BRIDGES_HOLD}{WAS_APPLIED}");
+        assert_eq!(
+            a_send_ends(&applied, refused(&applied, &hold)),
+            (NOT_FINISHED.to_string(), vec![applied_line(61)], 3)
+        );
+    }
+
+    /// AND WHERE THE OUTCOME OF ANOTHER IS NOT KNOWN, the run's lines say
+    /// so, once: the hold's words, which said it, are not in the failure.
+    /// THE FAULTS: the hold's words are said; the run's line of an unknown
+    /// outcome is left out after an end at the hold.
+    #[test]
+    fn a_send_ended_at_the_hold_with_one_applied_and_an_unknown_outcome_says_each_once() {
+        let known = applied_in_61(1);
+        let hold = format!("not-live: {AT_THE_BRIDGES_HOLD}{WAS_APPLIED}{IS_NOT_KNOWN}");
+        assert_eq!(
+            a_send_ends(&known, refused(&known, &hold)),
+            (
+                NOT_FINISHED.to_string(),
+                vec![
+                    applied_line(61),
+                    driver::A_RUNS_OUTCOME_NOT_KNOWN.to_string()
+                ],
+                3
+            )
+        );
+    }
+
+    /// ENDED AT THE HOLD WITH AN OUTCOME THAT IS NOT KNOWN AND NONE
+    /// APPLIED: the run's line that the outcome is not known, the same
+    /// sentence in place of the hold's words, and the status of an unknown
+    /// outcome.
+    /// THE FAULTS: the hold's words are said; the run's line is left out
+    /// after an end at the hold; the lead-in is said whatever is known.
+    #[test]
+    fn a_send_ended_at_the_hold_with_an_unknown_outcome_alone_says_it_once_and_ends_4() {
+        let pushed = driver::Known {
+            applied: Vec::new(),
+            not_known: 1,
+            sent: 1,
+        };
+        let hold = format!("not-live: {AT_THE_BRIDGES_HOLD}{IS_NOT_KNOWN}");
+        assert_eq!(
+            a_send_ends(&pushed, refused(&pushed, &hold)),
+            (
+                NOT_FINISHED.to_string(),
+                vec![driver::A_RUNS_OUTCOME_NOT_KNOWN.to_string()],
+                4
+            )
+        );
+    }
+
+    /// ENDED AT THE HOLD WITH NOTHING SENT: the hold's words WHOLE, after
+    /// "Nothing was sent: " (a new run is what a person does then), no
+    /// line of a transaction, the plain status.
+    /// THE FAULT: the sentence of a send that was not finished is said
+    /// where nothing was sent.
+    #[test]
+    fn a_send_ended_at_the_hold_with_nothing_sent_says_the_holds_words_whole_and_ends_1() {
+        let nothing = driver::Known::default();
+        assert_eq!(
+            a_send_ends(
+                &nothing,
+                refused(&nothing, &format!("not-live: {AT_THE_BRIDGES_HOLD}"))
+            ),
+            (
+                format!("Nothing was sent: {AT_THE_BRIDGES_HOLD}"),
+                Vec::new(),
+                1
+            )
+        );
+    }
+
+    /// "SENT" WAS SAID AND IT WAS NOT DELIVERED on the other network: it
+    /// said why as it went, the run's line names the block the send is
+    /// in, and the status is an applied one's.
+    /// THE FAULTS: the plain status; the run's lines are left out; one
+    /// that said why as it went ends as one that came to its end.
+    #[test]
+    fn a_send_that_was_sent_and_not_delivered_ends_3_and_its_block_is_said() {
+        assert_eq!(
+            a_send_ends(&applied_in_61(0), Ok(false)),
+            (String::new(), vec![applied_line(61)], 3)
+        );
+    }
+
+    /// A NO with nothing sent (to "Send?", or to the wallet's question): no
+    /// line, and the plain status, as before.
+    /// THE FAULT: one that said why as it went ends as one that came to
+    /// its end.
+    #[test]
+    fn a_send_the_person_said_no_to_ends_1_and_its_run_says_no_line() {
+        assert_eq!(
+            a_send_ends(&driver::Known::default(), Ok(false)),
+            (String::new(), Vec::new(), 1)
+        );
+    }
+
+    /// IT CAME TO ITS END: status 0 and none of the lines, whatever was
+    /// sent.
+    /// THE FAULT: one that came to its end is ended as one that did not.
+    #[test]
+    fn a_send_that_came_to_its_end_ends_0_and_its_run_says_none_of_the_lines() {
+        assert_eq!(
+            a_send_ends(&applied_in_61(0), Ok(true)),
+            (String::new(), Vec::new(), 0)
         );
     }
 
@@ -2499,6 +2972,6 @@ fn main() {
         .expect("a runtime");
     if let Err(error) = runtime.block_on(run(cli)) {
         eprintln!("psicl: {error:#}");
-        std::process::exit(1);
+        std::process::exit(status_of(&error));
     }
 }

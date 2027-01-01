@@ -808,6 +808,8 @@ a transaction's claims and of the claims handed to `checkAuthSys`:
 | `credentials`: `checkAuthSys` | whether a transaction sent as `cred-sys` carries a credential's key | a current checker of the key's type (below) |
 | `credentials`: `get_active` | which credential the transaction carries (`invite` accepts an invite by it) | the same |
 | `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | the same |
+| `accounts`: `newOwned` and `claimOwner` | whether the key that is to be an account's owner signed | a current checker of the key's type; the claim is stored as the owner, and `accounts` holds that code from then on (`holdCode`) |
+| `accounts`: `ownerAuth`, which `transact` asks for `asOwner` | whether the transaction carries the claim of the account's owner | the id stored with the owner's key |
 | the relay's chain service: `carried` | whether the transaction carries a relay claim | not moved (below) |
 
 These pass claims on and decide nothing by them: `transact` (to the sender's auth
@@ -954,14 +956,20 @@ install stores: "An id names the stored bytes, not the program", below.) The rul
   every version of a standard checker that a key was ever settled with stays stored for
   good. Their number is bounded by how often the chain's own authority gives a checker's
   account other code: only code those accounts held can be settled.
+- `accounts` holds the code an owner's key names, when the owner is set (`newOwned`,
+  `claimOwner`), and never lets go: its code has no call of `releaseCode`, and none of
+  its actions changes or removes an owner. Only code that a verifier allowed for the
+  key's type holds at that moment is taken (`the owner's key must name the code a
+  verifier allowed for its type holds now`). It is one holder of a code however many
+  owners are under it (`setcode` keeps one row a holder and code).
 - In a chain's first block a hold can come before `init` has counted the accounts that
   run the same code. Until `init` has run, a `setCode` that takes that code from an
   account that runs it removes the code under the hold. So a chain's boot runs `init`
   before any `setCode` that replaces an account's code; `setcode` does not refuse
   otherwise yet (gofractally/psibase#3306).
 - The same holds, written from `setcode`'s table, are the record of "every id a key was
-  ever stored with" that the signers' hosts need (3.4, rule 4): the holds of `auth-sig`
-  and of `auth-multi`.
+  ever stored with" that the signers' hosts need (3.4, rule 4): the holds of `auth-sig`,
+  of `auth-multi` and of `accounts`.
 
 What this rule costs, said plainly:
 
@@ -1274,7 +1282,11 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     member): transact puts no question to an auth service where the requester of a
     `runAs` is the account itself, or the base account of a shared account that is a
     SUB-ACCOUNT and is not held (`packages/system/Transact/service-rs/src/lib.rs`,
-    `runAs`), and a service with the PRIVILEGE calls as any sender.
+    `runAs`), and a service with the PRIVILEGE calls as any sender. Nor is any put for
+    the entry of an account's OWNER (`transact::asOwner`; `state.rs`, `check_auth`): an
+    account that has an owner (`accounts::ownerOf`) is acted for by a transaction that
+    carries the owner's claim, whatever its record says, and `transact` asks the
+    accounts service for that (`ownerAuth`).
 
     WHAT WAS THERE BEFORE, RUN (gofractally/psibase#3339; test 23 as first written,
     against the module of the rule by seat; logs 100 and 101, "The runs behind", below).
@@ -2172,8 +2184,9 @@ the Ethereum relayer. What holds them is not the same for all:
 - held by tests: the library (its readers against bytes; reading, signing and sending
   together against a played node), the parsing of `psibase`'s signing options, and
   `cargo-psibase`'s handing of them on to `psibase`;
-- compiled, and held by no test of signing: `burst-transfer` (it has no test),
-  `psibase-load` and `psibase-bank` (one test each, of another thing);
+- compiled, and held by no test of signing: `burst-transfer` (one test, of what is
+  printed of a push that a node refuses), `psibase-load` and `psibase-bank` (one test
+  each, of another thing);
 - compiled only (`cargo check`), no test run: the mining proxy, the relay's carrier, the
   Ethereum relayer;
 - not compiled: the deprecated bridge's relayer, changed alike (its manifest names a

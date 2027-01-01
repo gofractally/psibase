@@ -267,7 +267,7 @@ pub mod service {
     use crate::tables::*;
     use crate::AuthTarget;
     use psibase::services::events;
-    use psibase::services::transact::Gateway;
+    use psibase::services::transact::{CallFrame, Gateway};
     use psibase::*;
 
     const WRONG_SENDER: &str = "Wrong sender";
@@ -700,11 +700,44 @@ pub mod service {
         for allowed in &allowedActions {
             run_as_count(action.sender, action.service, allowed, 1);
         }
+        let outer = set_frame(None);
         let result = call_action(&action);
+        set_frame(outer);
         for allowed in &allowedActions {
             run_as_count(action.sender, action.service, allowed, -1);
         }
         result
+    }
+
+    #[action]
+    fn asOwner(action: Action) -> Vec<u8> {
+        let _entered = enter();
+        check(
+            take_owner_entry(),
+            "asOwner is an action of a transaction itself: no service calls it",
+        );
+        crate::state::recurse();
+        check(
+            action.sender == get_sender(),
+            "asOwner: the action is sent as the account that sends asOwner",
+        );
+        set_frame(Some(Frame {
+            service: action.service,
+            owner: Some(action.sender),
+        }));
+        call_action(&action)
+    }
+
+    #[action]
+    fn callFrame() -> CallFrame {
+        let _entered = enter();
+        match frame() {
+            Some(frame) if frame.service == get_sender() => CallFrame {
+                top: frame.owner.is_none(),
+                owner: frame.owner,
+            },
+            _ => CallFrame::default(),
+        }
     }
 
     #[action]

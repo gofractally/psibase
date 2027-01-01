@@ -131,7 +131,7 @@ async fn own_keys(user: &str) -> Result<core::result::Result<roots::AppKeys, NoK
         .await?;
     let entry = entries
         .pop()
-        .ok_or_else(|| Error::new("the key roots directory answered nothing"))?;
+        .ok_or_else(|| Error::new("the key directory answered nothing"))?;
     Ok(entry.keys(&host::service(), &chain()?))
 }
 

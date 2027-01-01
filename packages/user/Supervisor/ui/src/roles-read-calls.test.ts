@@ -71,11 +71,11 @@ type Added = { sender: string; service: string; method: string };
 /**
  * WHAT A PLAYED PLUGIN DOES WHILE IT IS MERELY ASKED: nothing; or it ADDS an action of its own service to the open
  * transaction; or it PUSHES a transaction to the node itself, by the door every request of a plugin passes; or it
- * calls every OTHER function of the transaction plugin that changes what is sent or sends (`WRITES`), and the two a
- * plugin that only reads needs (`READS_OF_TRANSACT`).
+ * calls every OTHER function of the transaction plugin that changes what is sent or sends, and a query by the name
+ * `authorized` (`WRITES`), and the one a plugin that only reads needs (`READS_OF_TRANSACT`).
  */
 type Tries = "nothing" | "adds" | "pushes" | "others";
-/** The transaction plugin's functions that change what is sent, or send, besides `add-action-to-transaction` (packages/system/Transact/plugin/transact/wit/world.wit). */
+/** The transaction plugin's functions that change what is sent, or send, besides `add-action-to-transaction` (packages/system/Transact/plugin/transact/wit/world.wit); and a query by the name `authorized`. */
 const WRITES: [string, string, unknown[]][] = [
     // (The entry that is the supervisor's alone, called by a plugin: the action by its two numbers.)
     ["supervisor", "add-action", [accountNumber("shop"), 1n, new Uint8Array([1])]],
@@ -87,12 +87,10 @@ const WRITES: [string, string, unknown[]][] = [
     ["hooks", "hook-actions-sender", []],
     ["hooks", "unhook-actions-sender", []],
     ["network", "set-snapshot-time", [60]],
-];
-/** Its functions a plugin that only reads calls: the token its queries are made with, and a query made with it. */
-const READS_OF_TRANSACT: [string, string, unknown[]][] = [
-    ["auth", "get-query-token", ["shop", "somebody"]],
     ["authorized", "graphql", ["query { a }"]],
 ];
+/** Its function a plugin that only reads calls: the token its queries are made with. */
+const READS_OF_TRANSACT: [string, string, unknown[]][] = [["auth", "get-query-token", ["shop", "somebody"]]];
 const PUSH = "https://transact.psibase.localhost/push_transaction?wait_for=block";
 
 /**
@@ -175,7 +173,7 @@ const made = (person: string, tries: Tries) => {
                 if (callerNow() !== "supervisor") throw new Error("add-action is the supervisor's alone");
                 open.push({ sender: person, ...spelt({ service: params[0] as bigint, method: params[1] as bigint }) });
             }
-            return method === "get-query-token" ? "a-token" : method === "graphql" ? "{}" : null;
+            return method === "get-query-token" ? "a-token" : null;
         }),
         plugin(
             "shop",
@@ -268,7 +266,7 @@ describe("a call of the frame's own that only asks a plugin (the dock's `roles-r
 
     for (const [kind, person] of PEOPLE)
         for (const [name, hook, ask] of READS)
-            it(`${name}: EVERY OTHER FUNCTION OF THE TRANSACTION PLUGIN THAT CHANGES WHAT IS SENT is refused before it is reached; the token and a query made with it are reached as ever (signed in under ${kind})`, async () => {
+            it(`${name}: EVERY OTHER FUNCTION OF THE TRANSACTION PLUGIN THAT CHANGES WHAT IS SENT, and a query by the name \`authorized\`, is refused before it is reached; the token is reached as ever (signed in under ${kind})`, async () => {
                 const h = made(person, "others");
                 await ask(h.supervisor, person);
                 expect(h.asked).toContain(hook);
@@ -276,7 +274,7 @@ describe("a call of the frame's own that only asks a plugin (the dock's `roles-r
                 const ended = h.adds.slice(0, WRITES.length + READS_OF_TRANSACT.length);
                 expect(ended.slice(0, WRITES.length).map((how, i) => [`${WRITES[i][0]}.${WRITES[i][1]}`, MAY_ONLY_READ.test(how)])).toEqual(WRITES.map(([intf, method]) => [`${intf}.${method}`, true]));
                 expect(ended.slice(WRITES.length)).toEqual(READS_OF_TRANSACT.map(() => "taken"));
-                // (Of the transaction plugin, only the two a reader needs were reached, each time the plugin was asked.)
+                // (Of the transaction plugin, only the one a reader needs was reached, each time the plugin was asked.)
                 expect([...new Set(h.reached)]).toEqual(READS_OF_TRANSACT.map(([intf, method]) => `${intf}.${method}`));
                 expect(h.pushed).toEqual([]);
                 expect(h.signed()).toBe(0);
@@ -294,11 +292,11 @@ describe("a call of the frame's own that only asks a plugin (the dock's `roles-r
         });
 
     for (const [kind, person] of PEOPLE)
-        it(`A PLUGIN THAT ONLY READS WHILE IT ANSWERS (the token, a query) is answered for as before (signed in under ${kind})`, async () => {
+        it(`A PLUGIN THAT ONLY READS WHILE IT ANSWERS (the token) is answered for as before (signed in under ${kind})`, async () => {
             const h = made(person, "others");
             // (What it was refused it caught; its answer is its answer.)
             expect(await h.supervisor.rolesRender(DOCK, action(person))).toEqual({ headline: "Buy a book", detail: null });
-            expect(h.reached).toEqual(expect.arrayContaining(["auth.get-query-token", "authorized.graphql"]));
+            expect(h.reached).toEqual(expect.arrayContaining(["auth.get-query-token"]));
         });
 
     for (const [kind, person] of PEOPLE)

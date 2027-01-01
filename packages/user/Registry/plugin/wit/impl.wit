@@ -7,5 +7,4 @@ world impl {
     include permissions:plugin/imports;
 
     export developer;
-    export authorized;
 }

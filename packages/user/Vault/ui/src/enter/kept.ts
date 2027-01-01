@@ -6,9 +6,10 @@
 //
 // A grant is checked every time it is used and dropped when it no longer
 // stands (by age only where it carries the vault secret, below):
-// - the account's epoch moved past it (the account was signed out of this
-//   browser everywhere, its vault was locked by its holder, or keys were
-//   destroyed): `usable`;
+// - the account's epoch is not the one it was made at (the account was
+//   signed out of this browser everywhere, its vault was locked by its
+//   holder, or keys were destroyed; or the epoch's cookie went and the
+//   epoch was begun anew, epoch.ts): `usable`;
 // - a newer one is placed for the same account: it takes the older one's
 //   place (`keepGrant`);
 // - the chain names another signing key: a signature is then asked for by
@@ -95,9 +96,15 @@ export const keepGrant = async (grant: Grant): Promise<void> => {
 const usable = async (kept: KeptGrant | undefined, epochs: Epochs): Promise<KeptGrant | undefined> => {
     if (!kept) return undefined;
     const now = epochs[kept.account];
-    if (now === undefined || kept.epoch < now) {
-        // Behind: the account was signed out everywhere or keys were
-        // destroyed since. (An epoch that cannot be read counts as that.)
+    if (now === undefined || kept.epoch !== now) {
+        // Not the account's present epoch: the account was signed out
+        // everywhere or keys were destroyed since, or the epoch's cookie
+        // went and the epoch was begun anew (epoch.ts). AND WHERE THE
+        // ACCOUNT'S EPOCH CANNOT BE READ THE GRANT GOES TOO, whatever
+        // epoch its record says, and where it says none. This answers
+        // as the one question of a kept key does (keystore.ts
+        // `keptStands`), and is written out here: that file imports
+        // this one.
         await store.deleteRecord(kept.id);
         return undefined;
     }
@@ -109,9 +116,15 @@ const usable = async (kept: KeptGrant | undefined, epochs: Epochs): Promise<Kept
     return kept;
 };
 
-/** Deletes every grant kept here that no longer stands. */
+/**
+ * Deletes every grant kept here that no longer stands. EACH IS TRIED WHATEVER BECAME OF THE OTHERS: one that the store
+ * fails to delete stays, every other one that no longer stands goes, and this fails with the first failure once all
+ * were tried. Where the listing itself fails, none is tried (`all`).
+ */
 export const dropFallen = async (epochs: Epochs): Promise<void> => {
-    for (const each of await all()) await usable(each, epochs);
+    const failures: unknown[] = [];
+    for (const each of await all()) await usable(each, epochs).catch((e: unknown) => void failures.push(e));
+    if (failures.length) throw failures[0];
 };
 
 /**
@@ -129,14 +142,22 @@ export const dropFallenApart = async (epochs: Epochs): Promise<void> => {
  * every grant kept here for `app` THAT CARRIES THE VAULT SECRET is deleted, whoever's it is. (A grant without it
  * stays, as it did: it signs as the account in that app and nothing more, and going back to the account fetches
  * nothing. statement.ts.) Returns how many went.
+ *
+ * EACH SUCH GRANT IS TRIED WHATEVER BECAME OF THE OTHERS: one that the store fails to delete stays, the rest go, and
+ * this fails with the first failure once all were tried. WHERE THE LISTING ITSELF FAILS, NONE IS TRIED: the grants
+ * kept here are all read before one is deleted (`all`), and a store that fails while they are read ends this there.
  */
 export const dropSecretGrants = async (app: string): Promise<number> => {
+    const failures: unknown[] = [];
     let dropped = 0;
     for (const each of await all()) {
         if (each.app !== app || each.until === undefined) continue;
-        await store.deleteRecord(each.id);
-        ++dropped;
+        await store.deleteRecord(each.id).then(
+            () => void ++dropped,
+            (e: unknown) => void failures.push(e),
+        );
     }
+    if (failures.length) throw failures[0];
     return dropped;
 };
 
@@ -220,9 +241,16 @@ export const heldFor = async (app: string, epochs: Epochs): Promise<{ account: s
 /** Whether any grant is kept here for `account` (on any chain): nothing is opened to say so. */
 export const hasGrant = async (account: string): Promise<boolean> => (await all()).some((g) => g.account === account);
 
-/** Drops the grant kept here for `account`. */
+/**
+ * Drops every grant kept here for `account`, on whatever chain (the host was moved to a new one, and what was kept
+ * for the old one is still here). EACH IS TRIED WHATEVER BECAME OF THE OTHERS: one that the store fails to delete
+ * stays, the rest go, and this fails with the first failure once all were tried. Where the listing itself fails, none
+ * is tried (`all`).
+ */
 export const dropGrant = async (account: string): Promise<void> => {
-    for (const each of await all()) if (each.account === account) await store.deleteRecord(each.id);
+    const failures: unknown[] = [];
+    for (const each of await all()) if (each.account === account) await store.deleteRecord(each.id).catch((e: unknown) => void failures.push(e));
+    if (failures.length) throw failures[0];
 };
 
 /**

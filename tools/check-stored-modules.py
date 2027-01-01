@@ -136,6 +136,8 @@ TABLE = [
      'sdkconform-service.wasm', []),
     ('setcode-service', 'packages/system/SetCode/service-rs/Cargo.toml',
      'setcode-service.wasm', []),
+    ('staged-tx-service', 'packages/system/StagedTx/service/Cargo.toml',
+     'staged-tx.wasm', []),
     ('transact-service', 'packages/system/Transact/service-rs/Cargo.toml',
      'transact-service.wasm', []),
     ('verify-384-service', 'packages/system/VerifyP384/service/Cargo.toml',

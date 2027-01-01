@@ -2269,11 +2269,14 @@ psibase_package(
     DEPENDS ${Explorer_js_DEP} ClientPlugins
     DEPENDS wasm
     # THE LIST HEAD HAD, not the four packages Explorer needs since its page moved onto its
-    # client plugin (Accounts Host HttpServer Ipfs). With the four alone the packages of a
-    # default chain are installed in another order, and t-psibase-tests and t-Transact-test
-    # fail: their chains come up with no billing in force (gofractally/psibase#3646). Which
-    # package leans on this list for its place in the order is not found yet. The list is
-    # cut to the four in the change that states that dependency where it belongs.
+    # client plugin (Accounts Host HttpServer Ipfs). Tests that boot with Explorer have
+    # VirtualServer through this list and lean on it (gofractally/psibase#3646). Shown for
+    # two: the C++ tester's default chain (t-psibase-tests and t-Transact-test came up with
+    # no billing in force; that list names VirtualServer itself now) and
+    # rust/node/psinode/live/delta_join_live.py (its first wait ends at its limit). The
+    # other boot lists that name Explorer are counted in
+    # tools/basesdk/ties-to-billing-and-wallet.txt and not yet run with the four. The list
+    # is cut when each of them names what it needs.
     PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2685,7 +2688,7 @@ psibase_package(
         # tools/basesdk/removed-paths.txt). No package serves it now, and the name stays held
         # for as long as a caller of it is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
-        #   packages/system/Transact/plugin/transact/src/lib.rs:301
+        #   packages/system/Transact/plugin/transact/src/lib.rs:300
         #   packages/system/VirtualServer/plugin/src/lib.rs:61
         #   packages/user/Branding/plugin/src/lib.rs:38
         #   packages/user/Packages/plugin/src/lib.rs:211
@@ -2696,19 +2699,17 @@ psibase_package(
         #   packages/system/MultiAuth/plugin/src/lib.rs:129
         # and the broker's name for the dock, rust/psibase_broker/src/broker.rs:255
         home
-        # Let through by the plugins at
-        #   packages/system/SetCode/plugin/src/lib.rs:90
-        #   packages/system/VirtualServer/plugin/src/lib.rs:181
+        # Let through by packages/system/VirtualServer/plugin/src/lib.rs:181
         explorer
-        # Let through by packages/user/Sites/plugin/src/lib.rs:68; named by the dock's page,
+        # Let through by packages/user/Sites/plugin/src/lib.rs:66; named by the dock's page,
         #   packages/user/Home/ui/src/asks.ts:20
         profiles
-        # Let through by packages/user/Sites/plugin/src/lib.rs:68
+        # Let through by packages/user/Sites/plugin/src/lib.rs:66
         branding
         # Let through by the plugins at
-        #   packages/system/SetCode/plugin/src/lib.rs:52
-        #   packages/system/Transact/plugin/transact/src/lib.rs:281
-        #   packages/user/Sites/plugin/src/lib.rs:68
+        #   packages/system/SetCode/plugin/src/lib.rs:48
+        #   packages/system/Transact/plugin/transact/src/lib.rs:280
+        #   packages/user/Sites/plugin/src/lib.rs:66
         # (made by Packages, which is in this set: none of the three packages names it)
         packages
         # Let through by the plugins at

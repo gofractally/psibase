@@ -13,14 +13,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
-import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
 import { DOCK_APP } from "./origin";
 import { memorySubscribed } from "./subscribed";
 import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
-/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, contract (it says 4), _initialize. */
+/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, contract (it says 6), _initialize. */
 const smallest = (): Uint8Array => {
     const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
     const section = (id: number, body: number[]) => [id, body.length, ...body];
@@ -32,14 +32,17 @@ const smallest = (): Uint8Array => {
         ...section(3, [5, 0, 1, 2, 1, 3]),
         ...section(5, [1, 0, 1]),
         ...section(7, [exports.length, ...exports.flat()]),
-        ...section(10, [5, ...[4, 0, 0x41, 4, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
+        ...section(10, [5, ...[4, 0, 0x41, 6, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
     ]);
 };
 
 type Reply = { id: number; method: string; value: unknown };
 const APP = "market";
-/** What a page of the app is told while a subscription of the app's is held, as `states` says it. */
-const HELD = `not live: ${HELD_REASON}`;
+/**
+ * What a page of the app is told while a subscription of the app's is held, as `states` says it: THE SENTENCE A
+ * PERSON READS, word for word (the page puts it after its own words).
+ */
+const HELD = "not live: updates are on hold: act here after a short wait";
 
 /** A query text that cannot be made ready, where the host has a compiler (`made({ compiler: true })`). */
 const UNREADY = "{ unready }";

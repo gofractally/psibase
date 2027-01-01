@@ -59,6 +59,20 @@ const at = (mode) => `${HARNESS}?slot=${mode}`;
 /** The dock's own address of "Account & keys" as a page, as the dock writes it (Home `desk.ts` `keysPage`). */
 const keysPage = (who) => `${SUPERVISOR}/sign-in.html?${new URLSearchParams({ step: "manage", app: "home", path: "/@supervisor/", account: who })}`;
 
+/**
+ * The tables' database of the supervisor's host, its version and its one store, as the host names them: THE HOST'S OWN
+ * CONSTANTS (Supervisor host/storage-keys.ts, which imports nothing), handed into the frame's document as values (the
+ * walk's last step). In the tree the file is taken from where it is; run from a flat copy, storage-keys.ts is beside
+ * this script as a link to the tree's file (as Supervisor's first-contact.mjs is, lib.mjs).
+ * THE FILE BESIDE THE SCRIPT IS TAKEN ONLY WHERE THE TREE'S IS NOT THERE (the import's own code for a module that is
+ * not found): any other failure of the first import is thrown as it came. IMPORTED HERE, BEFORE ANY STEP: a copy
+ * without the file ends before the walk has made an account or saved anything.
+ */
+const { HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS } = await import("../../../Supervisor/ui/src/host/storage-keys.ts").catch((e) => {
+    if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;
+    return import("./storage-keys.ts");
+});
+
 await needsNewAccounts("slot.mjs");
 const p = await person();
 const { page, context } = p;
@@ -621,12 +635,9 @@ await each(`A PAGE WITH A SLOW PICTURE (answered after ${SLOW_MS} ms) is uncover
 // THE LAST STEP: after it nothing the walk's account saved on this device is left. It reads no request's headers, and
 // the step before it has taken its own answering of requests away.
 /**
- * The tables' database of the supervisor's host, its version and its one store, as the host names them: THE HOST'S OWN
- * CONSTANTS (Supervisor host/storage-keys.ts, which imports nothing), handed into the frame's document as values. In
- * the tree the file is taken from where it is; run from a flat copy, storage-keys.ts is beside this script as a link
- * to the tree's file (as Supervisor's first-contact.mjs is, lib.mjs). Every open below asks for that version.
+ * The tables' database of the supervisor's host, its version and its one store, as the host names them (imported at
+ * the top of this file, before any step). Every open below asks for that version.
  */
-const { HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS } = await import("../../../Supervisor/ui/src/host/storage-keys.ts").catch(() => import("./storage-keys.ts"));
 const TABLES = [HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS];
 /** A host of files that is nobody's: the line the walk puts in the supervisor's list for the test app. */
 const WALK_HOST = `x-files.slot-walk-${A}.example`;

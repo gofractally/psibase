@@ -13,7 +13,7 @@ A view declares what it needs by opening queries against its plugin's schema. Th
 
 ## In the plugin
 
-- **Declare the live query:** `fn live(query: Vec<u8>) -> Live;` Export both the plugin and any calling Rust module with `contract: 4`. Otherwise the client accepts only one answer.
+- **Declare the live query:** `fn live(query: Vec<u8>) -> Live;` Export both the plugin and any calling Rust module with `contract: 6`. Otherwise the client accepts only one answer.
 - **Serve updates** with `live::serve` and call `signal.notify_all()` on changes. The plugin evaluates the query immediately and after each notification. It sends the first answer and any subsequent answer whose packed bytes differ from the last one sent.
 - **Never block.** Use asynchronous Rust. On each call, event or reply, update state, queue outgoing messages with the broker and return immediately. Each reply arrives in a separate call.
 - **Apply pending operations optimistically.** On an intent, record the operation alongside the picture. Apply it to open query results and mark them pending. When the chain confirms or refuses the operation, or it expires, remove it and answer again. Discard pending operations on reload.

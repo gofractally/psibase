@@ -82,15 +82,15 @@ fn serve(store: &mut Store) -> Vec<Envelope> {
             let (method, body) = match e.method.as_str() {
                 "table_get" => {
                     let a: args::table_get = psio::from_pssz(&e.body).unwrap();
-                    (OK, psio::to_pssz(&store.get(&a.table, &a.key)))
+                    (OK, psio::to_pssz(&store.get(&a.table, &a.key).unwrap()))
                 }
-                "table_range" => {
-                    let a: args::table_range = psio::from_pssz(&e.body).unwrap();
-                    (OK, psio::to_pssz(&store.range(&a.table, &a.page).unwrap()))
+                "table_scan" => {
+                    let a: args::table_scan = psio::from_pssz(&e.body).unwrap();
+                    (OK, psio::to_pssz(&store.scan(&a.table, &a.page).unwrap()))
                 }
                 "table_apply" => {
                     let a: args::table_apply = psio::from_pssz(&e.body).unwrap();
-                    (OK, psio::to_pssz(&store.apply(&a.writes)))
+                    (OK, psio::to_pssz(&store.apply(&a.writes).unwrap()))
                 }
                 "subscribe" => {
                     let update = host::Update {
@@ -1422,7 +1422,7 @@ fn every_method_is_held_to_its_class_under_every_pair_of_stamps() {
             let mut store = wallet_of_alice();
             let (outcome, out) = stamped(&mut store, origin, from, method, Vec::new());
             // THE BROKER'S `cancel` IS NOT THE WALLET'S: a module that
-            // answers live queries (contract 4) is told with that word, by
+            // answers live queries (contract 6) is told with that word, by
             // the broker alone, that the asker of a request it serves let
             // go (`psibase_client_plugin::live::withdrawn`). The wallet's
             // own `cancel` (a waiting transfer taken back) is never run
@@ -1551,15 +1551,15 @@ mod through_the_broker {
                 let (method, body) = match call.method.as_str() {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&call.body).unwrap();
-                        (OK, psio::to_pssz(&store.get(&a.table, &a.key)))
+                        (OK, psio::to_pssz(&store.get(&a.table, &a.key).unwrap()))
                     }
-                    "table_range" => {
-                        let a: args::table_range = psio::from_pssz(&call.body).unwrap();
-                        (OK, psio::to_pssz(&store.range(&a.table, &a.page).unwrap()))
+                    "table_scan" => {
+                        let a: args::table_scan = psio::from_pssz(&call.body).unwrap();
+                        (OK, psio::to_pssz(&store.scan(&a.table, &a.page).unwrap()))
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&call.body).unwrap();
-                        (OK, psio::to_pssz(&store.apply(&a.writes)))
+                        (OK, psio::to_pssz(&store.apply(&a.writes).unwrap()))
                     }
                     "subscribe" => {
                         let update = host::Update {

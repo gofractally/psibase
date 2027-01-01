@@ -259,6 +259,80 @@ fn a_variant_is_an_object_of_one_member() {
 }
 
 #[test]
+fn an_accounts_owner_and_a_call_frame() {
+    use psibase::services::accounts::{Owner, Ownership};
+    use psibase::services::transact::CallFrame;
+    // What `accounts::ownerOf` answers: of an account a key owns, and of
+    // one with no owner.
+    let owned = Ownership {
+        owner: Some(Owner::Key(psibase::Claim {
+            verifier: [0xab; 32],
+            rawData: vec![1, 2, 0xab],
+        })),
+        ownerSequence: 1,
+    };
+    let text = format!(
+        r#"{{"owner":{{"Key":{{"verifier":"{}","rawData":"0102AB"}}}},"ownerSequence":1}}"#,
+        "AB".repeat(32)
+    );
+    pinned(&owned, &text);
+    let nobody = Ownership {
+        owner: None,
+        ownerSequence: 0,
+    };
+    pinned(&nobody, r#"{"owner":null,"ownerSequence":0}"#);
+    assert!(reread::<Ownership>(
+        r#"{"owner":{"key":{"verifier":"","rawData":""}},"ownerSequence":1}"#
+    )
+    .starts_with("error: "));
+
+    // What `transact::callFrame` answers.
+    let owners = CallFrame {
+        top: false,
+        owner: Some(account("alice")),
+    };
+    pinned(&owners, r#"{"top":false,"owner":"alice"}"#);
+    pinned(&CallFrame::default(), r#"{"top":false,"owner":null}"#);
+}
+
+#[test]
+fn a_request_for_an_account_and_its_terms() {
+    use psibase::services::accounts::{Owner, Recovery, Request, REQUEST_OWNER_CHANGE};
+    // What `accounts::requestsOf` answers, a request at a time: one its
+    // key has accepted, and the same while its account is held. The hash
+    // in the new owner's claim is its 64 hex digits.
+    let mut request = Request {
+        account: account("alice"),
+        id: 3,
+        kind: REQUEST_OWNER_CHANGE,
+        newOwner: Owner::Key(psibase::Claim {
+            verifier: [0xab; 32],
+            rawData: vec![1, 2, 0xab],
+        }),
+        due: TimePointSec::from_ticks(1795342530),
+        accepted: true,
+        heldAt: None,
+    };
+    let text = |held: &str| {
+        format!(
+            r#"{{"account":"alice","id":3,"kind":0,"newOwner":{{"Key":{{"verifier":"{}","rawData":"0102AB"}}}},"due":"2026-11-22T10:15:30Z","accepted":true,"heldAt":{}}}"#,
+            "AB".repeat(32),
+            held
+        )
+    };
+    pinned(&request, &text("null"));
+    request.heldAt = Some(TimePointSec::from_ticks(1795342470));
+    pinned(&request, &text(r#""2026-11-22T10:14:30Z""#));
+
+    // What `accounts::recoveryOf` answers of an account that has set no
+    // terms.
+    pinned(
+        &Recovery::of(account("alice")),
+        r#"{"account":"alice","partner":null,"changeDelay":604800,"noticeDelay":2592000,"frozenNoticeDelay":7776000}"#,
+    );
+}
+
+#[test]
 fn a_reflected_enum_is_its_cpp_name() {
     let names = [
         (DbId::Service, "service", 0u32),

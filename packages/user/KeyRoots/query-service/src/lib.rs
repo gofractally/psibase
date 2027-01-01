@@ -1,4 +1,4 @@
-//! The key roots directory's queries.
+//! The key directory's queries.
 //!
 //! One GraphQL schema, served as pql and nothing else (`POST /pql`, the
 //! schema at `GET /pql-schema`; the answer is pssz). Anything else is a
@@ -161,8 +161,10 @@ mod service {
             if name.starts_with('#') {
                 return Err("expected a full account name".into());
             }
-            if let Some(row) = accounts::Wrapper::call().getAccount(id) {
-                if row.display_name() != name {
+            // (the name its number is written as: a sub-account's own
+            // label is no part of it)
+            if let Some(registered) = accounts::numbered_name(id) {
+                if registered != name {
                     return Err("account name does not match the registry".into());
                 }
             }
@@ -314,10 +316,7 @@ mod service {
                 .take(MAX_OWN_KEYS)
                 .map(|row| OwnKey {
                     app: if row.app.is_hashed() {
-                        accounts::Wrapper::call()
-                            .getAccount(row.app)
-                            .map(|row| row.display_name())
-                            .unwrap_or_default()
+                        accounts::numbered_name(row.app).unwrap_or_default()
                     } else {
                         row.app.to_string()
                     },

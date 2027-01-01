@@ -473,8 +473,25 @@ fn the_systems_writes_are_bytes_nobody_paid_for(
         disk_after.collateral.quantity.value,
         disk_before.collateral.quantity.value
     );
-    // (51 bytes of 499 GB: under a unit of the price per MB.)
-    assert!(disk_after.spot_price.quantity.value <= disk_before.spot_price.quantity.value);
+    // THE PRICE FOLLOWS THE BYTES LEFT, the collateral being the same: it
+    // never moves against them. What waited from before is in the curve
+    // with the 51, so the bytes left can have FALLEN here, and then the
+    // price stays or rises by the rounding's step; it does not fall.
+    // (A few hundred bytes of 499 GB: most often the same figure.)
+    let price_before = disk_before.spot_price.quantity.value;
+    let price_after = disk_after.spot_price.quantity.value;
+    if disk_after.remaining_capacity >= disk_before.remaining_capacity {
+        assert!(
+            price_after <= price_before,
+            "bytes were freed, so the price {price_before} does not rise: got {price_after}"
+        );
+    }
+    if disk_after.remaining_capacity <= disk_before.remaining_capacity {
+        assert!(
+            price_after >= price_before,
+            "bytes were taken, so the price {price_before} does not fall: got {price_after}"
+        );
+    }
 
     chain.finish_block();
     assert!(

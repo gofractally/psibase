@@ -10,7 +10,8 @@ pub use psibase_names::{
 use std::str::FromStr;
 
 /// An account being registered. Keep the exact base spelling until Accounts
-/// stores it. Numbered accounts inherit the primary spelling on chain.
+/// stores it. A numbered account has no spelling of its own on chain: the
+/// spelling is in its primary's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountName {
     number: AccountNumber,

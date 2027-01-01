@@ -62,6 +62,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -252,7 +253,14 @@ def locked_first():
     print('lock: the home\'s vault is locked for the whole run')
     subprocess.run([PSICL, *NODE, 'broker', 'stop'], env=ENV, capture_output=True)
     subprocess.run([PSICL, 'vault', 'stop'], env=ENV, capture_output=True, text=True, timeout=60)
+    # A process that was told to stop holds the home's lock until it has ended, its socket already gone: the
+    # status then says that nothing answers and the lock is held, and to ask again in a moment. It is asked
+    # again while it says so, up to a last moment.
+    last = time.monotonic() + 30
     said = vault_status()
+    while 'no vault process answers' in said and time.monotonic() < last:
+        time.sleep(0.05)
+        said = vault_status()
     check('no vault process runs' in said, 'before the run no vault process runs (the next starts locked)', said)
 
 

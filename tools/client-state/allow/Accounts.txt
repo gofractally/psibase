@@ -5,3 +5,7 @@ accounts event froze memo?
 accounts event unfroze memo?
 # The spelling of a long name: the number of a hashed name does not hold it, so it is given as text.
 accounts action newNamed name
+# The name a primary account gives one of its sub-accounts. It is stored packed, as an account's full
+# name is; no action takes a packed name, so, like the long name above, it is given as text.
+accounts action setSubName label
+accounts action getSub label

@@ -414,7 +414,7 @@ fn a_list_fails_in_words_where_the_host_says_another_accounts_name_and_the_note_
     assert_eq!(
         changed.failure(&failed.answer),
         Some(
-            "the key roots directory could not be read: what the host said is not what the account is called"
+            "the key directory could not be read: what the host said is not what the account is called"
                 .to_string()
         )
     );
@@ -667,6 +667,40 @@ fn an_event_that_names_the_account_is_one_read_at_its_block_and_one_new_answer_a
     assert_eq!(
         (host.subscriptions.len(), host.pauses, host.words_read()),
         (1, 0, 0)
+    );
+}
+
+// FAULT: a signed-in account whose NAME IS HASHED is not found among the
+// events (an event names an account by its number, which for such a name
+// is not its letters): its own event makes no read; or an event of
+// another account makes one.
+#[test]
+fn an_event_that_names_a_user_whose_name_is_hashed_is_one_read_and_anothers_is_none() {
+    let mut host = Host::start_as(NAME);
+    host.node_has(40, &[("notes", 1)]);
+    let published = Prepared::new(PUBLISHED);
+    let query = host.watch(&published);
+    host.item(query);
+    // ANOTHER ACCOUNT'S KEY, one with a readable name and one whose name is hashed too.
+    host.block(45, vec![key_published("bob", "chat", 2, true)]);
+    host.block(
+        46,
+        vec![key_published("a-very-long-account-name", "chat", 2, true)],
+    );
+    // THE USER'S OWN.
+    host.node_has(47, &[("chat", 2), ("notes", 1)]);
+    host.block(47, vec![key_published(NAME, "chat", 2, true)]);
+    // ONE READ IN ALL, AT THE BLOCK OF THE USER'S OWN EVENT. (The first member is what the case stands on: the
+    // user's name is a hashed one.)
+    assert_eq!(
+        (account(NAME).is_hashed(), host.reads),
+        (
+            true,
+            vec![Read {
+                query: OWN.to_string(),
+                at_least: Some(47)
+            }]
+        )
     );
 }
 

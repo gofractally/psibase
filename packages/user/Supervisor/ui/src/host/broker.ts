@@ -12,7 +12,7 @@ import type { PluginModule } from "./wasm-module";
 /**
  * Something the host must do for a plugin. `json` is the arguments by name, for every call but `submit` and the
  * table calls: A TRANSACTION IS HANDED OUT PACKED AND AS NOTHING ELSE (`packed`), and of such a call the members here
- * are for the host's routing and its words. Nothing is signed by them. A TABLE CALL (`table_get`, `table_range`,
+ * are for the host's routing and its words. Nothing is signed by them. A TABLE CALL (`table_get`, `table_scan`,
  * `table_apply`) IS HANDED OUT PACKED AND AS NOTHING ELSE too, and is answered packed (`Broker.tableReply`).
  */
 export type HostCall = {
@@ -215,7 +215,7 @@ export class Broker {
     addPlugin(app: string, module: PluginModule, now: number): Outcome {
         const schema = module.schema();
         const member = this.members.push(module) - 1;
-        // (Before it is added: the broker carries more than one answer only between modules that said contract 4.)
+        // (Before it is added: the broker carries more than one answer only between modules that said contract 6.)
         this.exports.member_contract(member, module.contract);
         const [a, al] = this.put(app);
         const [s, sl] = this.put(schema);
@@ -297,7 +297,7 @@ export class Broker {
     /**
      * A view of `app` opens a LIVE QUERY on its own app's plugin: `query` is the prepared query's bytes, passed as
      * they are. `request` numbers its answers (`Outside.live`, then its end: "ok" or "error"). `error`: it was not
-     * opened (the plugin is not of contract 4, the query is over the size taken).
+     * opened (the plugin is not of contract 6, the query is over the size taken).
      */
     live(app: string, query: Uint8Array, now: number): Outcome {
         const [a, al] = this.put(app);
@@ -354,7 +354,7 @@ export class Broker {
     }
 
     /**
-     * THE ANSWER TO THE TABLE CALL `id` (`table_get`, `table_range`, `table_apply`), and the only way one is given:
+     * THE ANSWER TO THE TABLE CALL `id` (`table_get`, `table_scan`, `table_apply`), and the only way one is given:
      * `body` is one packed record (./table-wire.ts `tableWire`), copied into the broker's memory as it is. Not
      * `failed`: the call's result. `failed`: the packed words of why. Bytes that are not exactly that record, or an
      * `id` that is a host call but no table call, fail that call's plugin, and the outcome's `error` says why; so

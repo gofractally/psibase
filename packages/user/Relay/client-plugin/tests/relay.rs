@@ -666,13 +666,16 @@ impl Host {
                     }
                     (HOST, "table_get") => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        (OK, psio::to_pssz(&self.tables.get(&a.table, &a.key)))
-                    }
-                    (HOST, "table_range") => {
-                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
                         (
                             OK,
-                            psio::to_pssz(&self.tables.range(&a.table, &a.page).unwrap()),
+                            psio::to_pssz(&self.tables.get(&a.table, &a.key).unwrap()),
+                        )
+                    }
+                    (HOST, "table_scan") => {
+                        let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
+                        (
+                            OK,
+                            psio::to_pssz(&self.tables.scan(&a.table, &a.page).unwrap()),
                         )
                     }
                     (HOST, "present") => {
@@ -688,7 +691,7 @@ impl Host {
                     }
                     (HOST, "table_apply") => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        (OK, psio::to_pssz(&self.tables.apply(&a.writes)))
+                        (OK, psio::to_pssz(&self.tables.apply(&a.writes).unwrap()))
                     }
                     (HOST, "outside") => {
                         let a: args::outside = psio::from_pssz(&envelope.body).unwrap();

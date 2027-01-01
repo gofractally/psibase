@@ -216,7 +216,7 @@ SCENARIO("AuthSig::newAccount does not overwrite an existing account key")
       REQUIRE(create.newNamed("abcdefghijklmnopqrstuvwx", key, key, victim.id).succeeded());
       auto account = victim.to<Accounts>().getAccount(hashed).returnVal();
       REQUIRE(account.has_value());
-      CHECK(account->displayName() == "abcdefghijklmnopqrstuvwx");
+      CHECK(numberedName(*account, *account) == "abcdefghijklmnopqrstuvwx");
       CHECK(account->authService == AuthSig::AuthSig::service);
       REQUIRE(create.newNamed("abcdefghijklmnopqrstuvwx", other, other, attacker.id)
                   .failed("account already exists"));

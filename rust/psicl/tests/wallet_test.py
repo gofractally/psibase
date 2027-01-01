@@ -59,7 +59,8 @@ accounts whose keys are in psicl's vault, and checks, through `psicl call`,
       Permissions screens, a token made by its form, an icon from a file
   C6  psicl as a shell: the home screen, apps live in the background, a
       notice on the frame, `psicl apps`, switching account
-  C7  a query the node refuses: said, reads fail, asked again on a schedule
+  C7  a query the node refuses: said, reads fail, the next one held for the
+      person's next moment in the app
   C8  a running module that changed is started again
   C9  the landing page is an app (www): signed out, the network and its
       head ticking; signing in on the client's own screen (a key in the
@@ -345,12 +346,21 @@ def shows_net(text):
     return re.search(r'(?<![A-Za-z0-9.#-])%s(?![A-Za-z0-9.#-])' % re.escape(net_label()), text) is not None
 
 
+# THE COMMAND'S OWN "applied in block N" LINE, as psicl says it on its error
+# stream: bare, or with a colon and what it counts where the command sent
+# several transactions. The line more that psicl says for an app whose
+# plugin sent one of its own accord ("...: a transaction <app> sent of its
+# own accord while this command ran") is not the command's: no match.
+OWN_APPLIED = re.compile(r'psicl: applied in block (\d+)(?:: of the \d+ transactions this command sent, .*)?$')
+
+
 def applied_block(stderr):
-    """The block `psicl call` says its transaction was applied in: the
-    block the node's reply to the push named. 0 if psicl said no such
-    line (no transaction was applied)."""
-    said = [line for line in stderr.splitlines() if line.startswith('psicl: applied in block ')]
-    return int(said[-1].split()[4]) if said else 0
+    """The block `psicl call` says THE COMMAND'S OWN transaction was applied
+    in: the block the node's reply to the push named, which is the number
+    before any colon of the command's own line. 0 if psicl said no such
+    line (no transaction of the command's own was applied)."""
+    said = [found.group(1) for found in map(OWN_APPLIED.match, stderr.splitlines()) if found]
+    return int(said[-1]) if said else 0
 
 
 class User:
@@ -1590,12 +1600,47 @@ def v2_key_types(alice):
 
 
 def c7_refused(alice):
-    print('C7: a query the node refuses is said, not waited on forever; it is asked again on the client\'s schedule')
+    print('C7: a query the node refuses is said, not waited on forever; the plugin\'s next one is held for the person\'s next moment in the app, and no timer asks for it')
     env = alice.env
+    HELD = 'tokens: its subscription is held until a moment in it that comes after the wait'
+    PASSED = 'tokens: its held subscription is passed on'
+
+    def held(count):
+        """Whether the log comes to say `count` holds of the wallet's subscriptions (looked for up to 20 s)."""
+        end = time.time() + 20
+        while log_of(alice).count(HELD) < count and time.time() < end:
+            time.sleep(0.2)
+        return log_of(alice).count(HELD) == count
+
+    def one_is_held(was_held, was_passed):
+        """Whether the log comes to say ONE MORE hold of the wallet's subscriptions than holds passed on, counted
+        from `was_held` and `was_passed` (looked for up to 20 s): the plugin's last subscription is held now, and
+        no other. HOWEVER LONG THE COMMANDS BEFORE TOOK: a command is itself a moment, so one that begins after
+        the wait passes the held one on, and where the node refuses that one too the next is held (two holds, one
+        passed on)."""
+        def more():
+            log = log_of(alice)
+            return (log.count(HELD) - was_held) - (log.count(PASSED) - was_passed)
+        end = time.time() + 20
+        while more() < 1 and time.time() < end:
+            time.sleep(0.2)
+        return more() == 1
+
+    def acts_until_passed(s, count):
+        """THE PERSON'S COMMANDS IN THE APP, one after another (up to 30 s), until the log says `count` held
+        subscriptions were passed on: a command inside the wait passes nothing on, and the first after it does.
+        Whether it came to exactly that many."""
+        end = time.time() + 30
+        while log_of(alice).count(PASSED) < count and time.time() < end:
+            s.call('summary')
+            time.sleep(0.2)
+        return log_of(alice).count(PASSED) == count
+
     # The next two subscriptions of tokens are sent with a query its
     # service does not answer (a hook of psicl's, for this).
     alice.env = dict(env, PSICL_BREAK_QUERY='tokens:2')
     try:
+        was_held, was_passed = log_of(alice).count(HELD), log_of(alice).count(PASSED)
         s = alice.session()
         started = time.time()
         summary = s.call('summary')
@@ -1604,41 +1649,54 @@ def c7_refused(alice):
         error = s.fails('balances', PAGE)
         check(error and error.startswith('refused:'), 'a read that needs the first answer fails, with the kind `refused`')
         check(time.time() - started < 20, 'at once, not after a timeout')
+        # THE PLUGIN ASKED AGAIN AT ONCE, AND THAT ONE IS HELD. (Not counted as "one hold in all": `balances`
+        # above is a moment too, and on a slow run it comes after the wait.)
+        check(one_is_held(was_held, was_passed), 'the plugin\'s next subscription is held, once: no spin')
+        # THE PERSON'S NEXT COMMAND IN THE APP AFTER THE WAIT (2 s) is a moment: the one held is asked for with it.
+        # It is the second of the two the service refuses, so the plugin's next is held again (its wait: 4 s).
+        check(acts_until_passed(s, was_passed + 1) and held(was_held + 2),
+              'a command of the person\'s after the wait passes it on, once; refused again, the next one is held again')
+        check(acts_until_passed(s, was_passed + 2), 'and a command after that wait passes the third on')
         s.wait('synced', 60)
         check(s.call('summary')['status'] == 'live' and balance_of(s) is not None,
-              'asked again, twice, until the node answered: live after %.0f s, and reads answer' % (time.time() - started))
-        check(time.time() - started >= 8, 'the second and third were held back (3 s, then 6 s): no spin')
+              'the node answered it: live after %.0f s, and reads answer' % (time.time() - started))
+        check(log_of(alice).count(HELD) == was_held + 2 and log_of(alice).count(PASSED) == was_passed + 2,
+              'held twice and passed on twice in all: the node was asked three times, as often as the plugin asked and no more')
         s.close()
     finally:
         alice.env = env
-    check(log_of(alice).count('tokens: its subscription is asked for again in') >= 2, 'the schedule is the client\'s, for every plugin')
     # An answer that cannot be READ (the service answers, and not what the plugin's query was compiled for: a
     # hook of psicl's keeps the compiled reading for the broken query) comes to nothing in the same way: the
-    # plugin, which asks again at once, is held back on the same schedule.
-    held = log_of(alice).count('tokens: its subscription is asked for again in')
+    # plugin, which asks again at once, is held in the same way.
     alice.new_session()
     alice.env = dict(env, PSICL_BREAK_QUERY='tokens:2:compiled')
     try:
+        was_held, was_passed = log_of(alice).count(HELD), log_of(alice).count(PASSED)
         s = alice.session()
         started = time.time()
         error = s.fails('balances', PAGE)
         check(error and error.startswith('refused:') and 'cannot be read' in error, 'an answer that cannot be read with the schema held: the read fails, kind `refused`: ' + (error or '')[:90])
+        check(held(was_held + 1), 'the plugin asked again at once, and that one is held, once: an unreadable answer is not asked for again as fast as the plugin asks')
+        check(acts_until_passed(s, was_passed + 1) and held(was_held + 2),
+              'a command of the person\'s after the wait passes it on, once; unreadable again, the next one is held again')
+        check(acts_until_passed(s, was_passed + 2), 'and a command after that wait passes the third on')
         s.wait('synced', 60)
-        check(s.call('summary')['status'] == 'live', 'the plugin asked again until an answer could be read: live after %.0f s' % (time.time() - started))
-        check(time.time() - started >= 8 and log_of(alice).count('tokens: its subscription is asked for again in') >= held + 2,
-              'and was held back each time (3 s, then 6 s): an unreadable answer is not asked for again as fast as the plugin asks')
+        check(s.call('summary')['status'] == 'live', 'an answer could be read: live after %.0f s' % (time.time() - started))
         s.close()
     finally:
         alice.env = env
+    # On a terminal: the wallet says that it cannot be read; the person's next key in the wallet after the wait
+    # has it asked for. (The one `wait:` is the host's own rule, on the terminal's own clock: a key passes a
+    # held subscription on 2 s after the one before it came to nothing. Nothing of another process is waited for.)
     screen = None
     alice.env = dict(env, PSICL_BREAK_QUERY='tokens:1')
     try:
-        screen = alice.headless(n('until:cannot_be_read_now dump until:head_block until:PSI dump'), size='110x30')
+        screen = alice.headless(n('until:cannot_be_read_now dump wait:2500 1 until:head_block until:PSI dump'), size='110x30')
     finally:
         alice.env = env
     parts = screen.split('----\n')
     check('cannot be read now: ' in parts[0] and 'The network did not answer the wallet' in parts[0], 'the terminal wallet says the wallet cannot be read, and why')
-    check(shows_net(parts[1]) and 'Live · head block' in parts[1], 'and shows it when the node answered')
+    check(shows_net(parts[1]) and 'Live · head block' in parts[1], 'and shows it when the person pressed a key after the wait and the node answered')
 
 
 def c8_module_changed(alice):
@@ -3053,14 +3111,15 @@ def signed_in_elsewhere(bob, terminal, signed_out):
 
     NO CLOCK DECIDES THE ORDER HERE. The check was once a race of two
     clocks: the terminal typed its first key `wait:1500` after its opening
-    pause, which on the landing page lasts its whole 5 s, and the driver
-    signed bob in 4 s after starting it. So the key came AFTER the sign-in,
-    the terminal rightly said so at that key, and "nothing new with no key
-    pressed" was red with nothing wrong in psicl. Now:
+    pause, which on the landing page then lasted its whole 5 s, and the
+    driver signed bob in 4 s after starting it. So the key came AFTER the
+    sign-in, the terminal rightly said so at that key, and "nothing new
+    with no key pressed" was red with nothing wrong in psicl. Now:
 
-      1. The terminal takes a key (Down) and dumps. The driver reads the
-         terminal's output as it comes, and signs bob in when it HAS that
-         dump: the key was before the sign-in.
+      1. The terminal waits until its own screen shows a block of the
+         chain (`until:`), takes a key (Down) and dumps. The driver reads
+         the terminal's output as it comes, and signs bob in when it HAS
+         that dump: the key was before the sign-in.
       2. The terminal then waits for its own screen to show a later block
          of the chain (`until:`; the landing page shows the head block,
          which ticks with no key pressed) and dumps again. When the
@@ -3072,6 +3131,17 @@ def signed_in_elsewhere(bob, terminal, signed_out):
          NOT ON IT.
       3. The key `1`: the notice, on the whole screen. A second later
          Enter, which ends the session.
+
+    THE FIRST `until:` IS WHAT STEP 2 STANDS ON, and it stands in for no
+    pause. A signed-out terminal comes to rest within a moment of its
+    start (its opening pause ends when nothing has come to it for 150 ms):
+    a guest's subscription to a service's query is failed before anything
+    is asked of the node for it, and the next one is held. The landing
+    page's subscription to the chain's head is answered at once, with no
+    block while none is known, and only the event of the chain's next
+    block brings one. A key taken before that is dumped with no block on
+    the screen, and "its block is a later one" has nothing to be later
+    than.
 
     A round in which the order cannot be told is no verdict and is played
     again, at most twice (the terminal had already written its second dump
@@ -3105,10 +3175,14 @@ def signed_in_elsewhere(bob, terminal, signed_out):
     def played(seen):
         # The block the terminal waits for: the landing page says `block #<number>`, and the text waited for
         # is that without its last digit, so it is on the screen for ten blocks and cannot be stepped over.
-        # It begins 12 to 21 blocks after `seen`: the terminal's first dump comes 7 s after its start.
+        # It begins 12 to 21 blocks after `seen`: the terminal's first dump comes when its screen has shown a
+        # block and it has taken its key (on no clock of this check's), and the sign-in that follows that dump
+        # has to have returned before the block waited for shows.
         tens = (seen + 21) // 10 if seen is not None else None
         waits_for = 'block_#%d' % tens if tens is not None else 'block_#'
-        other = terminal('Down dump until:%s dump text:1 dump wait:1000 Enter' % waits_for)
+        # (The first key waits for a block on the terminal's own screen: the page is drawn before the first
+        # block's event has come, and the block on that dump is the one the later block is compared with.)
+        other = terminal('until:block_# Down dump until:%s dump text:1 dump wait:1000 Enter' % waits_for)
         shown = Dumps(other)
         r = {'shown': shown, 'waits for': waits_for.replace('_', ' '), 'at': {}, 'sure': False, 'idle': None, 'key': None, 'last': '', 'err': ''}
         try:
@@ -3151,7 +3225,8 @@ def signed_in_elsewhere(bob, terminal, signed_out):
         # Again, from the signed-out home: the round signed bob in.
         print('  no verdict (%s): played again. %s' % (r['why not'], times(r)))
         bob.psicl('logout')
-        seen = block_on(bob.headless('dump', size='110x24', app=None))
+        # (As before the first round: the head block is waited for on the screen, and no time.)
+        seen = block_on(bob.headless('until:block_# dump', size='110x24', app=None))
     print('  ' + times(r))
     before, idle, key, err = r['before'], r['idle'], r['key'], r['err']
 

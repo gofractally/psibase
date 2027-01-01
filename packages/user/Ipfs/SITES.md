@@ -508,10 +508,9 @@ fallback added for it, and nothing new may be built on `sites`.
   it through `sites:plugin`.
 
 **Plugins that import `sites:plugin`** (uploads and settings of a site in
-`sites`, or its queries): Workshop (`upload`, `upload_tree`, `enable_spa`,
-`set_csp`, `set_cache_mode`, `delete_csp`, `remove`), Explorer
-(`authorized::graphql`), Packages (the upload of a package's `data/`),
-Tokens and Branding (the icon and the logo above).
+`sites`): Workshop (`upload`, `upload_tree`, `enable_spa`, `set_csp`,
+`set_cache_mode`, `delete_csp`, `remove`), Packages (the upload of a
+package's `data/`), Tokens and Branding (the icon and the logo above).
 
 **Packages whose own files are still installed into `sites`** (`data/` in
 the package, or a `sites` action in its postinstall):

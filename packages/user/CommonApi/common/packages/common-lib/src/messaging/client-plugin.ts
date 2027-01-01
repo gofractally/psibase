@@ -328,8 +328,23 @@ export type ClientPluginRequest = {
      * the frame removes it (one transaction, the account's) and answers the rows as they are then. Refused for every
      * origin but the dock's.
      */
+    /**
+     * `shown`, with a press: WHAT THE PRESSED ROW SHOWED, the row's own `kind` as the panel was given it (0: no row,
+     * held; any other: a row with a key). THE FRAME COMPARES IT with what the chain and this device's mark say at the
+     * press, before it writes a hold, has anything signed or sends anything: an app's row shown with a key is removed
+     * only while the chain has a row for the app, and a hold is lifted only while there is no row and the hold is
+     * there. In every other state the answer fails under the code `changed`, and NOTHING WAS SENT OR SIGNED AND NO
+     * HOLD WRITTEN. A press that says none is not done either: its answer fails as any other failure does, in a
+     * sentence of its own.
+     * `other`, with a press: THE ROW WAS SHOWN AS HOLDING A KEY THAT IS NOT THIS DEVICE'S (the row's own `other`).
+     * Compared the same way: a row shown so is removed as another passkey's key only while it holds one, and a row
+     * shown as this device's own is not removed where the list would now show it as another's. WHOSE KEY A ROW HOLDS
+     * is told where a mark of this device's says "another passkey's": the vault is asked for the key it makes (no
+     * signature) and the chain's row is read once more for the key in it. A mark found stale so, at the press on a
+     * row shown as another passkey's key, is taken away before the answer fails under `changed`.
+     */
     /** `marked`: ONLY WHERE THIS DEVICE HAS MARKED A ROW as another passkey's (the frame's own memory): else the answer is no rows and NOTHING IS ASKED OF THE NODE (the dock's look at its start). */
-    | { action: "key-rows"; id: number; as: string; remove?: string; press: boolean; marked?: true }
+    | { action: "key-rows"; id: number; as: string; remove?: string; shown?: number; other?: true; press: boolean; marked?: true }
     /**
      * A SEND IN A ROLE, UNWOUND BY THE DOCK (Supervisor host/roles-wire.ts): `roles-wrap` asks the auth plugin of
      * `account` (which plugin is the host's to say, from the chain) to wrap `actions`; `roles-send` sends what the
@@ -408,7 +423,11 @@ export type ClientPluginPayload =
     | { kind: "intro-ticket"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
     /** The answer to `key-rows`: the account's published keys, an app each (`kind` 1: a plain key; 2: an extended one), or why they could not be read or the row removed. */
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
-    | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
+    /** (`changed`: a press was refused because its row is not as the press says it showed: nothing was sent or signed and no hold was written, and `message` is the sentence for the person as it is.) */
+    /** (`not-known`: a Remove left for the node, and whether it applied is not known: it may still. `message` is the frame's own failure, not a sentence for the person.) */
+    /** (`hold-stands`: a Remove failed with the row as it was, and the frame could not take back the hold it had written for it: the key is as it was, and the app is kept from publishing it on this device. `message` is what the Remove failed with.) */
+    /** (`refused-unread`: the node refused a Remove, and the read of the row that would say whether it is gone failed: nothing was undone (the hold of an own key's Remove is kept), and whether the key was removed is not known. `message` is what the node refused with, not a sentence for the person.) */
+    | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode | "changed" | "not-known" | "hold-stands" | "refused-unread"; message: string }
     /** The answer to `roles-wrap` ({ service, answer }) and `roles-send` (true), or why not. */
     | { kind: "roles"; id: number; ok: true; value: unknown }
     | { kind: "roles"; id: number; ok: false; message: string }
@@ -445,7 +464,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             (data.name === undefined || typeof data.name === "string") &&
             (data.ask === undefined || data.ask === true)) ||
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
-        (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||
+        (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string") && (data.shown === undefined || typeof data.shown === "number") && (data.other === undefined || data.other === true)) ||
         (data.action === "roles-use" && typeof data.id === "number" && typeof data.as === "string" && (data.account === undefined || typeof data.account === "string")) ||
         ((data.action === "roles-wrap" || data.action === "roles-send" || data.action === "roles-render" || data.action === "roles-working") && typeof data.id === "number" && typeof data.as === "string" && typeof data.account === "string" && Array.isArray(data.actions) && (data.parent === undefined || typeof data.parent === "string") && (data.said === undefined || typeof data.said === "string")) ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||

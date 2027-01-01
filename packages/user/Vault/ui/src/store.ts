@@ -353,7 +353,9 @@ export const deleteRecord = (id: string) => run("readwrite", (s) => s.delete(id)
  * ONE OF THOSE RECORDS, READ AND WRITTEN IN ONE TRANSACTION, as `update` does it for a vault's: for a writer whose
  * write depends on what is under the id. `change` is handed the record AS IT IS NOW (none: nothing is kept under the
  * id) and answers what becomes of it: `put`, the record to keep in its place; `remove`; or nothing, and nothing is
- * written. Answers whether it wrote or removed.
+ * written. Answers whether it wrote or removed. THE RECORD IS REMOVED ONLY WHERE THE ANSWER SAYS `remove: true`:
+ * whatever else is answered with no `put` (a `remove` that is not true, an empty answer, a promise) writes nothing
+ * and removes nothing, as where nothing is answered.
  *
  * `change` RUNS INSIDE THE TRANSACTION AND WAITS FOR NOTHING, as `update`'s does: a writer that needs WebCrypto (a
  * sealing) does that work BEFORE it calls this, for the record it read then, and its `change` looks whether the
@@ -369,10 +371,11 @@ export const changeRecord = async <T extends { id: string }>(id: string, change:
             let ended: { changed: boolean } | { failed: unknown } | undefined;
             read.onsuccess = () => {
                 try {
-                    const to = change(read.result);
-                    if (to && "put" in to) s.put(to.put);
-                    else if (to) s.delete(id);
-                    ended = { changed: to !== undefined };
+                    const to: { put?: T; remove?: unknown } | undefined = change(read.result);
+                    const removes = to !== undefined && !("put" in to) && to.remove === true;
+                    if (to !== undefined && "put" in to) s.put(to.put);
+                    else if (removes) s.delete(id);
+                    ended = { changed: to !== undefined && ("put" in to || removes) };
                 } catch (failed) {
                     ended = { failed };
                 }
