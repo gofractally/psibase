@@ -1038,6 +1038,94 @@ fn the_first_send_to_a_network_shows_it_and_sends_on_the_second_enter() {
     );
 }
 
+/// WHAT IS TYPED WHILE A NETWORK IS LOOKED AT IS KEPT. The answer puts
+/// nothing back over the form: it only arms Enter for the network that
+/// was shown, where the form's To still names it. An amount corrected
+/// meanwhile is the amount the screen shows, and the amount that is sent.
+#[test]
+fn what_is_typed_while_a_network_is_looked_at_is_kept_and_is_what_is_sent() {
+    let mut played = Played::default().open();
+    played.key("s");
+    played.keys("cfe");
+    played.key("Tab");
+    played.keys("10");
+    played.key("Tab");
+    played.keys("bob@new.example");
+    // Enter: the network was not sent to before, and it is looked at.
+    // That asks the other network, and takes a while.
+    played.hold = Some("meet");
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [
+            said("send_to", "cfe|10|bob@new.example|7"),
+            said("meet", "new.example")
+        ]
+    );
+    // Meanwhile the amount is corrected: 10 becomes 105.
+    played.key("BackTab");
+    played.keys("5");
+    assert_eq!(field(&played.screen, "Amount"), "105");
+    // The network is shown. The form is as the person has it, with the
+    // cursor in the field they are typing into.
+    played.let_go();
+    assert_eq!(field(&played.screen, "Amount"), "105", "{}", played.screen);
+    let amount = played
+        .screen
+        .lines()
+        .position(|line| line.starts_with("  Amount"))
+        .unwrap();
+    assert_eq!(played.cursor.map(|(_, y)| y as usize), Some(amount));
+    assert_eq!(played.green, "You have not sent to new.example before. calls itself NewNet, as of 2026-12-11 · new.example. Check the name, then press Enter again to send.");
+    // Enter again sends what the form shows.
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [
+            said("use_provider", &format!("new.example|{}", third())),
+            said("send_to", "cfe|105|bob@new.example|7"),
+            said("carry", "new.example|0|true")
+        ]
+    );
+}
+
+/// WHERE THE ADDRESS WAS CHANGED MEANWHILE, the network that was looked
+/// at is not the one the form names now. Enter is not armed for it and
+/// "Check the name…" is not said: the next Enter looks at the network
+/// that stands there.
+#[test]
+fn an_address_changed_while_its_network_is_looked_at_is_not_armed_for_enter() {
+    let mut played = Played::default().open();
+    played.key("s");
+    played.keys("cfe");
+    played.key("Tab");
+    played.keys("10");
+    played.key("Tab");
+    played.keys("bob@new.example");
+    played.hold = Some("meet");
+    played.key("Enter");
+    played.asked();
+    // The address is changed while the look is out.
+    played.keys("s");
+    played.let_go();
+    assert_eq!(field(&played.screen, "To"), "bob@new.examples");
+    assert_eq!(
+        played.green,
+        "Not sent: the address was changed before new.example was shown to you."
+    );
+    // Enter keeps nothing for new.example and sends nothing: the
+    // network that stands there is looked at, and shown.
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [
+            said("send_to", "cfe|10|bob@new.examples|7"),
+            said("meet", "new.examples")
+        ]
+    );
+    assert_eq!(played.green, "You have not sent to new.examples before. calls itself NewNet, as of 2026-12-11 · new.examples. Check the name, then press Enter again to send.");
+}
+
 /// IN THE BROWSER'S TERMINAL a network not sent to before cannot be asked (a page may contact no host the
 /// person has not listed): the view sends nothing and hands the person to the bridge's page, the form filled.
 #[test]

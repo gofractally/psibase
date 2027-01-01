@@ -479,6 +479,15 @@ fn answered(form: u64) {
     });
 }
 
+/// The network a form's To names: what stands after the @, as the
+/// plugin reads an address (no spaces around it, in small letters).
+/// Empty: it names none.
+fn network_of(to: &str) -> String {
+    to.split_once('@')
+        .map(|(_, network)| network.trim().to_lowercase())
+        .unwrap_or_default()
+}
+
 fn new_form() -> Mode {
     let mut fields: [String; 4] = Default::default();
     fields[DAYS] = api::DEFAULT_DAYS.to_string();
@@ -1494,10 +1503,7 @@ impl ViewHandler for View {
                         )));
                         return Ok(());
                     };
-                    let network = fields[TO]
-                        .split_once('@')
-                        .map(|(_, network)| network.trim().to_lowercase())
-                        .unwrap_or_default();
+                    let network = network_of(&fields[TO]);
                     // (The form this Enter was pressed on: the answers
                     // below look whether it is still the one shown.)
                     let form = entered();
@@ -1614,15 +1620,31 @@ impl ViewHandler for View {
                                 Ok(_) if entered() != form => say(Ok(format!(
                                     "Not sent: you left the form before {network} was shown to you."
                                 ))),
+                                // WHAT WAS TYPED WHILE THE NETWORK WAS
+                                // LOOKED AT IS KEPT. The form is the one
+                                // shown now (the arm above): nothing it
+                                // held at Enter is put back over it, not
+                                // an amount corrected since. It is only
+                                // told which network was shown, and that
+                                // only where its To still names that
+                                // network. Where the address was changed
+                                // meanwhile, Enter is not asked for: the
+                                // next one looks at the network that
+                                // stands there now.
                                 Ok(shown) => {
-                                    say(Ok(format!("You have not sent to {network} before. {}. Check the name, then press Enter again to send.", chain_words(Some(&shown), &shown.chain))));
-                                    with(|ui| {
-                                        ui.mode = Mode::Send {
-                                            fields,
-                                            focus,
-                                            seen: Some(shown),
+                                    let named = with(|ui| match &mut ui.mode {
+                                        Mode::Send { fields, seen, .. }
+                                            if network_of(&fields[TO]) == network =>
+                                        {
+                                            *seen = Some(shown.clone());
+                                            true
                                         }
+                                        _ => false,
                                     });
+                                    say(Ok(match named {
+                                        true => format!("You have not sent to {network} before. {}. Check the name, then press Enter again to send.", chain_words(Some(&shown), &shown.chain)),
+                                        false => format!("Not sent: the address was changed before {network} was shown to you."),
+                                    }));
                                 }
                                 // THIS CLIENT CANNOT ASK THAT NETWORK ITSELF (a browser page may contact no host the
                                 // person has not listed): the bridge's page can, through that network's own window. The
