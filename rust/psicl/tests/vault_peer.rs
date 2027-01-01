@@ -352,7 +352,7 @@ fn ended(psicl: &std::process::Output) -> (Option<i32>, String, String) {
 }
 
 /// What a vault process says that is not given its home's lock, whole.
-const NOT_GIVEN: &str = "psicl: another vault process of this home holds the home's lock (it runs, or it is starting), so this one ends. Where nothing answers at the home's socket, that process has to be ended before a new one can serve.\n";
+const NOT_GIVEN: &str = "psicl: another vault process of this home holds the home's lock (it runs, is starting, or is ending), so this one ends. Where nothing answers at the home's socket, that process has to be ended before a new one of this psicl can serve.\n";
 
 /// A VAULT PROCESS THAT IS NOT GIVEN ITS HOME'S LOCK SAYS SO AND ENDS, here
 /// where the holder does not answer at the socket. This test holds the
