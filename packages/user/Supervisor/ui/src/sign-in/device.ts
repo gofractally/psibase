@@ -7,7 +7,8 @@
 import { isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { takeUpArrivals } from "../arrived-list";
-import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
+import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../../../../Vault/ui/src/auth-record";
+import { requestsOf, requestsRequest } from "../auth-requests";
 // (../generated/** is not in the checkout: `yarn queries` makes it (../../prepare-queries.mjs), and `yarn test`, `yarn typecheck` and `yarn build` run that first.)
 import { authServicesQuery } from "../generated/accounts/auth-services.pql";
 import { askChainId } from "../host/chain-id";
@@ -1142,9 +1143,10 @@ export interface ChainRecord {
     recoveryRequests: { id: number }[];
 }
 
-// THE RECORD IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: a prepared query, where `checker` is bytes
-// and a key its DER bytes), and so are the recovery requests that wait, which are no member of the record: a second
-// prepared query beside it, by their ids alone. Nothing is asked of the service as text.
+// THE RECORD IS READ FROM THE SERVICE'S PACKED ANSWER (the Vault page's auth-record.ts: a prepared query, where
+// `checker` is bytes and a key its DER bytes), and so are the recovery requests that wait, which are no member of the
+// record: a second prepared query beside it (../auth-requests.ts), by their ids alone. Nothing is asked of the
+// service as text.
 
 // A public key however the node writes it (PEM or hex DER), as the hex of
 // its compressed point, so that two spellings of one key compare equal.
