@@ -39,7 +39,6 @@
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/system/Spki.hpp>
-#include <services/system/VirtualServer.hpp>
 #include <services/user/Tokens.hpp>
 #include "Guest.hpp"
 
