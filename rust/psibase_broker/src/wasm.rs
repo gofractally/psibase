@@ -105,7 +105,19 @@
 //!                                      to the crate's one table (`show`): what would sign,
 //!                                      use the person's keys, reach an outside host or put
 //!                                      something before the person is refused in words, and
-//!                                      no host is handed it
+//!                                      no host is handed it. WHICH CALLS ARE IN THE CHAIN is
+//!                                      the broker's own record, kept by value with every
+//!                                      request the call caused: what a module sends while it
+//!                                      is entered for a request of the chain, or for the one
+//!                                      answer to a call it sent there, unless it names
+//!                                      another open request of its own; and so for as long
+//!                                      as what the call caused lives, also once the call
+//!                                      itself is over. NOT HELD, THOUGH A READ MAY STAND
+//!                                      BEHIND IT: what a plugin does at an item of a stream
+//!                                      (also of a subscription a read opened) and at a
+//!                                      notification it sent itself (also from inside a
+//!                                      read). And what is no read's doing: its page's next
+//!                                      call
 //!   live_reads(app, query, now) -> out `live`, with the same word
 //!   call_ticket(app, method, json, marker, ticket, now) -> out
 //!                                      THE CALL THAT SHOWS ONE STORED ACTION: `call` by the view
@@ -115,14 +127,18 @@
 //!                                      of `app`'s own: for any other number the outcome's
 //!                                      `request` is answered an error in `outside`, and no
 //!                                      plugin is handed anything. The chain under it ONLY
-//!                                      READS (the crate's `show`), and in it `app`'s plugin is
-//!                                      answered the stored action (its host call `shown`)
+//!                                      READS (the crate's `show`; which calls are in it is
+//!                                      the broker's own record, as for `call_reads`), and in
+//!                                      it `app`'s plugin is answered the stored action (its
+//!                                      host call `shown`)
 //!   live_ticket(app, query, ticket, now) -> out      `live`, under a ticket in the same way
 //!   show_taken(id, place, now) -> out  the answer to the host call `show` numbered `id`, and
 //!                                      the only way one is given: its stored actions are shown
 //!                                      at `place`, the host's own number for where (a page).
 //!                                      What that place held ends, the show's tickets are open
-//!                                      there, and the plugin that asked is answered. A show is
+//!                                      there, and the plugin that asked is answered. Where
+//!                                      nothing was taken (the show's call is over, or `id` is
+//!                                      no open show) the outcome's `error` says so. A show is
 //!                                      refused by `host_reply` with "error"; an "ok" or a
 //!                                      "next" for one is refused, its plugin is failed, and
 //!                                      the outcome's `error` says so
@@ -233,7 +249,7 @@
 //! answered "no client plugin"; the host may add it and the caller retry.
 
 use crate::broker::{
-    not_a_result, Broker, HostCall, ModuleIo, Outside, SHOW, SHOW_BY_TAKEN, SUBMIT,
+    not_a_result, Broker, HostCall, ModuleIo, Outside, SHOW, SHOW_BY_TAKEN, SHOW_NOT_TAKEN, SUBMIT,
     SUBMIT_BY_APPLIED,
 };
 use crate::live::{LiveCalls, LiveOut};
@@ -544,11 +560,6 @@ impl State {
                 LiveOut::End(None) => ("ok".to_string(), "null".to_string(), None),
                 LiveOut::End(Some(why)) => (ERROR.to_string(), quoted(&why), None),
             };
-            // (A query that is over: what was said of its request when it
-            // was entered is forgotten with it.)
-            if let Some(id) = message.in_reply_to.filter(|_| live.is_none()) {
-                self.broker.forget_only_reads(id);
-            }
             return OutsideOut {
                 to: message.to,
                 from: message.from,
@@ -568,7 +579,6 @@ impl State {
                     self.calls.get(&id).cloned()
                 } else {
                     self.broker.forget_shown(id);
-                    self.broker.forget_only_reads(id);
                     self.calls.remove(&id)
                 };
                 let with_bytes = if message.method == NEXT {
@@ -967,9 +977,18 @@ pub unsafe extern "C" fn call_beside(
 /// A CALL THAT ONLY READS: `call` by the view of `app` (with a `marker`
 /// that is not the empty text: `call_beside`, with the byte values given
 /// by `beside`), and the host's word that nobody pressed anything to have
-/// it made. The request's root is marked before anything under it is
-/// carried (`Broker::only_reads_for`), so the whole chain is held to the
-/// one table (`crate::show::refused`), whichever plugin calls.
+/// it made. That word is said with the request itself
+/// (`Broker::request_as_reads`), so the whole chain is held to the one
+/// table (`crate::show::refused`), whichever plugin calls. Which calls
+/// are in the chain is the broker's own record, kept by value with every
+/// request the call caused: what a module sends while it is entered for a
+/// request of the chain, or for the one answer to a call it sent there,
+/// unless it names another open request of its own; and so for as long
+/// as what the call caused lives, also once the call itself is over. Not
+/// held, though a read may stand behind it: what a plugin does at an item
+/// of a stream (also of a subscription a read opened) and at a
+/// notification it sent itself (also from inside a read). And what is no
+/// read's doing: its page's next call.
 ///
 /// (There is no `shown` here: a `present` in such a chain is refused, so
 /// whether another app's view could be shown for it is never asked.)
@@ -1035,29 +1054,36 @@ pub unsafe extern "C" fn call_ticket(
     )
 }
 
-/// The view of `app` lets go of a request it made with `call`.
+/// The view of `app` lets go of a request it made with `call`. The
+/// number of a request that another app's view made changes nothing.
 #[no_mangle]
 pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, now: u64) -> u64 {
     let app = text(app, app_len);
     with(|state| {
         state.broker.set_now(now);
-        // (What was said of a request when it was entered is forgotten
-        // only for a request of this view's own: another app's request
-        // is not over because this view names its number.)
+        // (That a request only reads is kept by the broker, with the
+        // request and with what it caused: nothing is forgotten for it
+        // here. The broker ends a request only for the view that made it:
+        // another app's request is not over because this view names its
+        // number.)
         let stopped = state.live.stop(&mut state.broker, &app, request);
-        let own = stopped
-            || state
-                .calls
-                .get(&request)
-                .is_some_and(|(owner, _)| *owner == app);
         if !stopped && !state.live.has(request) {
             state.broker.cancel_as(&view_address(&app), request);
-            state.calls.remove(&request);
-            state.beside.remove(&request);
-            state.broker.forget_shown(request);
-        }
-        if own {
-            state.broker.forget_only_reads(request);
+            // WHAT IS KEPT HERE FOR A REQUEST is let go of as the broker
+            // lets go of the request: only for the app whose view made
+            // it. Another app's view that names the number ends nothing
+            // of it, so its answer is still read by the method it was
+            // asked with, with its byte values beside it where it had
+            // them, and what is presented for it is presented still.
+            let own = state
+                .calls
+                .get(&request)
+                .is_some_and(|(asker, _)| *asker == app);
+            if own {
+                state.calls.remove(&request);
+                state.beside.remove(&request);
+                state.broker.forget_shown(request);
+            }
         }
         state.settle(now, Outcome::default())
     })
@@ -1126,7 +1152,10 @@ fn live_query(app: String, query: &[u8], under: Under, now: u64) -> u64 {
     with(|state| {
         state.broker.set_now(now);
         let opened = match under {
-            Under::Nothing | Under::Reads => state.live.open(&mut state.broker, &app, query),
+            Under::Nothing => state.live.open(&mut state.broker, &app, query),
+            Under::Reads => state
+                .live
+                .open_reads(&mut state.broker, &app, query, OnlyReads::Dock),
             Under::Ticket(ticket) => {
                 state
                     .live
@@ -1138,20 +1167,13 @@ fn live_query(app: String, query: &[u8], under: Under, now: u64) -> u64 {
                 error: Some(error),
                 ..Outcome::default()
             }),
-            Ok(request) => {
-                // (Before anything is carried: what a module sends is
-                // carried in `settle`.)
-                if matches!(under, Under::Reads) {
-                    state.broker.only_reads_for(request, OnlyReads::Dock);
-                }
-                state.settle(
-                    now,
-                    Outcome {
-                        request,
-                        ..Outcome::default()
-                    },
-                )
-            }
+            Ok(request) => state.settle(
+                now,
+                Outcome {
+                    request,
+                    ..Outcome::default()
+                },
+            ),
         }
     })
 }
@@ -1245,18 +1267,16 @@ fn request(
                 // As the app's own view: it reaches its own app's plugin only.
                 let view = view_address(&app);
                 let request = match under {
-                    Under::Nothing | Under::Reads => {
-                        state.broker.request_as(&view, &app, &method, body)
+                    Under::Nothing => state.broker.request_as(&view, &app, &method, body),
+                    Under::Reads => {
+                        state
+                            .broker
+                            .request_as_reads(&view, &app, &method, body, OnlyReads::Dock)
                     }
                     Under::Ticket(ticket) => state
                         .broker
                         .request_as_for_ticket(&view, &app, &method, body, ticket),
                 };
-                // (Before anything is carried: what a module sends is
-                // carried in `settle`.)
-                if matches!(under, Under::Reads) {
-                    state.broker.only_reads_for(request, OnlyReads::Dock);
-                }
                 if shown {
                     state.broker.show_others_for(request);
                 }
@@ -1418,17 +1438,30 @@ pub unsafe extern "C" fn host_applied(
 /// `place`, the host's own number for where its stored actions are shown
 /// (a page). What is done with it is the broker's (`Broker::show_taken`):
 /// what that place held ends, the show's tickets are open there, and only
-/// then is the plugin that asked answered. An `id` that is no open show is
-/// nothing: a call of another kind stays open for its own answer.
+/// then is the plugin that asked answered.
+///
+/// WHETHER THE TAKING STOOD IS SAID IN THE OUTCOME: its `error` is none
+/// where the show's tickets are open at `place` now, and is one sentence
+/// (`SHOW_NOT_TAKEN`) where nothing was taken: the show's call is over
+/// (nobody waits for it any more), it was taken before, or `id` is no
+/// open show. A call of another kind stays open for its own answer. A
+/// host that tells somebody of a show has this to go by.
 #[no_mangle]
 pub extern "C" fn show_taken(id: u64, place: u64, now: u64) -> u64 {
     with(|state| {
         state.broker.set_now(now);
+        let mut stood = false;
         if state.host_calls.get(&id).is_some_and(|asked| asked == SHOW) {
             state.host_calls.remove(&id);
-            state.broker.show_taken(id, place);
+            stood = state.broker.show_taken(id, place);
         }
-        state.settle(now, Outcome::default())
+        state.settle(
+            now,
+            Outcome {
+                error: (!stood).then(|| SHOW_NOT_TAKEN.to_string()),
+                ..Outcome::default()
+            },
+        )
     })
 }
 
