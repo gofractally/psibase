@@ -150,10 +150,11 @@ packages/psibase_tests/src/CredResThief.cpp
 packages/psibase_tests/include/services/test/CredResThief.hpp
 packages/psibase_tests/src/MockCpuLimit.cpp
 # What stays and still says the name: the wrapper of the service's calls
-# (rust/psibase/src/services/virtual_server.rs) and its header of what x-signup asks
-# (packages/local/XSignup/include/services/local/XSignupAsksBilling.hpp), for callers on a
-# chain that has the service; the reserved name `vserver`; and walks against a running
-# chain, each of which runs where the service is installed.
+# (rust/psibase/src/services/virtual_server.rs), for callers on a chain that has the
+# service; the reserved name `vserver`; and walks against a running chain, each of which
+# runs where the service is installed. The header of what x-signup asks of a billing
+# service (packages/local/XSignup/include/services/local/XSignupAsksBilling.hpp) stays
+# and names no account: what it states is asked of the account `transact` names.
 
 ## own repository: the apps outside the smallest boot
 # Eleven apps, each with its service, plugins and pages. None is among the 40 packages of

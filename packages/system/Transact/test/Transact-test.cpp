@@ -4489,10 +4489,11 @@ TEST_CASE("Test transaction size")
       // a trace that is sent whole.
       //
       // What a root action is in the packed trace (`psio::to_pssz`), with
-      // `nop` actions of 8 bytes of arguments: its own trace; its entry in
-      // the argument of the billing service's `endTransaction` (one
-      // `StorageUsage` for every root action: gofractally/psibase#2445);
-      // and what `transact` records for each action it runs.
+      // `nop` actions of 8 bytes of arguments: its own trace, and what
+      // `transact` records for each action it runs. (Where a chain names
+      // a billing service there is its entry in the argument of that
+      // service's `endTransaction` too, one `StorageUsage` for every root
+      // action: gofractally/psibase#2445. This chain names none.)
       //
       // WHAT IS SENT WHOLE: a trace of at most 3,407,872 bytes (3.25 MiB),
       // packed. The limit is r-transact's (RTransact.cpp: maxFullTraceSize,

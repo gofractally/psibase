@@ -194,9 +194,9 @@ fn account(address: Address, t: &api::TokenInfo, amount: &str) -> AccountFacts<'
         withdrawable: false,
         whole_only: false,
         frozen: false,
-        // (The network of these rows names the base's own billing
+        // (The network of these rows names `vserver` as its billing
         // service, unless a row says another.)
-        bills: group_cases::BASE_BILLS,
+        bills: group_cases::VSERVER_BILLS,
     }
 }
 
@@ -321,10 +321,9 @@ fn rows() -> Vec<Value> {
     );
     // WHO BILLS IS THE NETWORK'S TO SAY (at the end: the rows above keep
     // their places). On a network that names another account as its
-    // billing service, fuel is what THAT account holds; what the base's
-    // billing service holds there under the same kind is a keeper's
-    // account as any other; and where the network names none, nothing is
-    // fuel.
+    // billing service, fuel is what THAT account holds; what `vserver`
+    // holds there under the same kind is a keeper's account as any
+    // other; and where the network names none, nothing is fuel.
     add(
         "fuel, on a network that names another billing service",
         show::account_row(AccountFacts {
@@ -340,12 +339,12 @@ fn rows() -> Vec<Value> {
         }),
     );
     add(
-        "the base's billing service's account of the kind fuel has, on that network",
+        "vserver's account of the kind fuel has, on that network",
         show::account_row(AccountFacts {
             bills: group_cases::OTHER_BILLS,
             ..account(
                 kept(
-                    group_cases::BASE_BILLS,
+                    group_cases::VSERVER_BILLS,
                     tokens_client_plugin::logic::FUEL_KIND,
                 ),
                 &psi(),
@@ -359,7 +358,7 @@ fn rows() -> Vec<Value> {
             bills: "",
             ..account(
                 kept(
-                    group_cases::BASE_BILLS,
+                    group_cases::VSERVER_BILLS,
                     tokens_client_plugin::logic::FUEL_KIND,
                 ),
                 &psi(),
