@@ -29,6 +29,20 @@ The application supplies the decoder, verification, callbacks and message bytes.
 
 Subscribers keep bounded inventories and fetch missing messages in batches. Peers determine local priorities independently. A short inventory identifier is a routing hint. Validate application content before admitting it. Optional signed-line channels take a verifier Wasm module from the application.
 
+## Browser inventory
+
+The [Rust PSIO definitions](tests/inventory.rs) describe the WebRTC datagram. The [SDK](../../user/CommonApi/common/packages/common-lib/src/rooms/inventory.mjs) loads the reflected schema, checks PSSZ and matches its scope to the receiving data channel. The public scope includes `psibase/inventory/pssz/v1`. Update participating browsers together because older inventories use different scopes. This change leaves node discovery and signaling intact.
+
+Each datagram can carry 32 advertisements, 32 requests and 16 replies within 12 KiB. The 64-bit hints and full 16-byte IDs share each direction's allowance. A reply carries a full ID, an optional compressed public key and at most 2,500 payload bytes. Signed lines require the key. Application admission forbids it. The receiver selects the mode and verifies the body against its ID. The datagram boundary delimits the final PSSZ payload.
+
+From the repository root, regenerate the schema and two interoperability fixtures after editing the types.
+
+```sh
+PSIO_WRITE_FIXTURES=1 cargo test --locked --manifest-path packages/local/XRooms/Cargo.toml --test inventory
+```
+
+Run the same test without the environment variable to check for drift. The common library's `yarn test` verifies both fixtures and checks that the JavaScript encoder reproduces the Rust bytes.
+
 ## Operators
 
 XIntro handles the [local stream](../XIntro/STREAMS.md). XPeers carries [negotiated service traffic](../XPeers/CHANNELS.md) on the existing psinode connections. With no saved policy only installed XRooms is enabled. A saved list takes precedence, even an empty list. Replacing either list requires preserving other wanted services. On an existing database install or upgrade all four packages and review both lists. Reconnect node links after enabling a channel. Removing a channel disables routing. Removing the stream ends subscriptions.

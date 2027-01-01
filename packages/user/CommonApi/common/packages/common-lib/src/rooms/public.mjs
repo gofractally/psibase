@@ -93,7 +93,7 @@ export function publicRoom({
   const pendingLines = []
   let evicted = 0
   const links = new Map()
-  const routes = carrier(refresh)
+  const routes = carrier(refresh, true)
   const adjacent = () => [...members.keys()].filter((n) => n !== me)
   function refresh() {
     if (alive)

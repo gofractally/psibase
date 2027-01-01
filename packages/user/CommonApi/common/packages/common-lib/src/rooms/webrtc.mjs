@@ -1,18 +1,16 @@
 // For a trusted room host with an existing, authenticated RTCPeerConnection.
 // The caller owns signaling and the connection. We only own our data channels.
-import { BATCH, MAX_PACKET } from './pull.mjs'
-import { hex } from './codec.mjs'
+import { MAX_PACKET } from './inventory.mjs'
 const prefix = 'room-stream-v1-'
-export function carrier(changed = () => {}) {
+export function carrier(changed = () => {}, pull = false) {
   const links = new Map()
-  function send(peer, frame, except) {
-    const scope = hex(frame.subarray(1, 33))
+  function send(peer, frame, except, scope) {
     let sent = 0
     for (const [id, link] of links) {
       if ((peer !== null && peer !== id) || id === except) continue
       const channel = link.channels.get(scope)
       if (
-        frame[0] === BATCH &&
+        pull &&
         channel?.readyState === 'open' &&
         channel.bufferedAmount + frame.length > 24576
       ) {
@@ -77,13 +75,12 @@ export function carrier(changed = () => {}) {
         if (
           !(data instanceof ArrayBuffer) ||
           data.byteLength > MAX_PACKET ||
-          data.byteLength < 45
+          !data.byteLength
         )
           return
         if (links.get(peer)?.channels.get(scope) !== ch) return
         const frame = new Uint8Array(data)
-        if (hex(frame.subarray(1, 33)) !== scope) return
-        host.receive(peer, frame)
+        host.receive(peer, frame, scope)
       }
       ch.onclose = () => {
         if (links.get(peer)?.channels.get(scope) === ch) {

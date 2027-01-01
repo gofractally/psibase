@@ -1,7 +1,8 @@
 // The host owns the authenticated caller, membership source and carrier.
 // Only the object returned by forApp() crosses the local permission boundary.
 import { workMeter, policyAt } from './work.mjs'
-import { pullStream, MAX_PACKET } from './pull.mjs'
+import { pullStream } from './pull.mjs'
+import { inventoryScope, MAX_PACKET } from './inventory.mjs'
 import { judge, hash, join, hex, bytes, u64, rand, publicId } from './codec.mjs'
 
 const order = (a, b) =>
@@ -436,10 +437,7 @@ export async function createHost({
     }
     notify(s, e.id)
     if (openGossip) {
-      if (expected) {
-        e.record = expected.record
-        e.hint = expected.hint
-      }
+      if (expected) e.hint = expected.hint
       // The host's optional local policy sees only a verified public payload
       // in independent memory. Never expose the retained forwarding buffer.
       if (priority && s.events.has(e.id)) {
@@ -454,7 +452,7 @@ export async function createHost({
       return e.id
     }
     if (!history)
-      send(null, join([LIVE], s.scope, u64(e.author), e.line), origin)
+      send(null, join([LIVE], s.scope, u64(e.author), e.line), origin, s.code)
     return e.id
   }
   function request(s, peer) {
@@ -462,17 +460,21 @@ export async function createHost({
     if (!standing(peer, s.ref) || s.asks.size >= 128 || s.asks.has(peer)) return
     const token = rand(12)
     s.asks.set(peer, { token: hex(token), until: now() + 5000, left: 32 })
-    send(peer, join([ASK], s.scope, token))
+    send(peer, join([ASK], s.scope, token), undefined, s.code)
   }
-  function receive(peer, frame) {
+  function receive(peer, frame, route) {
     if (
       stopped ||
       !(frame instanceof Uint8Array) ||
-      frame.length < 45 ||
+      (!openGossip && frame.length < 45) ||
       frame.length > (openGossip ? MAX_PACKET : 2560)
     )
       return false
-    const s = streams.get(hex(frame.subarray(1, 33)))
+    const code = openGossip
+      ? (route ?? inventoryScope(frame))
+      : hex(frame.subarray(1, 33))
+    if (route !== undefined && route !== code) return false
+    const s = streams.get(code)
     if (!s) return false
     const time = now()
     if (
@@ -490,6 +492,8 @@ export async function createHost({
         send(
           peer,
           join([HISTORY], s.scope, frame.subarray(33), u64(e.author), e.line),
+          undefined,
+          s.code,
         )
       }
       return true
@@ -545,6 +549,7 @@ export async function createHost({
           JSON.stringify([
             // The format identifies anchored messages. The local floor,
             // ceiling, demand and neighbor hints never enter the scope.
+            ...(openGossip ? ['psibase/inventory/pssz/v1'] : []),
             ...(application
               ? ['chat/channel/open/app/v1']
               : p.work
@@ -612,12 +617,11 @@ export async function createHost({
               allowed: (peer) =>
                 !!standing(peer, s.ref) &&
                 [...handles].some((h) => h.s === s && permitted(h)),
-              async admit({ key, peer, line, id, record, token }, valid) {
+              async admit({ key, peer, line, id, token }, valid) {
                 if (application)
                   return acceptApp(s, line, peer, {
                     id,
                     valid,
-                    record,
                     hint: token,
                   })
                 const author = await publicId(key)
@@ -632,7 +636,7 @@ export async function createHost({
                   { key: hex(key), version: 1 },
                   null,
                   null,
-                  { id, valid, record, hint: token },
+                  { id, valid, hint: token },
                 )
               },
             })

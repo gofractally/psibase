@@ -1,127 +1,20 @@
 // Batched pull for public binary channels. Short IDs are routing hints only.
 // All admission, rate limits and full IDs remain with the ordinary room judge.
-import { bytes, hex } from './codec.mjs'
-export const BATCH = 5,
-  MAX_PACKET = 12288
-const HEADER = 38,
-  MAX_IDS = 32,
-  MAX_LINES = 16
-// Big-endian integers preserve the exact eight wire bytes, including zero.
-// Only full IDs cross the authenticated event API as hex strings.
-const compact = (id) => typeof id === 'bigint'
-const short = (id) => (compact(id) ? id : BigInt('0x' + id.slice(0, 16)))
-const view = (a) => new DataView(a.buffer, a.byteOffset, a.byteLength)
+import {
+  compact,
+  encodeInventory,
+  MAX_IDS,
+  short,
+  unpack,
+} from './inventory.mjs'
+export { MAX_PACKET, pack, unpack } from './inventory.mjs'
+
 const ranked = (a, b) =>
   a.rank > b.rank ? -1 : a.rank < b.rank ? 1 : recent(a, b)
 const recent = (a, b) =>
   b.at - a.at || b.tick - a.tick || b.id.localeCompare(a.id)
 const limit = (map, n) => {
   while (map.size > n) map.delete(map.keys().next().value)
-}
-
-// kind, scope[32], four u8 counts (offers and requests, short then full),
-// one u8 line count, IDs, then (u16le line length, full ID, key, line)*.
-export function pack(
-  scope,
-  offers,
-  wants,
-  replies,
-  effort = 1,
-  application = false,
-) {
-  // Application-verified bodies carry only the ID. The scope selects
-  // the record format, never a flag supplied by the sending neighbor.
-  const prefix = application ? 16 : 49
-  const lists = [[], [], [], []]
-  for (const id of offers) lists[compact(id) ? 0 : 1].push(id)
-  for (const id of wants) lists[compact(id) ? 2 : 3].push(id)
-  let size = HEADER
-  for (let k = 0; k < 4; ++k) size += lists[k].length * (k % 2 ? 16 : 8)
-  let n = 0
-  for (const e of replies) {
-    if (n === MAX_LINES || size + 2 + prefix + e.line.length > MAX_PACKET) break
-    size += 2 + prefix + e.line.length
-    ++n
-  }
-  const frame = new Uint8Array(size)
-  const data = view(frame)
-  frame[0] = BATCH
-  frame.set(scope, 1)
-  // Anchored v5 uses the three spare bits for a bounded, advisory floor.
-  frame[37] = n | ((effort - 1) << 5)
-  let offset = HEADER
-  for (const [i, list] of lists.entries()) {
-    frame[33 + i] = list.length
-    for (const id of list) {
-      if (compact(id)) data.setBigUint64(offset, id)
-      else frame.set(bytes(id), offset)
-      offset += i % 2 ? 16 : 8
-    }
-  }
-  for (let i = 0; i < n; i++) {
-    const e = replies[i],
-      len = e.line.length
-    frame[offset++] = len
-    frame[offset++] = len >> 8
-    if (e.record) frame.set(e.record, offset)
-    else {
-      frame.set(bytes(e.id), offset)
-      if (!application) frame.set(bytes(e.key), offset + 16)
-      frame.set(e.line, offset + prefix)
-    }
-    offset += prefix + len
-  }
-  return frame
-}
-export function unpack(frame, anchored = false, application = false) {
-  const prefix = application ? 16 : 49
-  const count = anchored ? frame[37] & 31 : frame[37]
-  if (
-    frame.length < HEADER ||
-    frame.length > MAX_PACKET ||
-    frame[0] !== BATCH ||
-    frame[33] + frame[34] > MAX_IDS ||
-    frame[35] + frame[36] > MAX_IDS ||
-    count > MAX_LINES ||
-    frame.length === HEADER
-  )
-    return
-  const data = view(frame)
-  const offers = [],
-    wants = [],
-    replies = []
-  let offset = HEADER
-  for (let k = 0; k < 4; k++) {
-    const n = k % 2 ? 16 : 8
-    if (offset + n * frame[33 + k] > frame.length) return
-    for (let i = 0; i < frame[33 + k]; i++) {
-      const list = k < 2 ? offers : wants
-      list.push(
-        n === 8
-          ? data.getBigUint64(offset)
-          : hex(frame.subarray(offset, offset + n)),
-      )
-      offset += n
-    }
-  }
-  for (let i = 0; i < count; i++) {
-    const len = frame[offset] | (frame[offset + 1] << 8)
-    offset += 2
-    if (
-      len < (application ? 1 : 6) ||
-      len > 2500 ||
-      offset + prefix + len > frame.length ||
-      (!application && ![2, 3].includes(frame[offset + 16]))
-    )
-      return
-    replies.push({
-      hint: data.getBigUint64(offset),
-      id: hex(frame.subarray(offset, offset + 16)),
-      record: frame.subarray(offset, offset + prefix + len),
-    })
-    offset += prefix + len
-  }
-  if (offset === frame.length) return { offers, wants, replies }
 }
 
 export function pullStream(s, { now, send, allowed, admit }) {
@@ -342,9 +235,9 @@ export function pullStream(s, { now, send, allowed, admit }) {
     const l = links.get(peer)
     if (!l) return false
     const packet = unpack(frame, !!s.p.work, s.application)
-    if (!packet) return false
+    if (!packet || !packet.scope.every((b, i) => b === s.scope[i])) return false
     if (s.p.work) {
-      l.work = (frame[37] >> 5) + 1
+      l.work = packet.effort
       l.workUntil = now() + 3000
     }
     // Preserve the supplier’s advertised order within a fresh inventory.
@@ -375,12 +268,10 @@ export function pullStream(s, { now, send, allowed, admit }) {
       m.received = true
       // Only a selected reply survives receive(). Isolate it before any
       // await, without retaining a whole packet or aliasing caller memory.
-      const record = new Uint8Array(r.record)
       inbox.set(id, {
         id: r.id,
-        record,
-        key: s.application ? undefined : record.subarray(16, 49),
-        line: record.subarray(s.application ? 16 : 49),
+        key: r.key && new Uint8Array(r.key),
+        line: new Uint8Array(r.line),
         token: id,
         m,
         peer,
@@ -483,7 +374,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
       const hints = offers.map((e) =>
         exact || known.get(e.hint) === null ? e.id : e.hint,
       )
-      const frame = pack(
+      const { frame, count: sentReplies } = encodeInventory(
         s.scope,
         hints,
         l.wants,
@@ -491,7 +382,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
         s.p.work ? s.work.bits() : 1,
         s.application,
       )
-      const sent = send(peer, frame)
+      const sent = send(peer, frame, undefined, s.code)
       for (const id of l.wants) {
         const m = missing.get(short(id))
         if (!sent) {
@@ -513,7 +404,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
         l.sent.set(hints[i], offers[i].id)
       }
       limit(l.sent, 256)
-      for (let i = 0; i < (frame[37] & 31); i++) l.replies.delete(replies[i].id)
+      for (let i = 0; i < sentReplies; i++) l.replies.delete(replies[i].id)
       if (l.offers.size || l.replies.size) again = true
     }
     if (again) wake()

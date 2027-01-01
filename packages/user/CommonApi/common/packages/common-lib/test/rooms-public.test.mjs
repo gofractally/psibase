@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { serviceStream } from '../src/rooms/public.mjs'
+import './rooms-loader.mjs'
+const { serviceStream } = await import('../src/rooms/public.mjs')
 
 test('a local subscription only accepts replies from Home for its id', (t) => {
   const sent = [],
