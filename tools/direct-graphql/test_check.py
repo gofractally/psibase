@@ -580,9 +580,21 @@ class Check(unittest.TestCase):
             "export const a = () => postGraphQLGetJson<Row[]>(url, \"{ a }\");\n"
             "export const b = () => postGraphQLGetJson<Map<string, Row[]>>(url, \"{ b }\");\n"
             "export const c = () => adminGraphql<{\n    c: Array<{ d: string }> | null;\n}>(\"{ c { d } }\");\n"
-            "export const d = () => useGraphQLQuery <Row> (url, \"{ d }\");\n"))
-        self.broken("packages/user/Shop/ui/src/asks.ts is not on the list and holds 4: a file that is not listed has none "
-                    "(line 1 a call of postGraphQLGetJson, 2 a call of postGraphQLGetJson, 3 a call of adminGraphql, 6 a call of useGraphQLQuery)")
+            "export const d = () => useGraphQLQuery <Row> (url, \"{ d }\");\n"
+            # However deep, and with the type of a function or a string among them.
+            "export const e = () => postGraphQL<Record<string, Array<Map<string, number>>>>(url, \"{ e }\");\n"
+            "export const f = () => askPicture<{ f: (x: number) => void }>(\"{ f }\");\n"
+            "export const g = () => queryOwnService<\"a>b\" | 'c<d'>(\"{ g }\");\n"))
+        self.broken("packages/user/Shop/ui/src/asks.ts is not on the list and holds 7: a file that is not listed has none "
+                    "(line 1 a call of postGraphQLGetJson, 2 a call of postGraphQLGetJson, 3 a call of adminGraphql, 6 a call of useGraphQLQuery, "
+                    "7 a call of postGraphQL, 8 a call of askPicture, 9 a call of queryOwnService)")
+        # No call: the name compared, with a call of something else further on; type arguments and no call after.
+        self.put("packages/user/Shop/ui/src/asks.ts", (
+            "export const a = (postGraphQL: number) => postGraphQL < limit && other > (limit);\n"
+            "export const b = (askPicture: number) => askPicture < limit || other > (limit);\n"
+            "export type C = typeof postGraphQLGetJson<Row>;\n"
+            "export const d = postGraphQL<Row>;\n"))
+        self.assertIn(TOTAL, self.holds())
 
     def test_a_helper_being_declared_is_not_a_call_of_it(self):
         self.put("packages/user/Shop/ui/src/lib.ts", (
@@ -600,12 +612,20 @@ class Check(unittest.TestCase):
             "}\n"
             "declare function adminPostGraphQL(url: string): void;\n"))
         self.broken("packages/user/Shop/ui/src/lib.ts is not on the list and holds 1: a file that is not listed has none (line 5 a call of postGraphQL)")
+        # A longer word that ends as a declaring word does declares nothing: the call after it is one.
+        self.put("packages/user/Shop/ui/src/lib.ts", (
+            "const kept = widget\npostGraphQL(url, \"{ a }\")\n"
+            "const more = offset\nqueryOwnService(\"{ b }\")\n"
+            "const last = $get\naskPicture(\"{ c }\")\n"))
+        self.broken("packages/user/Shop/ui/src/lib.ts is not on the list and holds 3: a file that is not listed has none "
+                    "(line 2 a call of postGraphQL, 4 a call of queryOwnService, 6 a call of askPicture)")
+        self.put("packages/user/Shop/ui/src/lib.ts", "export {};\n")
         # In a plugin the sender's own declaration is no call of it, whatever stands before `fn`.
         self.put("packages/user/Cart/plugin/src/lib.rs", (
             "impl Api for Http {\n"
             "    fn post_graphql_get_json(text: String) -> Result<String, Error> {\n        send(text)\n    }\n}\n"
             "pub fn  post_graphql_get_json(text: String) -> Result<String, Error> {\n    send(text)\n}\n"))
-        self.broken("1 thing(s) break")
+        self.assertIn(TOTAL, self.holds())
 
     def test_a_helper_of_a_common_name_is_counted_where_it_is_imported_and_nowhere_else(self):
         # Not the helper: a function of the file's own, a member of another thing, a word of a string.
@@ -742,7 +762,7 @@ class Check(unittest.TestCase):
         said = self.holds()
         self.assertIn(TOTAL, said)
         # (Nothing is said of a switch where none was given.)
-        self.assertEqual(said.split("\n")[:2], ["direct GraphQL use, read from every file under it (not the top of a git checkout)", ""])
+        self.assertEqual(said.split("\n")[:2], ["direct GraphQL use, read from every file under it but hidden folders and build folders (not the top of a git checkout)", ""])
         self.assertNotIn("also ", said)
 
     def test_pages_names_a_folder_read_as_page_sources(self):
@@ -858,7 +878,8 @@ class Check(unittest.TestCase):
             CALLER + " was added to the list: it is not in the base's list, and the list only shrinks",
             PLUGIN + " went from 1 to 2 on the list: higher than in the base's list, and the list only shrinks",
             more=["--base", older])
-        self.assertIn("within the base given", said)
+        # The words over the sentences say what was found: the base is what broke, and no ceiling was asked.
+        self.assertIn("\nonly shrink: NO CEILING (it is of the check's own list, and --known gave another); NOT WITHIN THE BASE GIVEN (below)\n", said)
 
     def test_a_base_passes_the_same_list_and_a_shorter_one(self):
         older = os.path.join(self.folder, "older.txt")
@@ -889,6 +910,9 @@ class Check(unittest.TestCase):
         self.assertEqual(status, 1, said)
         self.assertIn("1 thing(s) break", said)
         self.assertIn("the list totals 2 of pages that ask /graphql themselves: more than the check's CEILING of 1, and the list only shrinks", said)
+        # The words over the sentences say so too, and say "within" only where the ceiling holds.
+        self.assertIn("\nonly shrink: NOT THE CHECK'S CEILING (below); NOT CHECKED AGAINST A BASE (no --base)\n", said)
+        self.assertNotIn("within the check's CEILING", said)
         # Named with --known it is the same list still.
         status, said = self.run_check()
         self.assertEqual(status, 1, said)
@@ -915,6 +939,12 @@ class Check(unittest.TestCase):
         check.CEILING = {check.PAGES: 1, check.PLUGINS: 2, check.DOORS: 1}
         status, said = self.run_check(known=False)
         self.assertEqual(status, 0, said)
+        # (Something else broken, and the ceiling not: the words over the sentences say the ceiling holds.)
+        self.put("packages/user/Shop/ui/src/extra.ts", ONE_MORE_FETCH)
+        status, said = self.run_check(known=False)
+        self.assertEqual(status, 1, said)
+        self.assertIn("\nonly shrink: within the check's CEILING; NOT CHECKED AGAINST A BASE (no --base)\n", said)
+        os.remove(os.path.join(self.tree, "packages/user/Shop/ui/src/extra.ts"))
         # So the place cannot come back later, here or in another file, with the list raised for it.
         self.put("packages/user/Shop/ui/src/prices.ts", ONE_MORE_FETCH)
         self.listed(without + "packages/user/Shop/ui/src/prices.ts 1\n")
@@ -983,6 +1013,45 @@ class Check(unittest.TestCase):
         status, said = self.run_check("--known", made, known=False)
         self.assertEqual(status, 0, said)
         self.assertIn("RESULT: the result rule holds", said)
+
+    def test_the_list_says_what_one_place_of_a_file_is(self):
+        driver = "rust/psicl/src/driver.rs"
+        self.assertIn(driver, check.SAID_OF_A_FILE)
+        self.put(driver, "fn target() -> &'static str {\n    \"/graphql\"\n}\n")
+        made = os.path.join(self.folder, "made.txt")
+        status, said = self.run_check("--write-known", made, known=False)
+        self.assertEqual(status, 0, said)
+        with open(made, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        # Its words stand right over its line, as comment; no other file has any.
+        at = lines.index(driver + " 1")
+        said_of_it = ["# " + said for said in check.SAID_OF_A_FILE[driver]]
+        self.assertEqual(lines[at - len(said_of_it):at], said_of_it)
+        self.assertIn("the development switch `to_break`", "\n".join(said_of_it))
+        self.assertEqual(sum(1 for line in lines if line.startswith("# (")), 1)
+        # A list with such words is read as any list is.
+        status, said = self.run_check("--known", made, known=False)
+        self.assertEqual(status, 0, said)
+        # And a file that holds no place has no words, as it has no line.
+        os.remove(os.path.join(self.tree, driver))
+        status, said = self.run_check("--write-known", made, known=False)
+        with open(made, encoding="utf-8") as f:
+            self.assertNotIn("to_break", f.read())
+
+    def test_a_checkout_git_cannot_list_is_2_and_says_so(self):
+        # A checkout by its `.git`, and a git that cannot be run, or fails: the check stops and says which.
+        os.makedirs(os.path.join(self.tree, ".git"))
+        with mock.patch.object(check.subprocess, "run", side_effect=FileNotFoundError(2, "No such file or directory", "git")):
+            status, said = self.run_check()
+        self.assertEqual(status, 2, said)
+        self.assertIn("is a git checkout, and the check reads a checkout's tracked files: git could not be run (", said)
+        self.assertNotIn("RESULT", said)
+        failed = subprocess.CompletedProcess(["git"], 128, b"", b"fatal: not a git repository\n")
+        with mock.patch.object(check.subprocess, "run", return_value=failed):
+            status, said = self.run_check()
+        self.assertEqual(status, 2, said)
+        self.assertIn("is a git checkout, and the check reads a checkout's tracked files: `git ls-files` failed there (fatal: not a git repository)", said)
+        self.assertNotIn("RESULT", said)
 
     def test_what_it_cannot_read_is_2(self):
         def status(*arguments):

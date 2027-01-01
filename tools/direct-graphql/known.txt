@@ -96,5 +96,8 @@ packages/user/Relay/client-plugin/src/other.rs 1
 packages/user/Supervisor/ui/src/host/deps.ts 1
 packages/user/Supervisor/ui/src/host/events.ts 1
 # rust/psicl (a host)
+# (One place of this file is no plugin's read: the development switch `to_break`, set by
+# PSICL_BREAK_QUERY, sends a query the service refuses to `/graphql`. It is part of the
+# program people run, so it is counted; it stays whatever the services publish.)
 rust/psicl/src/driver.rs 2
 rust/psicl/src/node.rs 1

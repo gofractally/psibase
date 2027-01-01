@@ -9,7 +9,8 @@ plugin does not send GraphQL text. What the tree still holds of either is listed
 (tools/direct-graphql/known.txt), and the list only shrinks.
 
 Reads SOURCE TEXT ONLY, never a built file: the tracked files of <tree> where <tree> is the top of a git
-checkout, every file under it where it is not. It counts, a file at a time, in three groups:
+checkout; where it is not, every file under it but those of a hidden folder and of a folder that holds
+a CMakeCache.txt. It counts, a file at a time, in three groups:
 
   pages     page sources that spell the address `/graphql` (or the string `graphql` alone, which is
             the address without its slash), or call a helper that sends a GraphQL request
@@ -22,8 +23,8 @@ and holds the counts to the list: a file has exactly the count its line says (mo
 too, until the list is lowered); a file without a line has none; the list's totals are the numbers of
 CEILING below, no more and no fewer (the list beside the check: a list given with --known is another
 tree's, and has no ceiling here), and within --base FILE (an older list) when one is given. It prints
-the table and the totals, and exits 0 when the rule holds, 1 when it does not, 2 on an argument or a
-list it cannot read.
+the table and the totals, and exits 0 when the rule holds, 1 when it does not, 2 on an argument, a
+list or a tree it cannot read (a git checkout where git cannot be run is such a tree).
 --write-known FILE writes the list the tree would hold to (nothing is judged then). --places prints
 every counted line.
 
@@ -70,6 +71,16 @@ SAID = {
         "NOT a page that went round its client plugin. Here a read that DID go through a client",
         "plugin is sent on by the host, and still ends at `/graphql` where the service publishes no",
         "PQL schema. These stay until the services behind them publish one.",
+    ],
+}
+
+# What the list says of one file, above its line: where a counted place is not what its group's
+# heading says it is.
+SAID_OF_A_FILE = {
+    "rust/psicl/src/driver.rs": [
+        "(One place of this file is no plugin's read: the development switch `to_break`, set by",
+        "PSICL_BREAK_QUERY, sends a query the service refuses to `/graphql`. It is part of the",
+        "program people run, so it is counted; it stays whatever the services publish.)",
     ],
 }
 
@@ -213,11 +224,17 @@ NOT_HANDED_TO_GIT = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 def files_of(tree):
     """(paths from the top of the tree, how they were found)."""
     if os.path.exists(os.path.join(tree, ".git")):
-        found = subprocess.run(
-            ["git", "-C", tree, "ls-files", "-z"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env={name: value for name, value in os.environ.items() if name not in NOT_HANDED_TO_GIT})
+        # (Where git cannot say what is tracked the check stops, exit 2. To walk the folder then would
+        # read what is not tracked, and to pass would say the rule holds of a tree nobody read.)
+        cannot = "%s is a git checkout, and the check reads a checkout's tracked files: " % tree
+        try:
+            found = subprocess.run(
+                ["git", "-C", tree, "ls-files", "-z"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env={name: value for name, value in os.environ.items() if name not in NOT_HANDED_TO_GIT})
+        except OSError as e:
+            raise OSError(cannot + "git could not be run (%s)" % e)
         if found.returncode != 0:
-            raise OSError("git ls-files failed in %s: %s" % (tree, found.stderr.decode("utf-8", "replace").strip()))
+            raise OSError(cannot + "`git ls-files` failed there (%s)" % found.stderr.decode("utf-8", "replace").strip())
         return [p for p in found.stdout.decode("utf-8", "replace").split("\0") if p], "the tracked files"
     paths = []
     for folder, folders, names in os.walk(tree):
@@ -227,7 +244,7 @@ def files_of(tree):
             if not f.startswith(".") and not os.path.exists(os.path.join(folder, f, "CMakeCache.txt")))
         for name in sorted(names):
             paths.append(os.path.relpath(os.path.join(folder, name), tree).replace(os.sep, "/"))
-    return paths, "every file under it (not the top of a git checkout)"
+    return paths, "every file under it but hidden folders and build folders (not the top of a git checkout)"
 
 
 # ----------------------------------------------------------------------------------------------------
@@ -428,9 +445,35 @@ PAGE_HELPERS = [
     ("graphql", ("in", "packages/user/CommonApi/common/default-pages/page.js"), "the same file"),
     ("asked", ("in", "packages/user/Home/ui/src/roles-hooks.ts"), "the same file"),
 ]
-# A name after one of these is being declared, not called.
-DECLARES = re.compile(r"(function|public|private|protected|static|async|get|set|declare)\s+$")
-TYPE_ARGUMENTS = r"(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>)?"
+# A name after one of these words is being declared, not called. (The word, not the end of a longer
+# one: `= widget` at the end of the line before a call declares nothing.)
+DECLARES = re.compile(r"(?<![\w$])(function|public|private|protected|static|async|get|set|declare)\s+$")
+OPENS_A_CALL = re.compile(r"\s*\(")
+
+
+def after_type_arguments(text, at):
+    """Where the type arguments that begin at text[at] end (`<...>`, to the `>` that closes the first
+    `<`, however deep); `at` itself where none begin there; -1 where what begins there is none."""
+    if text[at:at + 1] != "<":
+        return at
+    depth, quote = 0, None
+    for i in range(at, min(len(text), at + 4000)):
+        c = text[i]
+        if quote:
+            quote = None if c == quote and text[i - 1] != "\\" else quote
+        elif c in "\"'`":
+            quote = c
+        elif c == "<":
+            depth += 1
+        elif c == ">" and text[i - 1] != "=":
+            # (The `>` of `=>`, in the type of a function, closes nothing.)
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        elif c in "&|" and text[i + 1:i + 2] == c:
+            # `&&`, `||`: this `<` was a comparison, and no type stands here.
+            return -1
+    return -1
 
 
 def imports(text, name, endings):
@@ -454,8 +497,9 @@ def page_places(path, lines):
             continue
         # (A name that is one word of many is found only where it stands alone: not as another's member.)
         alone = r"(?<![\w$])" if where == ANY else r"(?<![\w$.])"
-        for found in re.finditer(alone + re.escape(name) + r"\s*" + TYPE_ARGUMENTS + r"\s*\(", text):
-            if DECLARES.search(text[:found.start()]):
+        for found in re.finditer(alone + re.escape(name) + r"(?![\w$])\s*", text):
+            ends = after_type_arguments(text, found.end())
+            if ends < 0 or not OPENS_A_CALL.match(text, ends) or DECLARES.search(text[:found.start()]):
                 continue
             places.append((text.count("\n", 0, found.start()) + 1, "a call of %s" % name))
     return sorted(places)
@@ -556,20 +600,34 @@ def judge(found, known, ceiling=None, base=None, also=NOTHING_MORE):
             broken.append("%s holds %d and its line says %d: fewer than the list says, so lower the list (%s)" % (
                 path, has, listed, "its line becomes `%s %d`" % (path, has) if has else "delete its line"))
     if ceiling is not None:
-        for group, total in totals(known, also).items():
-            limit = ceiling.get(group, 0)
-            if total > limit:
-                broken.append("the list totals %d of %s: more than the check's CEILING of %d, and the list only shrinks" % (
-                    total, TITLE[group], limit))
-            elif total < limit:
-                broken.append("the list totals %d of %s: fewer than the check's CEILING of %d: lower CEILING to %d in the same change" % (
-                    total, TITLE[group], limit, total))
+        broken += off_the_ceiling(known, ceiling, also)
     if base is not None:
-        for path, count in sorted(known.items()):
-            if path not in base:
-                broken.append("%s was added to the list: it is not in the base's list, and the list only shrinks" % path)
-            elif count > base[path]:
-                broken.append("%s went from %d to %d on the list: higher than in the base's list, and the list only shrinks" % (path, base[path], count))
+        broken += over_the_base(known, base)
+    return broken
+
+
+def off_the_ceiling(known, ceiling, also=NOTHING_MORE):
+    """The groups of the list that do not total what the ceiling says, as sentences."""
+    broken = []
+    for group, total in totals(known, also).items():
+        limit = ceiling.get(group, 0)
+        if total > limit:
+            broken.append("the list totals %d of %s: more than the check's CEILING of %d, and the list only shrinks" % (
+                total, TITLE[group], limit))
+        elif total < limit:
+            broken.append("the list totals %d of %s: fewer than the check's CEILING of %d: lower CEILING to %d in the same change" % (
+                total, TITLE[group], limit, total))
+    return broken
+
+
+def over_the_base(known, base):
+    """The lines of the list that the base's list does not have, or has lower, as sentences."""
+    broken = []
+    for path, count in sorted(known.items()):
+        if path not in base:
+            broken.append("%s was added to the list: it is not in the base's list, and the list only shrinks" % path)
+        elif count > base[path]:
+            broken.append("%s went from %d to %d on the list: higher than in the base's list, and the list only shrinks" % (path, base[path], count))
     return broken
 
 
@@ -626,7 +684,8 @@ def written(found, also=NOTHING_MORE):
         lines += ["", "# == %s ==" % TITLE[group]] + ["# " + said for said in SAID[group]]
         for kind, owner, paths in sections:
             lines.append("# %s (%s)" % (owner, kind))
-            lines += ["%s %d" % (path, len(found[path])) for path in paths]
+            for path in paths:
+                lines += ["# " + said for said in SAID_OF_A_FILE.get(path, [])] + ["%s %d" % (path, len(found[path]))]
     return "\n".join(lines) + "\n"
 
 
@@ -688,9 +747,16 @@ def main(argv):
         print(str(e), file=sys.stderr)
         return 2
     broken = judge(found, known, CEILING if own else None, base, also)
-    lines += ["", "only shrink: %s; %s" % (
-        "within the check's CEILING" if own else "NO CEILING (it is of the check's own list, and --known gave another)",
-        "within the base given" if base is not None else "NOT CHECKED AGAINST A BASE (no --base)")]
+    # (The two words of "only shrink" say what was found, as the sentences below them do.)
+    if not own:
+        of_ceiling = "NO CEILING (it is of the check's own list, and --known gave another)"
+    else:
+        of_ceiling = "NOT THE CHECK'S CEILING (below)" if off_the_ceiling(known, CEILING, also) else "within the check's CEILING"
+    if base is None:
+        of_base = "NOT CHECKED AGAINST A BASE (no --base)"
+    else:
+        of_base = "NOT WITHIN THE BASE GIVEN (below)" if over_the_base(known, base) else "within the base given"
+    lines += ["", "only shrink: %s; %s" % (of_ceiling, of_base)]
     lines += ["", "RESULT: " + ("the result rule holds" if not broken else "%d thing(s) break the result rule:" % len(broken))] + ["  " + b for b in broken]
     print("\n".join(lines))
     return 1 if broken else 0

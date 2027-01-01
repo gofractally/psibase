@@ -14,8 +14,8 @@ python3 -I tools/check-direct-graphql.py <tree> [--known FILE] [--base FILE] [--
 ```
 
 `<tree>` is the top of the source tree. It exits 0 when the rule holds, 1 when it does not, 2 on an
-argument or a list it cannot read. It prints a table (a line a file, in three groups) and the totals;
-`--places` adds every counted line as `path:line: what`. The tests of a build run it as
+argument, a list or a tree it cannot read. It prints a table (a line a file, in three groups) and
+the totals; `--places` adds every counted line as `path:line: what`. The tests of a build run it as
 `direct-graphql-check`, and its own tests as `direct-graphql-unit`.
 
 ## What is read
@@ -25,6 +25,10 @@ files; where it is not, every file under it except hidden folders and a folder t
 `CMakeCache.txt`. git is asked about `<tree>` itself. The `GIT_DIR`, `GIT_WORK_TREE` and
 `GIT_INDEX_FILE` that git hands to a hook, and to a command it starts, are not handed on: with them
 git would answer for the checkout the check was started in, and not for the tree it was given.
+
+Where `<tree>` is a git checkout and git cannot be run, or fails there, the check stops with exit 2
+and says which. It does not walk the folder then, which would read what is not tracked, and it does
+not pass, which would say the rule holds of a tree nobody read.
 
 A file is read by its path from the top of the tree:
 
@@ -138,7 +142,9 @@ list). Both go when the request goes.
 | `graphql` | `CommonApi/common/default-pages/page.js` | the default page's own: posts to `/proxy/<service>/graphql` | that file alone |
 | `asked` | `Home/ui/src/roles-hooks.ts` | that file's own: posts its caller's query through the page's host | that file alone |
 
-A call is the helper's name, then its type arguments if any, then `(`.
+A call is the helper's name, then its type arguments if any, then `(`. Type arguments are read to
+the `>` that closes their first `<`, however deep they go and whatever they hold
+(`graphql<Record<string, Array<Row>>>(`, `graphql<{ done: (row: Row) => void }>(`).
 
 **A helper the check does not know fails where the address is spelled as the check counts it, and
 nowhere else.** A new helper that posts to `/graphql` and spells it in one of the two ways above is
@@ -174,6 +180,12 @@ schema the host compiles the text and posts to `/pql`; where it publishes none, 
 to `/graphql`. That last step is the door: the address in a host's source, in either spelling. It is
 a group of its own so that nobody takes it for a page that went round its client plugin. These
 places stay until the services behind them publish a PQL schema, and the list only shrinks here too.
+
+One place of this group is no plugin's read. The terminal client has a development switch
+(`to_break` in `rust/psicl/src/driver.rs`, set by `PSICL_BREAK_QUERY`) that sends a query the
+service refuses to `/graphql`, to try what a failed read does. It is part of the program people run,
+not compiled out of it, so it is counted; the list says so over that file's line. It stays whatever
+the services publish.
 
 ## The result rule
 
@@ -217,6 +229,10 @@ fails. To hold a change to the list it started from:
 git show <base>:tools/direct-graphql/known.txt > older.txt
 python3 -I tools/check-direct-graphql.py . --base older.txt
 ```
+
+The line `only shrink:` over the result says what was found of the two: `within the check's CEILING`
+or `NOT THE CHECK'S CEILING (below)`; and `within the base given`,
+`NOT WITHIN THE BASE GIVEN (below)` or `NOT CHECKED AGAINST A BASE (no --base)`.
 
 **What is not held.** The build's test `direct-graphql-check` gives no base: it has no older list to
 give. The check's last lines say so each time (`NOT CHECKED AGAINST A BASE`). Without a base:
@@ -315,7 +331,9 @@ The check reads lines of text. It does not follow a value or a call.
 - **A new helper that is handed its address**, in its own file. Its callers are seen where they
   spell the address.
 - **A host's own reads.** A host that asks for itself through its own door adds no address: the
-  door's one address is what is counted.
+  door's one address is what is counted. The page host has eight such reads today, in `host/host.ts`
+  and `host/publish-roots-doors.ts` of the Supervisor's page, each handing its text to the door as
+  GraphQL. A ninth would not be seen.
 - **Where a client plugin's read ends.** Which services still answer at `/graphql` is not in the
   sources of the hosts.
 - **Comments and strings it cannot tell.** A comment that begins after code and runs over several
