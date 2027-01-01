@@ -27,7 +27,7 @@ A file is read by its path from the top of the tree:
 
 | Read as | Files |
 | --- | --- |
-| a page source | `.ts` `.tsx` `.js` `.jsx` `.mjs` `.cjs` under `packages/`, `examples/` and `package-templates/`, and under each folder given with `--pages` |
+| a page source | `.ts` `.tsx` `.js` `.jsx` `.mjs` `.cjs` `.mts` `.cts` under `packages/`, `examples/` and `package-templates/`, and under each folder given with `--pages` |
 | an old plugin | `.rs` under a folder named `plugin` |
 | the old plugin library | `.rs` under `rust/psibase_plugin/` |
 | a client plugin | `.rs` under a folder named `client-plugin` or `cli-view`, or whose name ends in `-client-plugin` or `-cli-view`; under `packages/local/XFiles/client/`; and under each folder given with `--client-plugins` |
@@ -123,7 +123,7 @@ list). Both go when the request goes.
 | `postGraphQLGetJson` | `common-lib/src/rpc.ts` | `postGraphQL`, and reads the answer's JSON | every page source |
 | `queryOwnService` | `common-lib/src/supervisor.ts` | asks the page's own service through the supervisor, which names `/graphql` as the target | every page source |
 | `useGraphQLQuery`, `useGraphQLPagedQuery` | `CommonApi/common/resources/useGraphQLQuery.mjs` | hooks over `postGraphQLGetJson` | every page source |
-| `graphql` | `shared-ui/lib/graphql.ts` | posts `{ query }` to `<host>/graphql` | a source that imports it from a module whose address ends `lib/graphql` |
+| `graphql` | `shared-ui/lib/graphql.ts` | posts `{ query }` to `<host>/graphql` | a source that imports it from a module file named `graphql`: an address that ends `/graphql`, `/graphql.ts` or `/graphql.js` |
 | `graphqlAuth` | `shared-ui/lib/graphql/graphql-auth.ts` | hands the text to an old plugin's `graphql` function, which sends it | every page source |
 | `askPicture` | `shared-ui/lib/pictures.ts` | posts its caller's query to a service's `/graphql` | every page source |
 | `adminGraphql` | `XAdmin/ui/src/lib/admin-graphql.ts` | `graphql`, with the admin pages' own fetch | every page source |
@@ -233,9 +233,9 @@ The check reads lines of text. It does not follow a value or a call.
 - **A helper under another name.** One imported `as` another name, or handed on as a value: the
   place that hands it on is not a call, and what is done with it further on is not seen.
 - **The helper `graphql` through another module.** Its calls are counted where the source imports
-  the name from the module named in the table. Imported through an index that hands it on
-  (`from "@shared/lib"`), as a member of a whole module (`import * as lib`, then `lib.graphql(...)`)
-  or by `await import(...)`, its calls are not counted.
+  the name, in braces, from a module file named `graphql`, in whatever folder. Imported through an
+  index that hands it on (`from "@shared/lib"`), as a member of a whole module (`import * as lib`,
+  then `lib.graphql(...)`) or by `await import(...)`, its calls are not counted.
 - **GraphQL text handed to an old plugin's `graphql` function as a member.** Where the function is
   named by the string `graphql` it is counted. Where it is reached as a member of a plugin's object
   (`plugins.registry.authorized.graphql`, called or handed to a hook) nothing is counted: the one

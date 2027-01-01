@@ -362,6 +362,35 @@ class Check(unittest.TestCase):
             "export const b = plugin.authorized.graphql(\"{ b }\");\n"))
         self.broken("packages/user/Shop/ui/src/own.ts is not on the list and holds 1: a file that is not listed has none (line 5 a call of graphql)")
 
+    def test_the_graphql_helper_is_known_by_the_name_of_its_module_file(self):
+        # However the source reaches the file named `graphql`: beside it, with the ending, after a default import.
+        for n, imported in enumerate((
+                "import { graphql } from \"./graphql\";\n",
+                "import { graphql } from \"@shared/lib/graphql.ts\";\n",
+                "import helpers, { type GraphQLUrlOptions, graphql } from \"../lib/graphql.js\";\n")):
+            self.put("packages/user/Shop/ui/src/by%d.ts" % n, imported + "export const a = () => graphql(\"{ a }\");\n")
+        self.broken("3 thing(s) break", *[
+            "packages/user/Shop/ui/src/by%d.ts is not on the list and holds 1: a file that is not listed has none (line 2 a call of graphql)" % n
+            for n in range(3)])
+        # Not that file: the package of the name, a module whose name only ends so, another name from it.
+        for n, imported in enumerate((
+                "import { graphql } from \"graphql\";\n",
+                "import { graphql } from \"@/lib/admin-graphql\";\n",
+                "import { type GraphQLUrlOptions } from \"./graphql\";\nconst graphql = (text: string) => text.trim();\n")):
+            self.put("packages/user/Shop/ui/src/by%d.ts" % n, imported + "export const a = () => graphql(\"{ a }\");\n")
+        self.assertIn(TOTAL, self.holds())
+
+    def test_every_ending_of_a_page_source_is_read(self):
+        for ending in ("ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"):
+            self.assertEqual(check.kind_of("packages/user/Shop/ui/src/asks." + ending), (check.PAGES, "a page"), ending)
+            self.put("packages/user/Shop/ui/src/asks." + ending, ONE_MORE_FETCH)
+        # Not a page source the check can read: other languages, and what only looks like an ending.
+        for ending in ("vue", "svelte", "html", "json", "md", "tsx.txt", "ts~"):
+            self.assertIsNone(check.kind_of("packages/user/Shop/ui/src/asks." + ending), ending)
+            self.put("packages/user/Shop/ui/src/asks." + ending, ONE_MORE_FETCH)
+        said = self.broken("8 thing(s) break")
+        self.assertIn("TOTAL 13: pages that ask /graphql themselves 10 (the address 9, calls of helpers 1);", said)
+
     def test_a_helper_of_one_file_is_counted_in_that_file_alone(self):
         asks = "const asked = async (service, query) => send(service, query);\nexport const a = () => asked(\"shop\", \"{ a }\");\n"
         self.put("packages/user/Shop/ui/src/roles-hooks.ts", asks)

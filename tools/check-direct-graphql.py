@@ -86,7 +86,7 @@ OWN_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "direct-grap
 # ----------------------------------------------------------------------------------------------------
 # Which files are read, and as what
 
-PAGE_ENDINGS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+PAGE_ENDINGS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 PAGE_ROOTS = ("packages/", "examples/", "package-templates/")
 
 # Never read: what is built, fetched or kept from before.
@@ -334,8 +334,9 @@ def addresses(line):
 
 
 # THE HELPERS WHOSE CALLS ARE COUNTED in page sources: each sends a GraphQL request for its caller.
-# (name, where its calls are counted, where it is). Where: ANY, every page source; ("from", ending), a
-# source that imports the name from a module whose address ends so; ("in", file), that file alone.
+# (name, where its calls are counted, where it is). Where: ANY, every page source; ("from", endings), a
+# source that imports the name from a module whose address ends in one of them; ("in", file), that file
+# alone.
 ANY = ("any",)
 PAGE_HELPERS = [
     ("postGraphQL", ANY, "packages/user/CommonApi/common/packages/common-lib/src/rpc.ts"),
@@ -343,7 +344,9 @@ PAGE_HELPERS = [
     ("queryOwnService", ANY, "packages/user/CommonApi/common/packages/common-lib/src/supervisor.ts"),
     ("useGraphQLQuery", ANY, "packages/user/CommonApi/common/resources/useGraphQLQuery.mjs"),
     ("useGraphQLPagedQuery", ANY, "packages/user/CommonApi/common/resources/useGraphQLQuery.mjs"),
-    ("graphql", ("from", "lib/graphql"), "packages/shared-ui/lib/graphql.ts"),
+    # (`graphql` is a common word, so it is known by its module: a file named `graphql` in any folder,
+    # however the source reaches it. Not the package `graphql`, whose function of that name sends nothing.)
+    ("graphql", ("from", ("/graphql", "/graphql.ts", "/graphql.js")), "packages/shared-ui/lib/graphql.ts"),
     ("graphqlAuth", ANY, "packages/shared-ui/lib/graphql/graphql-auth.ts"),
     ("askPicture", ANY, "packages/shared-ui/lib/pictures.ts"),
     ("adminGraphql", ANY, "packages/local/XAdmin/ui/src/lib/admin-graphql.ts"),
@@ -356,12 +359,13 @@ DECLARES = re.compile(r"(function|public|private|protected|static|async|get|set|
 TYPE_ARGUMENTS = r"(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>)?"
 
 
-def imports(text, name, ending):
-    """Whether the source imports `name` from a module whose address ends with `ending`."""
+def imports(text, name, endings):
+    """Whether the source imports `name`, among the names in braces, from a module whose address ends
+    with one of `endings`. (A default import may stand before the braces.)"""
     found = re.compile(
-        r"import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*[\"']([^\"']*)[\"']", re.S)
+        r"import\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*[\"']([^\"']*)[\"']", re.S)
     return any(
-        module.endswith(ending) and re.search(r"(?<![\w$])%s(?![\w$])" % re.escape(name), names)
+        module.endswith(endings) and re.search(r"(?<![\w$])%s(?![\w$])" % re.escape(name), names)
         for names, module in found.findall(text))
 
 
