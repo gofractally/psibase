@@ -279,7 +279,7 @@ impl ApiHandler for Board {
         ];
         let proxy = host::proxy();
         let mut expected = Store::default();
-        expected.apply(&rows);
+        expected.apply(&rows)?;
         if !proxy.table_apply(rows).await? {
             return Ok(false);
         }
