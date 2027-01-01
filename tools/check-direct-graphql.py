@@ -256,6 +256,57 @@ def cut_comment(line, quotes):
 TEST_MODULE = re.compile(r"^(\s*)#\[cfg\(test\)\]\s*((pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{)?\s*$")
 MODULE_OPENS = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{\s*$")
 ATTRIBUTE = re.compile(r"^\s*#\[.*\]\s*$")
+RAW_STRING = re.compile(r"b?r(#*)\"")
+
+
+def closes_at(lines, opens):
+    """(line, column after it) of the `}` that closes the first `{` of line `opens`, in Rust text; None
+    where the text ends before it closes.
+
+    Braces are counted in code only: not in a string (`"..."`, over lines too; `r#"..."#`), not in a
+    character (`'{'`), not in a comment (`//`; `/* */`, which nests)."""
+    depth = comment = 0
+    # In a string: what closes it (`"`; `"#`, `"##` for a raw one), and whether a backslash escapes there.
+    closer, escapes = None, False
+    for n in range(opens, len(lines)):
+        line, i = lines[n], 0
+        while i < len(line):
+            c = line[i]
+            if comment:
+                if line.startswith("*/", i):
+                    comment, i = comment - 1, i + 1
+                elif line.startswith("/*", i):
+                    comment, i = comment + 1, i + 1
+            elif closer:
+                if escapes and c == "\\":
+                    i += 1
+                elif line.startswith(closer, i):
+                    i, closer = i + len(closer) - 1, None
+            elif line.startswith("//", i):
+                break
+            elif line.startswith("/*", i):
+                comment, i = 1, i + 1
+            elif c == '"':
+                closer, escapes = '"', True
+            elif c in "rb" and not (i and (line[i - 1].isalnum() or line[i - 1] == "_")) and RAW_STRING.match(line, i):
+                raw = RAW_STRING.match(line, i)
+                closer, escapes, i = '"' + raw.group(1), False, raw.end() - 1
+            elif c == "'":
+                # A character is passed over, whatever it is (a brace, a quote, an escaped one); a
+                # lifetime is one mark and no more.
+                if line[i + 1:i + 2] == "\\":
+                    ends = line.find("'", i + 3)
+                    i = ends if ends >= 0 else len(line)
+                elif line[i + 2:i + 3] == "'":
+                    i += 2
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    return n, i + 1
+            i += 1
+    return None
 
 
 def code_of(text, rust):
@@ -274,18 +325,21 @@ def code_of(text, rust):
         if not line.strip():
             out.append("")
         elif rust and TEST_MODULE.match(line):
-            # `#[cfg(test)]` over a `mod name {`: not read, to the `}` that closes it (at the same depth).
+            # `#[cfg(test)]` over a `mod name {`: not read, to the `}` that closes it.
             found = TEST_MODULE.match(line)
             opens = i if found.group(2) else i + 1
             while not found.group(2) and opens < len(lines) and (not lines[opens].strip() or ATTRIBUTE.match(lines[opens])):
                 opens += 1
             if found.group(2) or (opens < len(lines) and MODULE_OPENS.match(lines[opens])):
-                closes = opens + 1
-                while closes < len(lines) and lines[closes].rstrip() != found.group(1) + "}":
-                    closes += 1
-                out.extend([""] * (min(closes, len(lines) - 1) - i + 1))
-                i = closes + 1
-                continue
+                closed = closes_at(lines, opens)
+                if closed:
+                    # (What stands after the `}` on its line is code again.)
+                    out.extend([""] * (closed[0] - i))
+                    out.append(cut_comment(" " * closed[1] + lines[closed[0]][closed[1]:], '"').rstrip())
+                    i = closed[0] + 1
+                    continue
+                # Its braces do not close before the text ends. Then nothing is left out: the module is
+                # read as product. (To leave out the rest of the file would hide whatever is in it.)
             out.append("")
         else:
             out.append(cut_comment(line, '"' if rust else "\"'`"))

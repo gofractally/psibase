@@ -43,15 +43,19 @@ plugin. So a folder named `plugin` inside a client plugin's folder is the client
 Never read:
 
 - Tests: a folder named `test`, `tests`, `e2e`, `__tests__`, `fixtures`, `__fixtures__`, `mocks` or
-  `__mocks__`; a file named `*.test.*`, `*.spec.*`, `tests.rs`, `test.rs`, `*_test.rs` or `*_tests.rs`;
-  in a Rust file, a `mod` under `#[cfg(test)]`, to the `}` that closes it.
-- What is built, fetched or kept from before: a folder named `node_modules`, `dist`, `build`, `target`,
-  `external`, `archived`, `vendor`, `vendored`, `third_party`, `generated` or `pkg`, and a folder of each
-  name given with `--built`; a file named `*.d.ts`, `*.min.js`, `.pnp.*` or `bindings.rs`.
-- A line that is only comment (`//`, and a `/* */` that begins its line), and the end of a line from a
-  `//` that is outside a string.
-- Everything else: services and query services (they answer `/graphql`), the node, command-line tools
-  and their drivers, documents.
+  `__mocks__`; a file named `*.test.*`, `*.spec.*`, `tests.rs`, `test.rs`, `*_test.rs` or
+  `*_tests.rs`; in a Rust file, a `mod` under `#[cfg(test)]`, from that line to the `}` that closes
+  it. The close is found by counting braces in code (not those in a string, a character or a
+  comment), however the lines are laid out. Where the braces do not close before the file ends,
+  nothing is left out: the module is read as product.
+- What is built, fetched or kept from before: a folder named `node_modules`, `dist`, `build`,
+  `target`, `external`, `archived`, `vendor`, `vendored`, `third_party`, `generated` or `pkg`, and a
+  folder of each name given with `--built`; a file named `*.d.ts`, `*.min.js`, `.pnp.*` or
+  `bindings.rs`.
+- A line that is only comment (`//`, and a `/* */` that begins its line), and the end of a line from
+  a `//` that is outside a string.
+- Everything else: services and query services (they answer `/graphql`), the node, command-line
+  tools and their drivers, documents.
 
 ## A tree laid out otherwise
 
@@ -153,7 +157,8 @@ In a plugin source:
 1. A call of `post_graphql_get_json`, the old plugin library's sender (however it is reached:
    `server::`, `Server::`, `CommonServer::`, `host::server::`, or by a `use`). The `use` line and
    the function's own declaration are not calls.
-2. A body made as GraphQL text: `BodyTypes::Graphql(` outside a `match` arm.
+2. A body made as GraphQL text: `BodyTypes::Graphql(` on a line that holds no `=>`. (A `match` arm
+   that only names the variant, `BodyTypes::Graphql(_) => ...`, is so left out.)
 3. The address, in either spelling, as in a page source: `"/graphql"`, and the string `graphql`
    alone (`endpoint: "graphql".to_string()`).
 
@@ -232,7 +237,22 @@ The first list was written so.
 The check reads lines of text. It does not follow a value or a call.
 
 - **A query built or sent by another crate's helper.** A plugin that calls a function of another
-  crate, which calls the sender, is counted where the sender's call is written and nowhere else.
+  crate, which calls the sender, is counted where the sender's call is written and nowhere else; and
+  there only if the check reads that crate, which the next item is about.
+- **A plugin in a folder of another name.** A plugin's source is known by the name of a folder above
+  it: `plugin`, `client-plugin`, `cli-view`, a name that ends `-client-plugin` or `-cli-view`, and
+  the folders the table of "What is read" names. A crate in a folder of any other name is not read
+  at all, whatever it sends: a folder named `plugins`, for one. Of the crates that use a plugin
+  library and are no test's, four lie so today, and none holds a place (run with each given as
+  `--client-plugins`): the example app's terminal view in `examples/todo/cli`, which new apps copy;
+  two crates that client plugins share, `packages/user/ClientPicture` and
+  `packages/system/AuthSig/record`; and the admin page's component, `packages/local/XAdmin/ui/wasm`.
+- **Three spellings of a body made as GraphQL text.** Only `BodyTypes::Graphql(` is counted, and
+  only on a line that holds no `=>`. Not counted: the variant handed on as a function
+  (`text.map(BodyTypes::Graphql)`); the variant brought in by a `use` and written short
+  (`use ...::BodyTypes::Graphql;`, then `Graphql(text)`); a body made on a line that holds `=>`
+  (`Some(text) => post(BodyTypes::Graphql(text))`). A body of another kind sent to the string
+  `graphql` is counted for the string (`endpoint: "graphql".to_string()`).
 - **A helper under another name.** One imported `as` another name, or handed on as a value: the
   place that hands it on is not a call, and what is done with it further on is not seen.
 - **The helper `graphql` through another module.** Its calls are counted where the source imports
@@ -264,7 +284,8 @@ The check reads lines of text. It does not follow a value or a call.
   lines is read as code from its second line. So is the text of a string that runs over several
   lines.
 - **Test code it cannot tell.** A test outside a `#[cfg(test)]` module, or a test module in a file
-  whose name does not say so, is read as product.
+  whose name does not say so, is read as product. So is a test module under another attribute
+  (`#[cfg(all(test, feature = "mock"))]`), and one whose `{` stands on the line after its name.
 - **Other languages.** A script inside an `.html` file, and a plugin that is not Rust.
 
 ## Its tests

@@ -333,6 +333,54 @@ class Check(unittest.TestCase):
         self.put(PLUGIN, PLUGIN_TEXT + "\nfn after() -> Result<String, Error> {\n    post_graphql_get_json(\"{ after }\")\n}\n")
         self.broken(PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, 9 a call of post_graphql_get_json, 21 a call of post_graphql_get_json)")
 
+    def test_a_rust_test_module_ends_where_its_braces_close(self):
+        after = "\nfn after() -> Result<String, Error> {\n    post_graphql_get_json(\"{ after }\")\n}\n"
+        # However its last line is written: a comment after the brace, another indent, two braces on a line.
+        for closing in ("    }\n} // mod tests\n", "    }\n} /* mod tests */\n", "    }\n    }\n", "    } }\n"):
+            text = PLUGIN_TEXT.replace("    }\n}\n", closing)
+            self.assertNotEqual(text, PLUGIN_TEXT)
+            self.put(PLUGIN, text)
+            self.assertIn(TOTAL, self.holds())
+            self.put(PLUGIN, text + after)
+            self.broken("1 thing(s) break", PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, "
+                        "9 a call of post_graphql_get_json, %d a call of post_graphql_get_json)" % (19 + closing.count("\n")))
+        # What stands after the closing brace on its own line is code again.
+        self.put(PLUGIN, PLUGIN_TEXT.replace("    }\n}\n", "    }\n} fn after() { post_graphql_get_json(\"{ after }\"); } // as it was\n"))
+        self.broken(PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, "
+                    "9 a call of post_graphql_get_json, 18 a call of post_graphql_get_json)")
+
+    def test_a_brace_that_is_not_code_does_not_close_a_rust_test_module(self):
+        # Braces in a raw string (a line of it is only `}`), a string, a character, a comment; a lifetime.
+        module = (
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    const ROWS: &str = r#\"\nquery {\n    rows { id \"}\" }\n}\n\"#;\n"
+            "    const OPEN: &str = \"{ \\\" {\";\n"
+            "    const PLAIN: &str = r\"\\{\";\n"
+            "    // An open { in a comment, and /* one { in /* another */ kind */ too.\n"
+            "    /* {\n     * {\n     */\n"
+            "    #[test]\n"
+            "    fn asks<'a>(text: &'a str) {\n"
+            "        assert!(text.starts_with('{') && !text.ends_with('\\'') && text != \"}\" && text != b\"{\");\n"
+            "        super::post_graphql_get_json(ROWS).unwrap();\n"
+            "    }\n"
+            "}\n")
+        after = "\nfn after() -> Result<String, Error> {\n    post_graphql_get_json(\"{ after }\")\n}\n"
+        self.put(PLUGIN, ONE_CALL_LESS + "\n" + module)
+        self.listed(KNOWN.replace("%s 2" % PLUGIN, "%s 1" % PLUGIN))
+        self.holds()
+        self.put(PLUGIN, ONE_CALL_LESS + "\n" + module + after)
+        self.broken("1 thing(s) break", PLUGIN + " holds 2 and its line says 1: more than the list says (line 4 a call of post_graphql_get_json, "
+                    "%d a call of post_graphql_get_json)" % (ONE_CALL_LESS.count("\n") + 1 + module.count("\n") + 3))
+
+    def test_a_rust_test_module_whose_braces_never_close_hides_nothing(self):
+        # The text ends inside the module: nothing of it is left out, and its call is counted as product.
+        cut = PLUGIN_TEXT[:-len("}\n")]
+        self.assertEqual(cut + "}\n", PLUGIN_TEXT)
+        self.put(PLUGIN, cut)
+        self.broken("1 thing(s) break", PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, "
+                    "9 a call of post_graphql_get_json, 16 a call of post_graphql_get_json)")
+
     # -- the helpers
 
     def test_the_callers_of_a_helper_are_counted(self):
