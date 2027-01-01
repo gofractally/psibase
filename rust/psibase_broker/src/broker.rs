@@ -343,6 +343,12 @@ const SHOW_FOR_OWN_PAGE: &str = "show: stored actions are shown for a call the a
 /// words say the figure a second time; a test holds the two together:
 /// tests/show.rs.)
 const SHOW_AT_MOST: &str = "show: at most 64 stored actions are shown at once";
+/// Why a show over [`crate::show::MAX_OPEN_TICKETS_OF_ONE_APP`] is refused:
+/// the twin of [`SHOW_AT_MOST`], and said before it where both apply,
+/// since it says what the app itself can mend. (A test holds its figure to
+/// the constant too: tests/show.rs.)
+const SHOW_AT_MOST_OF_ONE_APP: &str =
+    "show: at most 32 stored actions of one app's shows are shown at once";
 /// Why an `ok` or a `next` for a show that was handed out is refused
 /// ([`Broker::host_reply`]): the twin of [`SUBMIT_BY_APPLIED`].
 pub const SHOW_BY_TAKEN: &str =
@@ -1499,7 +1505,10 @@ impl Broker {
     /// body as it came, BEFORE anything of it is unpacked
     /// (`host::show_too_long`); then, unpacked, the count and the three
     /// numbers of each action (`host::stored_out_of_bounds`). And to the
-    /// most shown at once ([`crate::show::MAX_OPEN_TICKETS`]), counted now.
+    /// most shown at once, counted now: first the share of the app whose
+    /// plugin asks ([`crate::show::MAX_OPEN_TICKETS_OF_ONE_APP`], over the
+    /// shows that app's plugin made: open, handed out, waiting), then the
+    /// whole ([`crate::show::MAX_OPEN_TICKETS`]).
     ///
     /// WHERE THE HOST ADDS PLUGINS IN ITS OWN TIME, the show waits for the
     /// plugin of each app an action belongs to that is not started: the
@@ -1527,6 +1536,18 @@ impl Broker {
             return self.refuse_show(call.id, format!("{SHOW}: {why}"));
         }
         self.forget_ended_shows();
+        // The asking app's own share first: it is what the app can mend.
+        let own_waiting: usize = self
+            .show_waits
+            .iter()
+            .filter(|wait| wait.call.app == call.app)
+            .map(|wait| wait.stored.len())
+            .sum();
+        if self.tickets.counted_of(&call.app) + own_waiting + stored.len()
+            > crate::show::MAX_OPEN_TICKETS_OF_ONE_APP
+        {
+            return self.refuse_show(call.id, SHOW_AT_MOST_OF_ONE_APP.to_string());
+        }
         let waiting: usize = self.show_waits.iter().map(|w| w.stored.len()).sum();
         if self.tickets.counted() + waiting + stored.len() > crate::show::MAX_OPEN_TICKETS {
             return self.refuse_show(call.id, SHOW_AT_MOST.to_string());
@@ -1590,7 +1611,7 @@ impl Broker {
             .iter()
             .map(|(app, _)| (*app, self.says_what_it_stores(*app)))
             .collect();
-        let tickets = self.tickets.hand_out(call.id, kept);
+        let tickets = self.tickets.hand_out(call.id, &call.app, kept);
         let record = crate::show::Show {
             root: call.root,
             items: tickets

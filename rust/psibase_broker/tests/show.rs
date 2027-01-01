@@ -15,7 +15,7 @@ use pcp::host::{Stored, MAX_SHOWN_BYTES, SHOW_STORED};
 use pcp::{account, method, AccountNumber};
 use psibase_broker::broker::{LOAD_PLUGIN, MAX_LOAD_WAITS, REQUEST_TIMEOUT_MS};
 use psibase_broker::live::{LiveCalls, LiveOut};
-use psibase_broker::show::{Show, ShowItem, MAX_OPEN_TICKETS};
+use psibase_broker::show::{Show, ShowItem, MAX_OPEN_TICKETS, MAX_OPEN_TICKETS_OF_ONE_APP};
 use psibase_broker::{Broker, HostCall, ModuleIo};
 use psibase_client_plugin as pcp;
 use psio::JsonText;
@@ -241,7 +241,54 @@ impl Asked {
         self.broker.add_plugin(app, Box::new(plugin));
         self.broker.pump();
     }
+    /// `app`'s own page asks that app's plugin something at the same
+    /// broker, and the plugin serves that request.
+    fn page_of(&mut self, app: &'static str) -> Other {
+        let plugin = Played::default();
+        self.add(app, plugin.clone());
+        let view = format!("{app}/view");
+        self.broker.request_as(&view, app, "open", vec![]);
+        self.broker.pump();
+        let serving = plugin.last().request;
+        Other {
+            app,
+            plugin,
+            serving,
+        }
+    }
+    /// That app's plugin asks the host, under its number `local`, to show
+    /// a list for the request it serves; the one show the host is handed
+    /// for it.
+    fn shows_of(&mut self, other: &Other, local: u64, list: &[Stored]) -> Option<(u64, Show)> {
+        other
+            .plugin
+            .send_next(host_call("show", local, body_of(list), other.serving));
+        let calls = poke(&mut self.broker, other.app);
+        shows_in(&calls).pop()
+    }
+    /// The host says that a show it was handed was taken at `place`.
+    /// Whether it was handed one.
+    fn takes(&mut self, handed: Option<(u64, Show)>, place: u64) -> bool {
+        if let Some((id, _)) = &handed {
+            self.broker.show_taken(*id, place);
+        }
+        handed.is_some()
+    }
 }
+
+/// Another app whose own page asked ([`Asked::page_of`]).
+struct Other {
+    app: &'static str,
+    plugin: Played,
+    /// The page's request as the plugin is serving it.
+    serving: u64,
+}
+
+/// What a plugin is told for a show over the most shown at once,
+const THE_MOST: &str = "host: show: at most 64 stored actions are shown at once";
+/// and for one over its own app's share of them.
+const ONE_APPS_SHARE: &str =
+    "host: show: at most 32 stored actions of one app's shows are shown at once";
 
 /// An account whose name is too long to be coded exactly: its number
 /// spells no name.
@@ -807,86 +854,89 @@ fn a_show_that_was_taken_is_answered_with_no_bytes() {
 
 /// AT MOST 64 STORED ACTIONS ARE SHOWN AT ONCE, counted when the call
 /// comes: the tickets that are open, and those of the shows handed out
-/// that the host has not answered. One more is refused in words, and no
-/// host is handed it. When a place is gone its tickets count no more.
+/// that the host has not answered. No one app's shows reach it: here two
+/// apps' plugins, each serving its own page, hold half each. One more, of
+/// a third app's show, is refused in words, and no host is handed it. When
+/// a place is gone its tickets count no more.
 #[test]
 fn at_most_64_stored_actions_are_shown_at_once_with_those_the_host_has_not_answered() {
-    const WORDS: &str = "host: show: at most 64 stored actions are shown at once";
     let sixteen = vec![of(account!("tokens")); 16];
     let one = [of(account!("tokens"))];
     let mut at = a_page_asked();
-    let handed_out: Vec<u64> = (0..4)
-        .filter_map(|n| at.shows_list(10 + n, &sixteen))
-        .map(|(id, _)| id)
-        .collect();
-    let while_none_is_answered = at.shows_list(20, &one).is_some();
+    let shop = at.page_of("shop");
+    let desk = at.page_of("desk");
+    let mut handed_out: Vec<u64> = Vec::new();
+    for n in 0..2 {
+        handed_out.extend(at.shows_list(10 + n, &sixteen).map(|(id, _)| id));
+        handed_out.extend(at.shows_of(&shop, 10 + n, &sixteen).map(|(id, _)| id));
+    }
+    let while_none_is_answered = at.shows_of(&desk, 20, &one).is_some();
     for (place, id) in handed_out.iter().enumerate() {
         at.broker.show_taken(*id, 100 + place as u64);
     }
     let open = at.broker.open_tickets();
-    let while_all_are_open = at.shows_list(21, &one).is_some();
+    let while_all_are_open = at.shows_of(&desk, 21, &one).is_some();
     at.broker.place_gone(100);
-    let when_a_place_is_gone = at.shows_list(22, &sixteen).is_some();
+    let when_a_place_is_gone = at.shows_of(&desk, 22, &sixteen).is_some();
     assert_eq!(
         (
             MAX_OPEN_TICKETS,
             handed_out.len(),
-            (while_none_is_answered, at.board.heard(20)),
+            (while_none_is_answered, desk.plugin.heard(20)),
             open,
-            (while_all_are_open, at.board.heard(21)),
+            (while_all_are_open, desk.plugin.heard(21)),
             when_a_place_is_gone,
         ),
         (
             64,
             4,
-            (false, failed(WORDS)),
+            (false, failed(THE_MOST)),
             64,
-            (false, failed(WORDS)),
+            (false, failed(THE_MOST)),
             true
         )
     );
 }
 
 /// THE STORED ACTIONS OF THE SHOWS THAT WAIT FOR A PLUGIN ARE COUNTED TOO:
-/// with 64 waiting, one more is refused in the same words, and it does
+/// with 64 waiting, half of them one app's shows and half another's, one
+/// more of a third app's show is refused in the same words, and it does
 /// not wait.
 #[test]
 fn the_stored_actions_of_the_shows_that_wait_for_a_plugin_are_counted_too() {
     let sixteen = vec![of(account!("tokens")); 16];
     let mut at = a_page_asked();
+    let shop = at.page_of("shop");
+    let desk = at.page_of("desk");
     at.broker.set_host_loads_plugins(true);
-    let handed: usize = (0..4)
-        .map(|n| shows_in(&at.shows(10 + n, body_of(&sixteen))).len())
-        .sum();
-    let one_more = at.shows_list(20, &[of(account!("tokens"))]).is_some();
+    let mut handed = 0;
+    for n in 0..2 {
+        handed += usize::from(at.shows_list(10 + n, &sixteen).is_some());
+        handed += usize::from(at.shows_of(&shop, 10 + n, &sixteen).is_some());
+    }
+    let one_more = at.shows_of(&desk, 20, &[of(account!("tokens"))]).is_some();
     assert_eq!(
         (
             handed,
-            at.board.heard(13),
+            (at.board.heard(11), shop.plugin.heard(11)),
             at.broker.shows_kept(),
             one_more,
-            at.board.heard(20)
+            desk.plugin.heard(20)
         ),
-        (
-            0,
-            None,
-            4,
-            false,
-            failed("host: show: at most 64 stored actions are shown at once")
-        )
+        (0, (None, None), 4, false, failed(THE_MOST))
     );
 }
 
 /// A SHOW WHOSE PLUGIN WAS STARTED AGAIN IS NOBODY'S. The shows the host
-/// was handed and has not answered were asked by a plugin that is started
-/// again: what the host says of one afterwards opens nothing, and their
-/// stored actions count no more, so the plugin shows as many again for the
-/// page's next call.
+/// was handed and has not answered, as many as one app's shows hold, were
+/// asked by a plugin that is started again: what the host says of one
+/// afterwards opens nothing, and their stored actions count no more, so
+/// the plugin shows as many again for the page's next call.
 #[test]
 fn a_show_whose_plugin_was_started_again_is_nobodys() {
     let sixteen = vec![of(account!("tokens")); 16];
     let mut at = a_page_asked();
-    let handed_out: Vec<u64> = (0..4)
+    let handed_out: Vec<u64> = (0..2)
         .filter_map(|n| at.shows_list(10 + n, &sixteen))
         .map(|(id, _)| id)
         .collect();
@@ -899,8 +949,252 @@ fn a_show_whose_plugin_was_started_again_is_nobodys() {
     at.root = at.broker.request_as("board/view", "board", "open", vec![]);
     at.broker.pump();
     at.serving = at.board.last().request;
-    let as_many_again = at.shows_list(20, &sixteen).is_some();
-    assert_eq!((handed_out.len(), opened_late, as_many_again), (4, 0, true));
+    let as_many_again: Vec<bool> = (0..2)
+        .map(|n| at.shows_list(20 + n, &sixteen).is_some())
+        .collect();
+    assert_eq!(
+        (handed_out.len(), opened_late, as_many_again),
+        (2, 0, vec![true, true])
+    );
+}
+
+// ---- one asking app's share of the most ----
+
+/// AN APP AT ITS HALF BY SHOWS THE HOST HAS NOT ANSWERED is refused one
+/// more in the words of its own share, and no host is handed it. Another
+/// app's show of sixteen, and its sixteen again, are handed out
+/// meanwhile.
+#[test]
+fn an_app_at_its_half_by_shows_handed_out_is_refused_and_another_apps_are_taken() {
+    let sixteen = vec![of(account!("tokens")); 16];
+    let mut at = a_page_asked();
+    let shop = at.page_of("shop");
+    let own: Vec<bool> = (0..2)
+        .map(|n| at.shows_list(10 + n, &sixteen).is_some())
+        .collect();
+    let one_more = at.shows_list(20, &[of(account!("tokens"))]).is_some();
+    let anothers: Vec<bool> = (0..2)
+        .map(|n| at.shows_of(&shop, 10 + n, &sixteen).is_some())
+        .collect();
+    assert_eq!(
+        (
+            own,
+            (one_more, at.board.heard(20)),
+            (anothers, shop.plugin.heard(11)),
+            at.broker.shows_kept(),
+        ),
+        (
+            vec![true, true],
+            (false, failed(ONE_APPS_SHARE)),
+            (vec![true, true], None),
+            4,
+        )
+    );
+}
+
+/// AN APP AT ITS HALF BY WHAT IS OPEN AT TWO PLACES is refused one more
+/// in the same words. Another app's show of sixteen is taken at a place of
+/// its own meanwhile, and its sixteen again are handed out while those
+/// are open.
+#[test]
+fn an_app_at_its_half_by_what_is_open_at_two_places_is_refused_and_another_apps_are_taken() {
+    let sixteen = vec![of(account!("tokens")); 16];
+    let mut at = a_page_asked();
+    let shop = at.page_of("shop");
+    let own: Vec<bool> = (0..2)
+        .map(|n| {
+            let handed = at.shows_list(10 + n, &sixteen);
+            at.takes(handed, 100 + n)
+        })
+        .collect();
+    let open = at.broker.open_tickets();
+    let one_more = at.shows_list(20, &[of(account!("tokens"))]).is_some();
+    let handed = at.shows_of(&shop, 10, &sixteen);
+    let anothers = at.takes(handed, 200);
+    let anothers_again = at.shows_of(&shop, 11, &sixteen).is_some();
+    assert_eq!(
+        (
+            (own, open),
+            (one_more, at.board.heard(20)),
+            (anothers, shop.plugin.heard(10), at.broker.open_tickets()),
+            (anothers_again, shop.plugin.heard(11)),
+        ),
+        (
+            (vec![true, true], 32),
+            (false, failed(ONE_APPS_SHARE)),
+            (true, taken(), 48),
+            (true, None),
+        )
+    );
+}
+
+/// AN APP AT ITS HALF BY SHOWS THAT WAIT FOR A PLUGIN is refused one more
+/// in the same words, and that one does not wait. Another app's show of
+/// sixteen, and its sixteen again, wait beside them meanwhile.
+#[test]
+fn an_app_at_its_half_by_shows_that_wait_is_refused_and_another_apps_wait_beside_them() {
+    let sixteen = vec![of(account!("tokens")); 16];
+    let mut at = a_page_asked();
+    let shop = at.page_of("shop");
+    at.broker.set_host_loads_plugins(true);
+    let mut handed = 0;
+    for n in 0..2 {
+        handed += usize::from(at.shows_list(10 + n, &sixteen).is_some());
+    }
+    let own = (at.board.heard(11), at.broker.shows_kept());
+    handed += usize::from(at.shows_list(20, &[of(account!("tokens"))]).is_some());
+    let one_more = (at.board.heard(20), at.broker.shows_kept());
+    for n in 0..2 {
+        handed += usize::from(at.shows_of(&shop, 10 + n, &sixteen).is_some());
+    }
+    assert_eq!(
+        (
+            handed,
+            own,
+            one_more,
+            (shop.plugin.heard(10), shop.plugin.heard(11)),
+            at.broker.shows_kept(),
+        ),
+        (0, (None, 2), (failed(ONE_APPS_SHARE), 2), (None, None), 4,)
+    );
+}
+
+/// AN APP AT ONE PLACE SHOWS SIXTEEN, AND SIXTEEN AGAIN WHILE THE FIRST
+/// ARE OPEN: where a show is taken is known only when the host answers
+/// it, so both count until then, and they are exactly the app's share (the
+/// figure its words say). One more meanwhile is refused. Taken at the same
+/// place, the second ends the first, and sixteen more are handed out.
+#[test]
+fn an_app_at_one_place_shows_sixteen_and_sixteen_again_while_the_first_are_open() {
+    let sixteen = vec![of(account!("tokens")); 16];
+    let mut at = a_page_asked();
+    let first = at.shows_list(10, &sixteen);
+    let first = at.takes(first, 100);
+    let again = at.shows_list(11, &sixteen);
+    let one_more = at.shows_list(20, &[of(account!("tokens"))]).is_some();
+    let again = at.takes(again, 100);
+    let open = at.broker.open_tickets();
+    let and_again = at.shows_list(12, &sixteen).is_some();
+    assert_eq!(
+        (
+            MAX_OPEN_TICKETS_OF_ONE_APP,
+            (first, again),
+            (one_more, at.board.heard(20)),
+            open,
+            and_again,
+        ),
+        (32, (true, true), (false, failed(ONE_APPS_SHARE)), 16, true)
+    );
+}
+
+/// WHAT AN APP HAS COUNTED ENDS WITH ITS PLACE. With sixteen open at each
+/// of two places an app shows no sixteen more; when one of the places is
+/// gone it does.
+#[test]
+fn what_an_app_has_counted_ends_with_its_place() {
+    let sixteen = vec![of(account!("tokens")); 16];
+    let mut at = a_page_asked();
+    let mut open = Vec::new();
+    for n in 0..2 {
+        let handed = at.shows_list(10 + n, &sixteen);
+        at.takes(handed, 100 + n);
+    }
+    open.push(at.broker.open_tickets());
+    let while_both_are_there = at.shows_list(20, &sixteen).is_some();
+    at.broker.place_gone(100);
+    open.push(at.broker.open_tickets());
+    let when_one_is_gone = at.shows_list(21, &sixteen).is_some();
+    assert_eq!(
+        (
+            open,
+            (while_both_are_there, at.board.heard(20)),
+            when_one_is_gone
+        ),
+        (vec![32, 16], (false, failed(ONE_APPS_SHARE)), true)
+    );
+}
+
+/// AND WITH THE HOST'S REFUSAL, AND WITH A SHOW NOBODY WAITS FOR. An app
+/// at its half by shows handed out shows sixteen more once the host has
+/// refused one of them. An app at its half by shows that wait for a
+/// plugin has sixteen more wait once the time of those is up (the page
+/// asked again meanwhile, so the plugin serves a request whose time is
+/// not up).
+#[test]
+fn what_an_app_has_counted_ends_with_the_hosts_refusal_and_with_a_show_nobody_waits_for() {
+    const HOSTS_WORDS: &str = "show: the host's own words";
+    let sixteen = vec![of(account!("tokens")); 16];
+    let mut at = a_page_asked();
+    let first = at.shows_list(10, &sixteen);
+    at.shows_list(11, &sixteen);
+    let at_its_half = at.shows_list(20, &sixteen).is_some();
+    if let Some((id, _)) = first {
+        at.broker.host_fail(id, HOSTS_WORDS);
+    }
+    let once_one_is_refused = at.shows_list(21, &sixteen).is_some();
+    let handed_out = (
+        (at_its_half, at.board.heard(20)),
+        at.board.heard(10),
+        once_one_is_refused,
+    );
+    let mut at = a_page_asked();
+    at.broker.set_host_loads_plugins(true);
+    for n in 0..2 {
+        at.shows_list(10 + n, &sixteen);
+    }
+    at.shows_list(20, &sixteen);
+    let at_its_half = at.board.heard(20);
+    at.broker.expire(REQUEST_TIMEOUT_MS / 2, 0);
+    at.root = at.broker.request_as("board/view", "board", "open", vec![]);
+    at.broker.pump();
+    at.serving = at.board.last().request;
+    at.broker.expire(REQUEST_TIMEOUT_MS, 0);
+    at.shows_list(21, &sixteen);
+    let waiting = (
+        at_its_half,
+        at.board.heard(11),
+        at.board.heard(21),
+        at.broker.shows_kept(),
+    );
+    assert_eq!(
+        (handed_out, waiting),
+        (
+            ((false, failed(ONE_APPS_SHARE)), failed(HOSTS_WORDS), true),
+            (failed(ONE_APPS_SHARE), failed("timed out"), None, 1),
+        )
+    );
+}
+
+/// WHERE BOTH APPLY, AN APP IS TOLD OF ITS OWN SHARE: that is what it can
+/// mend itself. Two apps stand at their half, so that 64 are counted: one
+/// more of either's is refused in the words of the share, one of a third
+/// app's in the words of the most.
+#[test]
+fn where_both_apply_an_app_is_told_of_its_own_share() {
+    let sixteen = vec![of(account!("tokens")); 16];
+    let one = [of(account!("tokens"))];
+    let mut at = a_page_asked();
+    let shop = at.page_of("shop");
+    let desk = at.page_of("desk");
+    let mut handed = 0;
+    for n in 0..2 {
+        handed += usize::from(at.shows_list(10 + n, &sixteen).is_some());
+        handed += usize::from(at.shows_of(&shop, 10 + n, &sixteen).is_some());
+    }
+    let own = at.shows_list(20, &one).is_some();
+    let a_thirds = at.shows_of(&desk, 20, &one).is_some();
+    assert_eq!(
+        (
+            handed,
+            (own, at.board.heard(20)),
+            (a_thirds, desk.plugin.heard(20)),
+        ),
+        (
+            4,
+            (false, failed(ONE_APPS_SHARE)),
+            (false, failed(THE_MOST)),
+        )
+    );
 }
 
 /// A SHOW IS ANSWERED BY ONE DOOR. A host that answers a show it was

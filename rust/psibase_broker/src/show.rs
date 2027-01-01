@@ -128,6 +128,22 @@ pub fn refused(mark: OnlyReads, method: &str) -> bool {
 /// for a plugin. One more is refused.
 pub const MAX_OPEN_TICKETS: usize = 64;
 
+/// THE MOST OF THEM THAT THE SHOWS OF ONE ASKING APP HOLD: half, counted
+/// as the whole is, over the shows that one app's plugin made (the app
+/// whose page asked, not the app a stored action belongs to).
+///
+/// WHY HALF. An app with one page shows as many as one show holds (the
+/// plugin library's `MAX_SHOWN`, 16) and shows as many again while the
+/// first are still open at its place, since where a show is taken is
+/// known only when the host answers it: twice sixteen. With one app at
+/// its half, another app has as much for its own show and its own show
+/// again. So no one app keeps another app's show from being taken: to
+/// refuse a third app it takes two that both stand at their half.
+///
+/// WHAT IT COSTS: an app shown at two places, with sixteen at each, shows
+/// no sixteen again while both are open.
+pub const MAX_OPEN_TICKETS_OF_ONE_APP: usize = MAX_OPEN_TICKETS / 2;
+
 /// WHAT THE BROKER HANDS ITS HOST AS THE BODY OF THE HOST CALL `show`: one
 /// packed record. The host answers it by saying where the show was taken
 /// (`Broker::show_taken`) or by refusing it.
@@ -164,12 +180,13 @@ pub(crate) type Kept = (AccountNumber, Stored);
 pub(crate) struct Tickets {
     /// The number given last.
     last: u64,
-    /// The open tickets: where each one's show was taken, and what is
-    /// kept with it.
-    open: HashMap<u64, (u64, Kept)>,
+    /// The open tickets: where each one's show was taken, the app whose
+    /// plugin made that show, and what is kept with the ticket.
+    open: HashMap<u64, (u64, String, Kept)>,
     /// The shows the host was handed and has not answered, by the host
-    /// call's number: each one's tickets, in the show's order.
-    handed: HashMap<u64, Vec<(u64, Kept)>>,
+    /// call's number: the app whose plugin made the show, and the show's
+    /// tickets in its order.
+    handed: HashMap<u64, (String, Vec<(u64, Kept)>)>,
 }
 
 impl Tickets {
@@ -181,12 +198,25 @@ impl Tickets {
     /// How many count towards [`MAX_OPEN_TICKETS`] here: the open ones and
     /// those of the shows handed out.
     pub(crate) fn counted(&self) -> usize {
-        self.open.len() + self.handed.values().map(Vec::len).sum::<usize>()
+        self.open.len()
+            + self
+                .handed
+                .values()
+                .map(|(_, tickets)| tickets.len())
+                .sum::<usize>()
     }
 
-    /// A show is handed to the host as the host call `call`: a ticket for
-    /// each of `kept`, in order. Their numbers.
-    pub(crate) fn hand_out(&mut self, call: u64, kept: Vec<Kept>) -> Vec<u64> {
+    /// How many of them are of the shows `asker`'s plugin made: what
+    /// counts here towards [`MAX_OPEN_TICKETS_OF_ONE_APP`].
+    pub(crate) fn counted_of(&self, asker: &str) -> usize {
+        let open = self.open.values().filter(|(_, by, _)| by == asker);
+        let handed = self.handed.values().filter(|(by, _)| by == asker);
+        open.count() + handed.map(|(_, tickets)| tickets.len()).sum::<usize>()
+    }
+
+    /// A show that `asker`'s plugin made is handed to the host as the host
+    /// call `call`: a ticket for each of `kept`, in order. Their numbers.
+    pub(crate) fn hand_out(&mut self, call: u64, asker: &str, kept: Vec<Kept>) -> Vec<u64> {
         let tickets: Vec<(u64, Kept)> = kept
             .into_iter()
             .map(|kept| {
@@ -195,7 +225,7 @@ impl Tickets {
             })
             .collect();
         let numbers = tickets.iter().map(|(ticket, _)| *ticket).collect();
-        self.handed.insert(call, tickets);
+        self.handed.insert(call, (asker.to_string(), tickets));
         numbers
     }
 
@@ -207,7 +237,7 @@ impl Tickets {
 
     /// What is kept with `ticket`, while it is open.
     pub(crate) fn get(&self, ticket: u64) -> Option<&Kept> {
-        self.open.get(&ticket).map(|(_, kept)| kept)
+        self.open.get(&ticket).map(|(_, _, kept)| kept)
     }
 
     /// How many shows are handed out and not answered.
@@ -219,19 +249,19 @@ impl Tickets {
     /// place held ends, and the show's tickets are open there. False, and
     /// nothing changes, where no such show is handed out.
     pub(crate) fn taken(&mut self, call: u64, place: u64) -> bool {
-        let Some(tickets) = self.handed.remove(&call) else {
+        let Some((asker, tickets)) = self.handed.remove(&call) else {
             return false;
         };
         self.place_gone(place);
         for (ticket, kept) in tickets {
-            self.open.insert(ticket, (place, kept));
+            self.open.insert(ticket, (place, asker.clone(), kept));
         }
         true
     }
 
     /// The place is gone, or shows something else: its tickets end.
     pub(crate) fn place_gone(&mut self, place: u64) {
-        self.open.retain(|_, (at, _)| *at != place);
+        self.open.retain(|_, (at, _, _)| *at != place);
     }
 
     /// Of the shows handed out, keeps those whose host call `still_open`
