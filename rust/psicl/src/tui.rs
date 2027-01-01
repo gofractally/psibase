@@ -192,6 +192,17 @@ pub struct App {
     /// Requests whose presentation the user left undecided: not brought
     /// up again in this run (they wait in their app).
     left: std::collections::HashSet<(String, String)>,
+    /// THIS TERMINAL IS TAKING ITS PRESENTATIONS: the part of
+    /// [`App::settle`] that shows them runs. A SETTLE THAT IS MADE
+    /// MEANWHILE TAKES NONE, and bringing a view to the front makes one
+    /// ([`App::open`] tells the view its size and settles). So one that
+    /// is queued while a view is brought to the front stays for the
+    /// terminal's next turn, as one that is queued after a view was told
+    /// to present does. (Taken there, a view that has its plugin present
+    /// a new request each time it is told its size has each of them
+    /// opened and settled inside the one before, a level deeper each
+    /// time, and nothing in the terminal's own code bounds the depth.)
+    taking: bool,
     network: String,
     size: (u16, u16),
     selected: usize,
@@ -280,6 +291,7 @@ impl App {
             sent: false,
             presenting: None,
             left: std::collections::HashSet::new(),
+            taking: false,
             network: network.to_string(),
             size,
             selected: 0,
@@ -758,13 +770,20 @@ impl App {
         // says who asked. Input goes to that view: the decision is its
         // app's to explain and to take.
         // WHAT IS QUEUED NOW IS TAKEN, AND NO MORE: one that is queued
-        // after a view here was told to present stays queued for this
-        // terminal's next turn, which comes at once
-        // ([`App::presentation_queued`]). (Taken until none is queued, a
-        // view that has its plugin present a new request each time it is
-        // told to present keeps this turn from ending: no key is taken
-        // meanwhile, and no other terminal of the process has a turn.)
-        let queued = std::mem::take(&mut driver.terminal(self.seat).presentations);
+        // while these are shown stays queued for this terminal's next
+        // turn, which comes at once ([`App::presentation_queued`]). So
+        // for one queued after a view here was told to present, and so
+        // for one queued while a view is brought to the front: the
+        // settle made there takes none (`taking`). (Taken until none is
+        // queued, a view that has its plugin present a new request each
+        // time it is told to present keeps this turn from ending: no key
+        // is taken meanwhile, and no other terminal of the process has a
+        // turn.)
+        let meanwhile = std::mem::replace(&mut self.taking, true);
+        let queued = match meanwhile {
+            true => Default::default(),
+            false => std::mem::take(&mut driver.terminal(self.seat).presentations),
+        };
         for presentation in queued {
             let already = self.presenting.as_ref().map_or(false, |(p, _)| {
                 p.app == presentation.app && p.request == presentation.request
@@ -810,6 +829,7 @@ impl App {
                 }
             }
         }
+        self.taking = meanwhile;
         // The decision is made: back to where the user was.
         while let Some(done) = driver.terminal(self.seat).dismissed.pop_front() {
             if self.presenting.as_ref().map_or(false, |(p, _)| {
@@ -3735,6 +3755,101 @@ mod tests {
         assert_eq!(
             (fourth, fifth, app.presentation_queued(&driver)),
             ((Some(true), 4), (Some(true), most), false)
+        );
+    }
+
+    /// AN APP'S VIEW THAT HAS ITS PLUGIN PRESENT A NEW REQUEST EACH TIME
+    /// THE VIEW IS TOLD ITS SIZE, played: it asks its plugin for a
+    /// decision at each `resize`. A view is told its size whenever it is
+    /// brought to the front ([`App::open`]), so each presentation of the
+    /// app's brings the next one with it. THE VIEW HAS AN END OF ITS OWN:
+    /// it asks `most` times and no more, so that a turn of the terminal
+    /// in which every one of them is shown ends too, and says so.
+    struct AsksAtItsSize {
+        most: u64,
+        asked: u64,
+        /// How often the view was told to present.
+        told: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl psibase_broker::ModuleIo for AsksAtItsSize {
+        fn deliver(
+            &mut self,
+            envelope: &psibase_client_plugin::envelope::Envelope,
+        ) -> Result<Vec<psibase_client_plugin::envelope::Envelope>> {
+            match (envelope.in_reply_to, envelope.method.as_str()) {
+                (None, "resize") if self.asked < self.most => {
+                    self.asked += 1;
+                    Ok(vec![psibase_client_plugin::envelope::Envelope {
+                        instance: envelope.instance,
+                        request: self.asked,
+                        to: ASKS.to_string(),
+                        method: "decide".to_string(),
+                        ..Default::default()
+                    }])
+                }
+                (None, "present") => {
+                    self.told.set(self.told.get() + 1);
+                    Ok(vec![])
+                }
+                _ => Ok(vec![]),
+            }
+        }
+    }
+
+    /// A VIEW WHOSE PLUGIN PRESENTS A NEW REQUEST EACH TIME THE VIEW
+    /// COMES TO THE FRONT IS TOLD TO PRESENT ONCE A TURN OF ITS TERMINAL
+    /// TOO, AND EVERY REQUEST BUT THE ONE THAT IS SHOWN IS ENDED. The
+    /// terminal's size changes, every open view is told, and the view
+    /// asks: its plugin presents the first request. Showing it brings the
+    /// view to the front, which tells it its size again, and the second
+    /// is queued while the first is brought up. It stays queued for the
+    /// next turn, and so on to the view's own end: the view is told to
+    /// present once a turn, in the order the requests were made; each
+    /// one that another takes the place of is ended undecided (the
+    /// terminal has it among those its person left); and the last is the
+    /// one that is shown.
+    ///
+    /// FAULTS CAUGHT: a settle made while the terminal takes its
+    /// presentations taking them too (all four are shown inside the
+    /// first turn, each inside the one before and the first one last:
+    /// the view is told to present the first over the others, and none
+    /// of those is ended); a presentation that takes another's place
+    /// not ending it (none is among those left).
+    #[tokio::test]
+    async fn a_view_whose_plugin_presents_anew_each_time_the_view_comes_to_the_front_is_told_once_a_turn(
+    ) {
+        let most = 4;
+        let told = std::rc::Rc::new(std::cell::Cell::new(0));
+        let view = AsksAtItsSize {
+            most,
+            asked: 0,
+            told: told.clone(),
+        };
+        let (mut driver, _home, mut app) =
+            at_a_view_whose_plugin_presents("tui-presents-at-size", Box::new(view));
+        // THE FIRST TURN: the terminal's size changes, and every open view is told.
+        app.resize(&mut driver, (101, 24));
+        let first = (told.get(), app.presentation_queued(&driver));
+        // TO THE VIEW'S OWN END, a turn at a time.
+        let mut turns = 1;
+        while app.presentation_queued(&driver) && turns < 2 * most {
+            steps(&mut app, &mut driver).await;
+            turns += 1;
+        }
+        let mut left: Vec<&str> = app
+            .left
+            .iter()
+            .map(|(_, request)| request.as_str())
+            .collect();
+        left.sort();
+        let shown = app
+            .presenting
+            .as_ref()
+            .map(|(shown, _)| shown.request.as_str());
+        assert_eq!(
+            (first, turns, told.get(), left.join(" ").as_str(), shown),
+            ((1, true), most, most, "r1 r2 r3", Some("r4"))
         );
     }
 
