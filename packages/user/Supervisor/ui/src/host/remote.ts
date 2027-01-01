@@ -352,11 +352,7 @@ export const serveHost = (
         const drop = held;
         held = [];
         const tell = () => {
-            // (Not a channel that shows and was told that its session ended: `over`.)
-            for (const frame of frames)
-                frame.channels.forEach((c) => {
-                    if (!over.has(c)) tellSignedOut(c);
-                });
+            for (const frame of frames) frame.channels.forEach(tellSignedOut);
             drop.forEach((run) => run());
         };
         // What was open is answered as ended first, then every page is told who it is now: nobody.
@@ -458,11 +454,7 @@ export const serveHost = (
 
     /** The pages the host of now has been given: each once. */
     let attached = new WeakSet<Channel>();
-    /**
-     * The channels that show a stored action and were here when a host began to be made (`start`): given to no host,
-     * and TOLD NOTHING AFTER THAT THEIR SESSION ENDED: not that again when a later host is made, and not `signed-out`
-     * when the session is over again (`signOut`).
-     */
+    /** The channels that show a stored action and were here when a host began to be made (`start`): given to no host. */
     const over = new WeakSet<Channel>();
     const attach = (h: ClientHost, channel: Channel) => {
         if (attached.has(channel) || over.has(channel)) return;
@@ -478,12 +470,15 @@ export const serveHost = (
         // A CHANNEL THAT SHOWS A STORED ACTION AND IS HERE ALREADY IS NOT GIVEN TO THE HOST MADE NOW, nor to a later
         // one: its ticket was said on a host before this one, and each host numbers its tickets from 1. That is
         // held here by what the channel is, and does not rest on the two hosts' numbers being apart (host.ts
-        // `attach`). It is told that its session ended, ONCE (not again when a later host is made while it is still
-        // here); what it asks from here on is refused by the host, which never attached it (host.ts `call`, `live`,
-        // `networkName`).
+        // `attach`). It is told that its session ended. ITS FRAME POSTS THAT TO ITS WINDOW ONCE, and after it nothing
+        // but the answer to an ask (frame.ts `showDoor`): this side keeps no list of whom it told, and what it sends
+        // such a channel later (this again at the next host, `signed-out` when the session is over) is dropped there.
+        // What the channel asks after that its frame answers itself, and no ask reaches this side; one that was on
+        // its way is refused by the host made now, which never attached the channel (host.ts `call`, `live`,
+        // `networkName`), or by this side where that host could not be made.
         for (const frame of frames)
             frame.channels.forEach((c) => {
-                if (c.ticket === undefined || over.has(c)) return;
+                if (c.ticket === undefined) return;
                 over.add(c);
                 tellSessionEnded(c);
             });
