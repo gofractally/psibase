@@ -275,7 +275,11 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   loop comes round (a key, a terminal that leaves, the event socket and a timer are
   taken; each attached terminal's own turn carries one run more) and the next step's run
   begins at once, with no pause: nothing is refused, ended or told, and a chain longer
-  than a run arrives whole and in order. Past 200 with no turn in between, the browser
+  than a run arrives whole and in order. Where a run that a terminal's own turn carried
+  brought anything, the next step waits for nothing either (`App::carried` in
+  `rust/psicl/src/tui.rs`): every terminal then has a turn and acts on what that run
+  brought, also a terminal whose turn was before. That is one step: after turns that
+  carried nothing the step waits as before. Past 200 with no turn in between, the browser
   host hands each further one over 50 ms later.
   (14) It asks in the same three ways whether a subscription ends the row and the count
   (`Driver::ends_the_record`), but at a head it asks every one it follows before any

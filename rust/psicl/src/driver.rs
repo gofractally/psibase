@@ -211,13 +211,15 @@ fn out_of_fuel(error: &str) -> String {
 pub const NO_LIMIT: Duration = Duration::MAX;
 
 /// What one burst of turns says of itself ([`Driver::burst`]). Nothing
-/// of it is kept: each burst says both anew.
-struct Burst {
+/// of it is kept here: each burst says both anew. (A terminal whose
+/// turn carries bursts of its own keeps, for the loop that steps for
+/// it, whether one of them carried anything: `tui::App::carried`.)
+pub(crate) struct Burst {
     /// It carried something: the broker had something for its first
     /// pass, or its first turn moved.
-    carried: bool,
+    pub(crate) carried: bool,
     /// Its last turn still moved: work is left.
-    left: bool,
+    pub(crate) left: bool,
 }
 
 pub fn now_ms() -> u64 {
@@ -3564,7 +3566,7 @@ impl Driver {
     /// whoever waits outside the modules hands the host no call. What
     /// such a turn brought lies where only the one who stepped looks
     /// ([`Driver::step`]).
-    fn burst(&mut self) -> Burst {
+    pub(crate) fn burst(&mut self) -> Burst {
         let mut carried = self.broker.something_to_carry();
         let mut left = false;
         for _ in 0..psibase_broker::broker::MAX_IN_A_PASS {
@@ -17231,6 +17233,17 @@ pub(crate) mod tests {
         pub(crate) fn held(&self) -> usize {
             self.driver.held.len()
         }
+    }
+
+    /// FOR A CASE THAT SEES WHAT A LOOP WAITS FOR: this driver looks at
+    /// its modules on no clock the case lives to see (a day from now).
+    /// The module check ends a step's wait when its time comes
+    /// ([`Driver::step`]), and its time is the environment's to set
+    /// (`PSICL_MODULE_CHECK_MS`). With it out of the way, a wait that the
+    /// case's fault leaves is ended by nothing else.
+    pub(crate) fn checks_its_modules_on_no_clock(driver: &mut Driver) {
+        driver.module_check = Duration::from_secs(24 * 60 * 60);
+        driver.last_module_check = Instant::now();
     }
 
     /// A PLUGIN PLAYED BY A FUNCTION: each thing the plugin is delivered

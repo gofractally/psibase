@@ -213,6 +213,15 @@ pub struct App {
     /// opened and settled inside the one before, a level deeper each
     /// time, and nothing in the terminal's own code bounds the depth.)
     taking: bool,
+    /// A BURST THIS TERMINAL CARRIED SINCE ITS LAST TURN BEGAN CARRIED
+    /// SOMETHING ([`App::carry`]): in that turn, or at a key, a press or
+    /// a new size it was given after it. What such a burst brought can
+    /// lie where this terminal had looked before the burst, or for a
+    /// terminal whose turn came before this one's. The loop that steps
+    /// for this terminal asks ([`App::carried`]) and gives its next step
+    /// no time to wait. EACH TURN SAYS IT ANEW ([`App::after`]): after a
+    /// turn that carried nothing the next step has its whole time.
+    carried: bool,
     network: String,
     size: (u16, u16),
     selected: usize,
@@ -304,6 +313,7 @@ impl App {
             presenting: None,
             left: std::collections::VecDeque::new(),
             taking: false,
+            carried: false,
             network: network.to_string(),
             size,
             selected: 0,
@@ -673,8 +683,32 @@ impl App {
         self.settle(driver);
     }
 
+    /// ONE BURST OF THE DRIVER'S, CARRIED BY THIS TERMINAL
+    /// ([`Driver::settle`]), and whether it carried anything is kept for
+    /// the loop that steps for this terminal ([`App::carried`]). Every
+    /// burst this terminal carries goes through here: the one its turn
+    /// begins with, and the ones inside it (a presentation ended, a view
+    /// told to present or started again).
+    fn carry(&mut self, driver: &mut Driver) {
+        self.carried |= driver.burst().carried;
+    }
+
+    /// WHETHER A BURST THIS TERMINAL CARRIED SINCE ITS LAST TURN BEGAN
+    /// CARRIED ANYTHING. BOTH LOOPS THAT STEP FOR A TERMINAL ASK THIS, as
+    /// they ask [`App::presentation_queued`], and give the driver's next
+    /// step no time to wait where it is so: every terminal then has a
+    /// turn in which it acts on what such a burst brought. Without it
+    /// that lies until something else comes: the burst carried it to its
+    /// end, so the driver's step finds nothing to carry and waits. ONE
+    /// SUCH STEP: the turn after it says anew whether it carried
+    /// anything, and where it did not the next step waits as long as its
+    /// caller said. The driver is told nothing of it, and keeps nothing.
+    pub fn carried(&self) -> bool {
+        self.carried
+    }
+
     pub fn settle(&mut self, driver: &mut Driver) {
-        driver.settle();
+        self.carry(driver);
         self.home_waited(driver);
         self.sync_chooser(driver);
         // An app sent a transaction in the background: what psicl tells the
@@ -766,7 +800,7 @@ impl App {
                     driver.open_view(self.seat, &app, Box::new(view));
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
                     driver.tell_view(self.seat, &app, "resize", psio::to_pssz(&(cols, rows)));
-                    driver.settle();
+                    self.carry(driver);
                     self.notice = about(
                         &app,
                         format_args!(
@@ -815,7 +849,7 @@ impl App {
             {
                 // The user walked away from this one: it waits in its app.
                 driver.presentation_undecided(&presentation.app, &presentation.request);
-                driver.settle();
+                self.carry(driver);
                 continue;
             }
             // One at a time: an earlier one that was not decided is over.
@@ -830,7 +864,7 @@ impl App {
                     // (The person was taken to another view: the key the
                     // view behind was given has had its time.)
                     self.keyed = None;
-                    driver.settle();
+                    self.carry(driver);
                 }
                 Err(error) => {
                     crate::dev_log(&format!(
@@ -839,7 +873,7 @@ impl App {
                     ));
                     self.front = back;
                     driver.presentation_undecided(&presentation.app, &presentation.request);
-                    driver.settle();
+                    self.carry(driver);
                 }
             }
         }
@@ -891,7 +925,7 @@ impl App {
                 self.left.pop_front();
             }
             driver.presentation_undecided(&presentation.app, &presentation.request);
-            driver.settle();
+            self.carry(driver);
         }
     }
 
@@ -948,17 +982,24 @@ impl App {
         // when a time somebody set is reached, with a question open too.
         // And for no time where a presentation is queued for this
         // terminal: the turn below takes it, which is something that
-        // happened whatever the driver's step says.)
-        let queued = self.presentation_queued(driver);
-        let wait = if queued { Duration::ZERO } else { limit };
+        // happened whatever the driver's step says. So where a burst
+        // this terminal carried since its last turn began carried
+        // something: the turn below acts on what that brought. The mark
+        // is read and not taken: it stands until that turn begins, also
+        // where this step is given up while it waits.)
+        let due = self.presentation_queued(driver) || self.carried();
+        let wait = if due { Duration::ZERO } else { limit };
         let handled = driver.step(wait).await;
-        self.after(driver).await || handled || queued
+        self.after(driver).await || handled || due
     }
 
     /// What this terminal does after the driver stepped (a broker process
     /// steps its one driver once and then lets each terminal act): it
     /// acts on what came up for it, and its sign-in screen goes on.
+    /// THIS IS THE TERMINAL'S TURN: whether a burst it carries here
+    /// carried anything is said anew ([`App::carried`]).
     pub async fn after(&mut self, driver: &mut Driver) -> bool {
+        self.carried = false;
         self.settle(driver);
         // What the browser brought for this terminal's sign-in screen: it
         // came on the driver's channel, which the loop waited on. (With no
@@ -3908,6 +3949,173 @@ mod tests {
                 (Some(true), most),
                 (false, false)
             )
+        );
+    }
+
+    /// A VIEW THAT TELLS ITS PLUGIN WHEN AN ASKING OF ITS IS REFUSED, AND
+    /// THE PLUGIN THAT SAYS A NOTICE THEN, played. Poked with a request's
+    /// name the view asks for that decision; its plugin has the app's
+    /// view presented for it and refuses the asking as the person's to
+    /// decide first. When the asking is answered with that refusal, the
+    /// view tells the plugin, and the plugin says to the app's views, as a
+    /// notice, how often it was told: `done 1`, `done 2`, ...
+    fn a_view_that_tells_of_each_refusal_and_its_plugin() -> (
+        Box<dyn psibase_broker::ModuleIo>,
+        Box<dyn psibase_broker::ModuleIo>,
+    ) {
+        use crate::driver::tests::{to_the_host, Acting};
+        use psibase_client_plugin::envelope::{Envelope, ERROR, OK, VIEWS};
+        let mut asked = 0u64;
+        let view = Acting::of(move |instance, heard: &Envelope| {
+            let (method, body) = match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "poke") => ("decide", heard.body.clone()),
+                (Some(_), ERROR) => ("tell", vec![]),
+                _ => return vec![],
+            };
+            asked += 1;
+            vec![Envelope {
+                instance,
+                request: asked,
+                to: ASKS.to_string(),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            }]
+        });
+        let (mut calls, mut told) = (0u64, 0u64);
+        let mut open = std::collections::HashMap::new();
+        let plugin = Acting::of(move |instance, heard: &Envelope| {
+            let reply = |to: u64, method: &str, body: Vec<u8>| Envelope {
+                instance,
+                in_reply_to: Some(to),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            };
+            match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "decide") => {
+                    calls += 1;
+                    let (request,) = psio::from_pssz::<(String,)>(&heard.body).unwrap();
+                    open.insert(calls, (heard.request, request.clone()));
+                    let arguments = psio::to_pssz(&("decide".to_string(), request));
+                    let serving = Some(heard.request);
+                    vec![to_the_host(instance, serving, calls, "present", arguments)]
+                }
+                (None, "tell") => {
+                    told += 1;
+                    let notice = Envelope {
+                        instance,
+                        to: VIEWS.to_string(),
+                        method: "notice".to_string(),
+                        body: psio::to_pssz(&(format!("done {told}"),)),
+                        ..Envelope::default()
+                    };
+                    vec![reply(heard.request, OK, vec![]), notice]
+                }
+                (Some(call), _) => {
+                    let Some((asking, request)) = open.remove(&call) else {
+                        return vec![];
+                    };
+                    let refusal =
+                        psibase_client_plugin::Error::needs_user(ASKS, &request, "decide");
+                    vec![reply(asking, ERROR, psio::to_pssz(&refusal.to_string()))]
+                }
+                _ => vec![],
+            }
+        });
+        (Box::new(view), Box::new(plugin))
+    }
+
+    /// WHAT A BURST INSIDE A TERMINAL'S OWN TURN BRINGS FOR THAT TERMINAL
+    /// IS ACTED ON WITH NOTHING WAITED FOR, AND THE STEP AFTER THAT WAITS
+    /// AS BEFORE (a session with the driver to itself). The person left
+    /// the app's request `r1` (the home key); the refusal its view was
+    /// answered made the plugin say `done 1`, which the key's own turn
+    /// shows on the notice line. The view asks for `r1` again, and it is
+    /// queued. THE TERMINAL'S STEP takes it in its turn: it is one the
+    /// person left, so the turn ends it again, and the burst it carries
+    /// there hands the view its refusal and brings the plugin's `done 2`.
+    /// The turn looked at what it heard before it took what was queued,
+    /// and after that burst nothing is left to carry. THE NEXT STEP,
+    /// given no limit, comes back, says that something happened, and the
+    /// notice line says `done 2`. THE STEP AFTER IT has nothing to do: it
+    /// lasts as long as its caller said and says that nothing happened.
+    ///
+    /// (The driver looks at its modules on no clock here, so that nothing
+    /// but the terminal ends the wait; the bound is for the fault alone.)
+    ///
+    /// FAULTS CAUGHT: the terminal's step keeping its caller's limit
+    /// after a turn whose burst carried something (it does not come back:
+    /// the notice is shown only when something else comes); that step
+    /// saying only what the driver's step and the sign-in screen brought
+    /// (`false` for a turn that showed the notice); the terminal saying
+    /// so of a turn for as long as it lives (no step waits again).
+    #[tokio::test]
+    async fn what_a_burst_inside_a_terminals_own_turn_brings_is_acted_on_with_nothing_waited_for() {
+        let (view, plugin) = a_view_that_tells_of_each_refusal_and_its_plugin();
+        let (mut driver, _home, mut app) = at_a_view_and_its_plugin("tui-own-turn", view, plugin);
+        crate::driver::tests::checks_its_modules_on_no_clock(&mut driver);
+        let r1 = || psio::to_pssz(&("r1".to_string(),));
+        // THE PERSON LEAVES `r1`.
+        driver.tell_view(1, ASKS, "poke", r1());
+        app.settle(&mut driver);
+        press(&mut app, &mut driver, &["F1"]);
+        let left = (shown(&app), app.notice.clone());
+        // THE VIEW ASKS AGAIN, and the terminal steps: twice, with no limit.
+        driver.tell_view(1, ASKS, "poke", r1());
+        driver.settle();
+        let queued = app.presentation_queued(&driver);
+        let first = steps(&mut app, &mut driver).await;
+        let second = steps(&mut app, &mut driver).await;
+        assert_eq!(
+            (left, queued, first, second, app.notice.as_str()),
+            (
+                (None, format!("{ASKS}: done 1")),
+                true,
+                Some(true),
+                Some(true),
+                "asks: done 2"
+            )
+        );
+        // AND ONCE MORE, with a limit: nothing is left that ends it sooner.
+        let (began, limit) = (Instant::now(), Duration::from_millis(400));
+        let third = app.step(&mut driver, limit).await;
+        assert_eq!((third, began.elapsed() >= limit), (false, true));
+    }
+
+    /// A TERMINAL SAYS THAT ITS TURN CARRIED SOMETHING ALSO WHERE THE
+    /// BURST ITS TURN BEGINS WITH DID, AND SAYS IT ANEW EACH TURN
+    /// ([`App::carried`]). At rest a turn carries nothing, and the
+    /// terminal says so. Then the app's view, played, is poked with no
+    /// burst after it, and tells its plugin something at that; the
+    /// plugin says a notice to the app's views. The burst the terminal's
+    /// next turn begins with carries all of it, and nothing is queued
+    /// for the terminal: the turn carries no other burst. The terminal
+    /// says that its turn carried something (in a broker process that
+    /// burst can bring something for a terminal whose turn was before).
+    /// The turn after that carries nothing again, and the terminal says
+    /// so.
+    ///
+    /// FAULTS CAUGHT: only the bursts inside a turn counted, and not the
+    /// one it begins with; the mark never cleared (what one turn carried
+    /// is said of every later one).
+    #[tokio::test]
+    async fn a_terminal_says_of_each_turn_anew_whether_a_burst_in_it_carried_anything() {
+        let (_, plugin) = a_view_that_tells_of_each_refusal_and_its_plugin();
+        let view = Fake::default();
+        let played = Box::new(view.clone());
+        let (mut driver, _home, mut app) =
+            at_a_view_and_its_plugin("tui-turn-carried", played, plugin);
+        app.after(&mut driver).await;
+        let at_rest = app.carried();
+        view.will_send(ASKS, 1, "tell", &[]);
+        driver.tell_view(1, ASKS, "poke", vec![]);
+        app.after(&mut driver).await;
+        let carried = (app.carried(), app.notice.clone());
+        app.after(&mut driver).await;
+        assert_eq!(
+            (at_rest, carried, app.carried()),
+            (false, (true, format!("{ASKS}: done 1")), false)
         );
     }
 
