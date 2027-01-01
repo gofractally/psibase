@@ -33,7 +33,6 @@ export const queryBranding = queryOptions({
         try {
             return z.string().parse((await clientPlugin().networkName()).name);
         } catch (error) {
-            // The host gave no name: the network's host name, as where nobody is asked.
             console.debug("the network's name was not given; its host name is shown:", error);
             return networkHostName(window.location.hostname);
         }

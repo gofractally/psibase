@@ -1,12 +1,5 @@
-// WHO IS ASKED THE NETWORK'S NAME (packages/shared-ui: hooks/use-branding.ts), asked of the hook's own query.
-// (The test is here because shared-ui has no test tools of its own: this package resolves `@shared` and has vitest.)
-//
-// THE FAULT THIS HOLDS OFF. The name is the host's to answer, in every page. A page that also uses the legacy
-// supervisor asked an app's old plugin for it instead (`branding`'s, by `supervisor.functionCall`): a second road to
-// the one answer.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-/** What is played (who the page's host is entered as, what the host says) and what was asked, in order. */
 const played = vi.hoisted(() => ({
     entered: "alice" as string | null | undefined,
     refused: undefined as string | undefined,
@@ -26,7 +19,6 @@ vi.mock("@psibase/common-lib", () => ({
         },
     }),
 }));
-// (The legacy supervisor, were the hook to reach for it: what it is asked is noted, and it answers a name of its own.)
 vi.mock("@shared/lib/supervisor", () => ({
     supervisor: {
         functionCall: async ({ service, method }: { service: string; method: string }) => {
@@ -36,10 +28,8 @@ vi.mock("@shared/lib/supervisor", () => ({
     },
 }));
 
-/** What a page that uses only the host says in its document (shared-ui lib/host-only.ts). */
 const HOST_ONLY = '<meta name="psibase-plugins" content="host-only" />';
 const at = (url: string) => (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
-/** The hook's query, run once in a page loaded afresh: the name it gives, and whether it says branding was not asked. */
 const named = async () => {
     const { queryBranding, brandingNotAsked } = await import("@shared/hooks/use-branding");
     const name = await (queryBranding.queryFn as unknown as () => Promise<string>)();
@@ -60,7 +50,6 @@ describe("the network's name is asked of the host, in every page", () => {
 
     it("a page that also uses the legacy supervisor, entered as an account: the host is asked, and no app's plugin", async () => {
         at("https://host.network.test/plugin/web/prompt/connect");
-        // FAULT (such a page asks `branding`'s old plugin): red here, "the plugin's name" and the legacy supervisor asked.
         expect([await named(), played.asked]).toEqual([{ name: "Open Network", notAsked: false }, ["the host: network-name"]]);
     });
 
@@ -85,8 +74,6 @@ describe("the network's name is asked of the host, in every page", () => {
         const quiet = vi.spyOn(console, "debug").mockImplementation(() => undefined);
         played.refused = "the host could not start";
         at("https://host.network.test/plugin/web/prompt/connect");
-        // FAULT (the question fails, so the sentences that hold the name show none): red here, the host's words thrown.
-        // FAULT (the legacy supervisor asked where the host cannot say): red here, "the plugin's name" and the plugin asked.
         expect([await named(), played.asked]).toEqual([{ name: "network.test", notAsked: false }, ["the host: network-name"]]);
         expect([loud.mock.calls.length, quiet.mock.calls.length]).toEqual([0, 1]);
         expect(String(quiet.mock.calls[0][1])).toContain("the host could not start");
