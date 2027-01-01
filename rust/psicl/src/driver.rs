@@ -2031,6 +2031,13 @@ pub struct Driver {
     /// told of it ([`Driver::session_moved`]).
     session_over: Option<(String, String)>,
     session_over_said: bool,
+    /// THE NETWORK BESIDE THE HOME'S OWN THAT THIS DRIVER'S SESSION IS ON:
+    /// its address, as whoever made the driver for that session said
+    /// ([`Driver::session_beside`]). Its sign-in is kept in that network's
+    /// file of the home ([`crate::networks`]), and the home's own session
+    /// file is none of its ([`renewal`]). None: the session is the home's
+    /// own.
+    beside: Option<String>,
     /// The last transaction of this session that was applied: its block
     /// where the node named it, and what this session reads from since.
     pub last_applied: Option<LastApplied>,
@@ -2252,6 +2259,16 @@ impl Driver {
     pub fn note_session(&mut self) {
         let session = crate::config::Session::load(&self.home);
         self.session_seen = Some((session.which_sign_in(), session.token));
+    }
+
+    /// THIS DRIVER'S SESSION IS THE ONE BESIDE THE HOME'S OWN ON THE
+    /// NETWORK AT `address` ([`crate::networks`]): said by whoever makes
+    /// the driver for that session, before anything is sent with it. From
+    /// then on what is kept of its sign-in is kept in that network's file
+    /// of the home, and the home's own session file is neither read nor
+    /// written for it ([`renewal`]).
+    pub fn session_beside(&mut self, address: &str) {
+        self.beside = Some(address.to_string());
     }
 
     /// A terminal attaches (a broker process): from now on `seat` is one
@@ -2983,6 +3000,7 @@ impl Driver {
             session_seen: None,
             session_over: None,
             session_over_said: false,
+            beside: None,
             last_applied: None,
             told_of: 0,
             break_queries: std::env::var("PSICL_BREAK_QUERY")
