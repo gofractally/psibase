@@ -1,5 +1,6 @@
-import { getJson, postGraphQLGetJson, siblingUrl } from "@psibase/common-lib";
+import { getJson, networkFetchOptions, siblingUrl, throwIfError } from "@psibase/common-lib";
 
+import { NAME_PATH, NAME_TYPE, networkNameOf, networkNameRequest } from "./branding-name";
 import { loadBasic } from "./component-loading";
 import {
     guestBearerFor,
@@ -125,14 +126,16 @@ const getNetworkName = (): Promise<string> => {
         return Promise.reject(new Error("sign-in required: no chain account is entered on a page of the node's own"));
     }
     if (!networkName) {
-        const url = siblingUrl(null, "branding", "/graphql");
-        return postGraphQLGetJson<{ data: { networkName: string } }>(
-            url,
-            "query { networkName }",
-            guestFetchOptions(url),
-        )
-            .then((res) => {
-                networkName = res.data.networkName;
+        // ONE PREPARED QUERY at the branding service's `/pql` (./branding-name.ts), as the guest where there is one.
+        // An answer that failed is the failure common-lib makes of it (its status, its body as the words), which is
+        // what `isSignInRequired` reads below; a 200 that is no name fails in the one sentence this package has for it
+        // (./host/no-name.ts).
+        const url = siblingUrl(null, "branding", NAME_PATH);
+        const guest = guestFetchOptions(url);
+        return fetch(url, networkFetchOptions(url, { method: "POST", body: networkNameRequest() as BodyInit, ...guest, headers: { "Content-Type": NAME_TYPE, ...guest?.headers } }))
+            .then(throwIfError)
+            .then(async (res) => {
+                networkName = networkNameOf(new Uint8Array(await res.arrayBuffer()));
                 return networkName;
             })
             .catch((e) => {

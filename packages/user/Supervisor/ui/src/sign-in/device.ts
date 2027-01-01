@@ -8,6 +8,8 @@ import { isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { takeUpArrivals } from "../arrived-list";
 import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
+// (../generated/** is not in the checkout: `yarn queries` makes it (../../prepare-queries.mjs), and `yarn test`, `yarn typecheck` and `yarn build` run that first.)
+import { authServicesQuery } from "../generated/accounts/auth-services.pql";
 import { askChainId } from "../host/chain-id";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { keyStandsIn } from "../host/sign-out";
@@ -1225,21 +1227,38 @@ export const fetchRecord = async (
 };
 
 /**
- * Whether `name` is an account at all, whatever controls it (`Accounts::getAccount`). An answer that is not the
- * accounts service's is an error: "no such account" is never said on a failed read.
+ * Which of `names` are accounts at all, whatever controls them, in the order asked (`Accounts::getAccounts`): ONE
+ * prepared query at the accounts service's `/pql` (../queries/accounts/auth-services.graphql), answered for each name
+ * in its place, and with nothing in the place of a name that is no account's. What is not the service's answer to
+ * THESE names is an error (the node did not answer, the service refused, the query was prepared for other
+ * definitions, a field failed, the bytes are no answer, or the list has another length than was asked): "no such
+ * account" is never said on a failed read.
  */
-export const accountExists = async (accountsOrigin: string, name: string, token?: string): Promise<boolean> => {
-    const res = await fetch(`${accountsOrigin}/graphql`, {
+export const accountsExist = async (accountsOrigin: string, names: string[], token?: string): Promise<boolean[]> => {
+    // (A name is text; this query takes each as its bytes.)
+    const text = new TextEncoder();
+    const res = await fetch(`${accountsOrigin}${RECORD_PATH}`, {
         method: "POST",
-        headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: `query { getAccount(accountName: ${JSON.stringify(name)}) { accountNum } }`,
+        headers: { "Content-Type": RECORD_TYPE, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: authServicesQuery.request({ accountNames: names.map((name) => text.encode(name)) }) as BodyInit,
         cache: "no-store",
     });
     if (!res.ok) throw new Error("Could not read the account.");
-    const reply = (await res.json()) as { data?: { getAccount?: unknown }; errors?: { message: string }[] };
-    if (reply.errors?.length || !reply.data || !("getAccount" in reply.data)) throw new Error("Could not read the account.");
-    return reply.data.getAccount !== null && reply.data.getAccount !== undefined;
+    const answer = new Uint8Array(await res.arrayBuffer());
+    const listed = (() => {
+        try {
+            const read = authServicesQuery.read(answer);
+            return read.kind === "data" && read.data !== null && read.errors.length === 0 ? read.data.getAccounts : undefined;
+        } catch {
+            return undefined;
+        }
+    })();
+    if (!listed || listed.length !== names.length) throw new Error("Could not read the account.");
+    return listed.map((one) => one !== null);
 };
+
+/** Whether `name` is an account at all, whatever controls it: `accountsExist`, asked for the one name. */
+export const accountExists = async (accountsOrigin: string, name: string, token?: string): Promise<boolean> => (await accountsExist(accountsOrigin, [name], token))[0];
 
 // ------------------------------------------------- passkey -> accounts
 

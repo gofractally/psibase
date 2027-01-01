@@ -46,6 +46,7 @@ import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
 import { type KeyNeeded, type NotEntered, failedAsRequest, keyNeededOf, notEnteredOf, wasSent } from "./failure";
 import { refusedQuery } from "./refused-query";
+import { NO_NAME } from "./no-name";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
@@ -1257,7 +1258,7 @@ export class ClientHost {
             .then(({ body, block }) => {
                 this.raise([channel], block);
                 const name = JSON.parse(new TextDecoder().decode(body))?.data?.networkName;
-                if (typeof name !== "string") throw new Error("the branding service did not answer a name");
+                if (typeof name !== "string") throw new Error(NO_NAME);
                 return { name, block };
             }));
         asked.then(

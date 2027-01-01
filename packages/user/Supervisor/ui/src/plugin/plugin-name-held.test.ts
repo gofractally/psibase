@@ -26,10 +26,10 @@ const heard = vi.hoisted(() => ({
 }));
 vi.mock("@psibase/common-lib", async (actual) => ({
     ...(await actual<typeof import("@psibase/common-lib")>()),
-    // (The supervisor's own question for the network's name is answered; the dependency service knows no service here: no map.)
+    // (The dependency service knows no service here: no map. The supervisor's own question for the network's name is a prepared one, which the suite's node answers: ../test/setup.ts.)
     postGraphQLGetJson: vi.fn(async (_url: string, query: string) => {
         heard.questions.push(query);
-        return query.includes("networkName") ? { data: { networkName: "network" } } : { errors: [{ message: "no such service" }] };
+        return { errors: [{ message: "no such service" }] };
     }),
 }));
 vi.mock("../utils", async (actual) => {

@@ -26,7 +26,6 @@ packages/user/CommonApi/common/default-pages/page.js 3
 packages/user/CommonApi/common/packages/common-lib/src/rpc.ts 1
 packages/user/CommonApi/common/resources/useGraphQLQuery.mjs 2
 # packages/user/Home (a page)
-packages/user/Home/ui/src/brand.ts 1
 packages/user/Home/ui/src/roles-hooks.ts 3
 # packages/user/Supervisor (a page)
 packages/user/Supervisor/ui/src/host/files-door.ts 1
@@ -34,11 +33,7 @@ packages/user/Supervisor/ui/src/host/frame.ts 1
 packages/user/Supervisor/ui/src/host/publish-roots-doors.ts 1
 packages/user/Supervisor/ui/src/own-events.ts 1
 packages/user/Supervisor/ui/src/plugin/service-context.ts 2
-packages/user/Supervisor/ui/src/sign-in/device.ts 1
-packages/user/Supervisor/ui/src/sign-in/main.ts 1
-packages/user/Supervisor/ui/src/sign-in/owner-tx.ts 1
 packages/user/Supervisor/ui/src/supervisor.ts 1
-packages/user/Supervisor/ui/src/utils.ts 2
 # packages/user/Vault (a page)
 packages/user/Vault/ui/src/cli-login/chain-record.ts 1
 
