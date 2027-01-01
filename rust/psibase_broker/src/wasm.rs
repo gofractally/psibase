@@ -1047,7 +1047,8 @@ pub unsafe extern "C" fn call_ticket(
     )
 }
 
-/// The view of `app` lets go of a request it made with `call`.
+/// The view of `app` lets go of a request it made with `call`. The
+/// number of a request that another app's view made changes nothing.
 #[no_mangle]
 pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, now: u64) -> u64 {
     let app = text(app, app_len);
@@ -1061,9 +1062,21 @@ pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, no
         let stopped = state.live.stop(&mut state.broker, &app, request);
         if !stopped && !state.live.has(request) {
             state.broker.cancel_as(&view_address(&app), request);
-            state.calls.remove(&request);
-            state.beside.remove(&request);
-            state.broker.forget_shown(request);
+            // WHAT IS KEPT HERE FOR A REQUEST is let go of as the broker
+            // lets go of the request: only for the app whose view made
+            // it. Another app's view that names the number ends nothing
+            // of it, so its answer is still read by the method it was
+            // asked with, with its byte values beside it where it had
+            // them, and what is presented for it is presented still.
+            let own = state
+                .calls
+                .get(&request)
+                .is_some_and(|(asker, _)| *asker == app);
+            if own {
+                state.calls.remove(&request);
+                state.beside.remove(&request);
+                state.broker.forget_shown(request);
+            }
         }
         state.settle(now, Outcome::default())
     })

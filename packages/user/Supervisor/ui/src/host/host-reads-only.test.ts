@@ -13,6 +13,8 @@
 // made, and hands the host the host calls the PLAYED PLUGIN makes while it answers, stamped as the broker stamps
 // them (the request at the root, whose chain it is). It refuses nothing: it does not repeat the broker's rule.
 // Everything else is the host's own code: the page that asked, the check of what is signed (consent.ts), the lists.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
@@ -20,7 +22,7 @@ import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
 import type { Beside } from "./beside";
 import type { HostCall, Outcome } from "./broker";
-import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, fromHex } from "./host";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import { memoryOutside } from "./outside-store";
 import { accountNumber as n, packSetAppPath } from "./transaction";
@@ -43,14 +45,15 @@ const forEachPerson = (name: string, run: (person: string) => Promise<void>) => 
 
 type Answer = { method: string; value: unknown };
 /** By which of the broker's entries a request was made; a call with byte values says whether it was made as the dock's (`shown`). */
-type How = "call" | "callShown" | "callBeside" | "callBeside shown" | "callReads" | "live" | "liveReads";
+type How = "call" | "callShown" | "callBeside" | "callBeside shown" | "callReads" | "callTicket" | "live" | "liveReads";
 
 /**
  * What a played plugin does while it answers: one host call, with what the broker stamps on it where that is not "the
  * app's own plugin, serving its own view". A transaction is handed over as the broker hands one out, ONE PACKED RECORD
- * (../test/handed-out.ts writes it from what is said here by name).
+ * (../test/handed-out.ts writes it from what is said here by name). `packed`: the packed record another call comes
+ * with (a show's), as bytes the broker's own cases wrote.
  */
-type Does = { method: string; args?: unknown; stamps?: Partial<WrittenHostCall> };
+type Does = { method: string; args?: unknown; stamps?: Partial<WrittenHostCall>; packed?: Uint8Array };
 
 const H = 0x80000000;
 const KEY = { seed: "bitcoin", path: [(H | 84) >>> 0, (H | 1) >>> 0, H >>> 0, 0, 5], tweak: "" };
@@ -74,7 +77,8 @@ const vault = (request: AppKeyRequest): AppKeySaid => {
     return { ok: false, code: "invalid-input" };
 };
 
-const made = (person: string) => {
+/** `first`: the number the stand-in gives the first request (the next gets the next). */
+const made = (person: string, first = 41) => {
     const store = memoryBackground();
     const outsideStore = memoryOutside();
     /** What was handed on to be signed, the outside requests that were made, what the vault was asked, the keys queued to be published. */
@@ -131,7 +135,7 @@ const made = (person: string) => {
     const none = (more: Partial<Outcome> = {}): Outcome => ({ error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0, ...more });
     /** What each app's plugin does while it answers a method (a live query: "live"): `app method` → the host calls, given the request at the root. */
     const plays = new Map<string, (root: number) => HostCall[]>();
-    let lastRequest = 40;
+    let lastRequest = first - 1;
     let lastCall = 100;
     /** The requests the broker was given, in turn: by which entry each was made, its number, and the byte values it came with. */
     const requests: { how: How; app: string; method: string; request: number; beside?: Beside }[] = [];
@@ -145,10 +149,14 @@ const made = (person: string) => {
         callShown: (app: string, method: string) => taken("callShown", app, method),
         callBeside: (app: string, method: string, _json: string, beside: Beside, shown: boolean) => taken(shown ? "callBeside shown" : "callBeside", app, method, beside),
         callReads: (app: string, method: string, _json: string, beside: Beside | undefined) => taken("callReads", app, method, beside),
+        callTicket: (app: string, method: string, _json: string, beside: Beside | undefined) => taken("callTicket", app, method, beside),
         live: (app: string) => taken("live", app, "live"),
         liveReads: (app: string) => taken("liveReads", app, "live"),
         cancel: () => none(),
         listen: () => undefined,
+        // (What the host hands the broker itself for a show, and not through `answer`: its refusal, and where it was taken. Noted as an answer is.)
+        hostReply: (id: number, method: string, json: string) => (answered(id, { method, value: JSON.parse(json) as unknown }), none()),
+        showTaken: (id: number, place: number) => (answered(id, { method: "taken at", value: place }), none()),
     };
     /**
      * The plugin of `app` makes these host calls while it answers `method` ("live": a live query). Answers the host's
@@ -157,7 +165,10 @@ const made = (person: string) => {
     const plays_ = (app: string, method: string, ...does: Does[]): number[] => {
         const ids = does.map(() => ++lastCall);
         plays.set(`${app} ${method}`, (root) =>
-            does.map((one, i) => handedOut({ id: ids[i], from: app, app, origin: app, root, own: true, method: one.method, json: JSON.stringify(one.args ?? {}), notification: false, confirm: false, ...one.stamps })),
+            does.map((one, i) => ({
+                ...handedOut({ id: ids[i], from: app, app, origin: app, root, own: true, method: one.method, json: JSON.stringify(one.args ?? {}), notification: false, confirm: false, ...one.stamps }),
+                ...(one.packed ? { packed: one.packed } : {}),
+            })),
         );
         return ids;
     };
@@ -203,7 +214,7 @@ const made = (person: string) => {
         return id;
     };
     const answerTo = (id: number) => new Promise<Answer>((resolve) => (answers.has(id) ? resolve(answers.get(id)!) : void waiting.set(id, resolve)));
-    return { host, inner, store, outsideStore, submitted, outside, keys, published, requests, answers, plays: plays_, dockOwn, carried, ownAddress, call, live, over, later, answerTo };
+    return { host, inner, store, outsideStore, submitted, outside, keys, published, requests, answers, plays: plays_, channel, dockOwn, carried, ownAddress, call, live, over, later, answerTo };
 };
 
 /** The broker's `submit` body: bytes in hex text. */
@@ -269,13 +280,48 @@ describe("THE FRAME'S WORD THAT A CALL ONLY READS IS HANDED TO THE BROKER WITH T
         ]);
     });
 
-    forEachPerson("once the read is answered its request is open no more: what the plugin sends for it afterwards is refused as for any call that is over", async (person) => {
+    // (THE HOST'S OWN RULE FOR A NUMBER IT HOLDS OPEN NO MORE, held with a stand-in that says such a number. What
+    // the real broker does with what a read's plugin sends once the read is answered is the broker's, and is held
+    // through the real module: live-wasm.test.ts, a wake asked for inside a call the dock marked.)
+    forEachPerson("a transaction handed to this host as belonging to a read that is answered, whose request this host holds open no more, is refused as for any call that is over", async (person) => {
         const h = made(person);
         const root = await h.call(h.dockOwn("shop").channel, "badge", true);
         h.over(root, "shop");
         const said = await h.answerTo(h.later("shop", root, { method: "submit", args: tx(["shop", "sell"]) }));
         expect(said).toEqual({ method: "error", value: "host: the call this transaction answers is no longer open" });
         expect(h.submitted).toEqual([]);
+    });
+});
+
+// A SHOW OF STORED ACTIONS HANDED TO THIS HOST FOR A CALL OF A FRAME THAT SHOWS ONE (host.ts `showCall`,
+// `Channel.ticket`). The real broker refuses a show made inside a call that shows before any host is handed it
+// (rust/psibase_broker/src/show.rs; live-wasm.test.ts), so this host's own rule for such a channel is reached only
+// with a stand-in that hands it one. The record is the broker's own packed bytes, as its cases wrote them.
+describe("A SHOW IS TAKEN ONLY FOR A PAGE THE DOCK CARRIES (host.ts `showCall`): the channel of a frame that shows one stored action is not one", () => {
+    const ROOT = resolve(import.meta.dirname, "../../../../../..");
+    type Row = { name: string; root: string; packed: string };
+    /** One show as the broker packs it (rust/psibase_broker/tests/show.rs writes the file): one stored action, for the page whose request is `root`. */
+    const SHOW = (JSON.parse(readFileSync(`${ROOT}/rust/psibase_broker/tests/data/packed-show-record.json`, "utf8")) as { shows: Row[] }).shows.find((row) => row.name === "one-that-its-app-says")!;
+
+    it("a show for a call made on the channel of a frame that shows a stored action is refused in words: the dock is told nothing on that channel, and the broker is not told that it was taken; THE CONTROL: for a call of a page the dock carries the dock is told on that page's channel, with the bytes as they came, and the broker is told where it was taken", async () => {
+        const seen: unknown[] = [];
+        for (const as of [{ shell: "home", ticket: 1n }, { shell: "home", page: true }] as const) {
+            // (The stand-in numbers the call as the record's root says the page's request is.)
+            const h = made(READABLE, Number(SHOW.root));
+            const asking = h.channel("shop", as);
+            const [id] = h.plays("shop", "list", { method: "show", packed: fromHex(SHOW.packed) });
+            const request = await h.call(asking.channel, "list");
+            seen.push([
+                String(request),
+                h.requests.map((made) => made.how),
+                await h.answerTo(id),
+                asking.sent.filter((p): p is Extract<Payload, { kind: "dock-show" }> => p.kind === "dock-show").map((p) => [p.session, hex(p.show)]),
+            ]);
+        }
+        expect(seen).toEqual([
+            [SHOW.root, ["callTicket"], { method: "error", value: "host: show: stored actions are shown only for an app that is open inside Home" }, []],
+            [SHOW.root, ["callShown"], { method: "taken at", value: 1 }, [[3, SHOW.packed]]],
+        ]);
     });
 });
 
