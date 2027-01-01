@@ -58,10 +58,13 @@ namespace SystemService
       /// Bit 0 (`held`): the account is held by administration (`freeze`
       /// sets it and `unfreeze` clears it). Nothing can be done as the
       /// account while it is set; its auth service, its `authSequence` and
-      /// its sign-ins stay. The other bits are reserved and 0.
+      /// its sign-ins stay. Bit 1: the sub-account acts as its primary
+      /// account. Bit 2 (`ownerFrozen`): the account's owner froze it
+      /// (`ownerFreeze`). The other bits are reserved and 0.
       std::uint8_t state = 0;
 
-      static constexpr std::uint8_t held = 1;
+      static constexpr std::uint8_t held        = 1;
+      static constexpr std::uint8_t ownerFrozen = 4;
    };
    PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName, state)
    using AccountTable = psibase::Table<Account, &Account::accountNum>;
