@@ -4,8 +4,9 @@
 # The list only shrinks: when a place goes, lower its line, and delete a line that reaches none.
 
 # == pages that ask /graphql themselves ==
-# A page source that spells the address `/graphql`, or calls a helper that sends a GraphQL
-# request for it. The count of a file is the two together.
+# A page source that spells the address `/graphql` (or the string `graphql` alone, which is
+# the address without its slash), or calls a helper that sends a GraphQL request for it.
+# The count of a file is all of them together.
 # packages/local/XAdmin (a page)
 packages/local/XAdmin/ui/src/hooks/use-network-variables.ts 1
 packages/local/XAdmin/ui/src/hooks/use-packages.ts 1
@@ -19,6 +20,7 @@ packages/local/XProxy/ui/src/app.tsx 1
 packages/shared-ui/hooks/use-profile.ts 1
 packages/shared-ui/lib/graphql.ts 1
 packages/shared-ui/lib/pictures.ts 3
+packages/shared-ui/lib/plugins/authorized-graphql-plugin.ts 1
 # packages/user/CommonApi (a page)
 packages/user/CommonApi/common/default-pages/page.js 3
 packages/user/CommonApi/common/packages/common-lib/src/rpc.ts 1
@@ -43,8 +45,9 @@ packages/user/Vault/ui/src/cli-login/chain-record.ts 1
 
 # == plugins that send GraphQL text ==
 # A plugin source that sends GraphQL text itself: a call of the old plugin library's sender,
-# a body made as GraphQL text, or the address `/graphql`. A client plugin that reads through
-# its host is not one of these; one that posts to `/graphql` itself is.
+# a body made as GraphQL text, or the address, spelled as a page may spell it. A client
+# plugin that reads through its host is not one of these; one that posts to `/graphql`
+# itself is.
 # package-templates/basic-01 (an old plugin)
 package-templates/basic-01/{{project-name | upper_camel_case}}/plugin/src/lib.rs 1
 # packages/system/Accounts (an old plugin)
@@ -69,7 +72,7 @@ packages/system/VirtualServer/plugin/src/query.rs 4
 # packages/user/Branding (an old plugin)
 packages/user/Branding/plugin/src/lib.rs 1
 # packages/user/Host (an old plugin)
-packages/user/Host/plugin/http/src/lib.rs 1
+packages/user/Host/plugin/http/src/lib.rs 2
 # packages/user/Packages (an old plugin)
 packages/user/Packages/plugin/src/lib.rs 3
 # packages/user/Registry (an old plugin)

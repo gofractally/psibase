@@ -91,16 +91,25 @@ ceiling here: `--base` is what holds it to an older one.
 
 ### Pages that ask `/graphql` themselves
 
-In a page source, two things, and a file's count is the two together:
+In a page source, three things, and a file's count is all of them together:
 
 1. **The address.** `/graphql` as the end of a string: `"/graphql"`, `'/proxy/shop/graphql'`,
-   `` `${origin}/graphql` ``. That is where a request is aimed at it, whether `fetch` stands on that
-   line, some lines on, or inside a helper the address is handed to.
-2. **A call of a helper** that sends a GraphQL request for its caller. The helpers are below.
+   `` `${origin}/graphql` ``; or with `?`, `/` or `#` after it in the string: `"/graphql?query="`,
+   `"/graphql/"`. That is where a request is aimed at it, whether `fetch` stands on that line, some
+   lines on, or inside a helper the address is handed to.
+2. **The string `graphql` alone**: `"graphql"`, the whole of a string. It is the address without its
+   slash. A helper that makes an address puts the slash itself
+   (`siblingUrl(null, "shop", "graphql")`, `new URL("graphql", base)`), and an old plugin's
+   `graphql` function is called by that name (`_call("graphql")`, `method: "graphql"`). The table
+   and the totals count it with the address; `--places` and the sentences of a failure say
+   `the string "graphql"`.
+3. **A call of a helper** that sends a GraphQL request for its caller. The helpers are below.
 
-Not counted: the content type `application/graphql`; a string that is only compared with the address
-(`path.endsWith("/graphql")`, `=== "/graphql"`); the address of a module (`from "@shared/lib/graphql"`);
-a helper being declared; a page's prepared query posted to `/pql`.
+Not counted: the content type `application/graphql`; a string that is only compared
+(`path.endsWith("/graphql")`, `=== "/graphql"`, `kind === "graphql"`); the address of a module
+(`from "@shared/lib/graphql"`, `from "graphql"`); a longer word (`"/graphql-ws"`, `"/graphql.html"`,
+`"rows.graphql"`, `"a graphql query"`); a helper being declared; a page's prepared query posted to
+`/pql`.
 
 A request made through a helper that is handed its address shows twice in its file, once for the
 address and once for the call (`chain-endpoints.ts`, `service-context.ts` and `utils.ts` on the first
@@ -124,21 +133,26 @@ list). Both go when the request goes.
 
 A call is the helper's name, then its type arguments if any, then `(`.
 
-**A helper the check does not know fails all the same.** A new helper that posts to `/graphql` spells
-the address, so it is a new place in its own file, and a file that is not on the list has none. A new
-helper that is handed its address spells none, and each caller that spells the address fails instead.
-A helper found later that was in the tree already is added to `PAGE_HELPERS` in the check, with its
-callers on the list and the ceiling raised by as many: a change to the check, reviewed as one.
+**A helper the check does not know fails where the address is spelled as the check counts it, and
+nowhere else.** A new helper that posts to `/graphql` and spells it in one of the two ways above is
+a new place in its own file, and a file that is not on the list has none. A new helper that is
+handed its address spells none, and each caller that spells the address so fails instead. A helper
+that comes by the address another way (put together from parts, read from a setting, handed in by a
+source the check does not read) is not seen, and nor are its callers: "What it cannot see" below
+names each such way. A helper found later that was in the tree already is added to `PAGE_HELPERS` in
+the check, with its callers on the list and the ceiling raised by as many: a change to the check,
+reviewed as one.
 
 ### Plugins that send GraphQL text
 
 In a plugin source:
 
 1. A call of `post_graphql_get_json`, the old plugin library's sender (however it is reached:
-   `server::`, `Server::`, `CommonServer::`, `host::server::`, or by a `use`). The `use` line and the
-   function's own declaration are not calls.
+   `server::`, `Server::`, `CommonServer::`, `host::server::`, or by a `use`). The `use` line and
+   the function's own declaration are not calls.
 2. A body made as GraphQL text: `BodyTypes::Graphql(` outside a `match` arm.
-3. The address, as in a page source.
+3. The address, in either spelling, as in a page source: `"/graphql"`, and the string `graphql`
+   alone (`endpoint: "graphql".to_string()`).
 
 A client plugin reads through its host (`host::query`, `host::read`, `host::read_at`,
 `host::subscribe`): that is the read the rule asks for, and it is not counted. A client plugin that
@@ -148,10 +162,10 @@ another network's node.
 ### A host's door for a plugin's read
 
 A read that did go through a client plugin is sent on by the host. Where the service publishes a PQL
-schema the host compiles the text and posts to `/pql`; where it publishes none, the text still goes to
-`/graphql`. That last step is the door: the address in a host's source. It is a group of its own so
-that nobody takes it for a page that went round its client plugin. These places stay until the
-services behind them publish a PQL schema, and the list only shrinks here too.
+schema the host compiles the text and posts to `/pql`; where it publishes none, the text still goes
+to `/graphql`. That last step is the door: the address in a host's source, in either spelling. It is
+a group of its own so that nobody takes it for a page that went round its client plugin. These
+places stay until the services behind them publish a PQL schema, and the list only shrinks here too.
 
 ## The result rule
 
@@ -182,6 +196,12 @@ old ceiling, and no group's total goes up unless its number in the check goes up
 is a change to the check, and is reviewed as one. It is the ceiling of the list beside the check,
 and is not applied to another list given with `--known`.
 
+The numbers began at 42 pages, 47 plugins and 5 doors, 94 in all: the first list. They were raised
+once, when the string `graphql` alone began to be counted. That found two places the tree held
+already, one of pages (`packages/shared-ui/lib/plugins/authorized-graphql-plugin.ts`) and one of
+plugins (the old sender's own endpoint, `packages/user/Host/plugin/http/src/lib.rs`), so the ceiling
+became 43, 48 and 5: 96 in all.
+
 **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
 fails. To hold a change to the list it started from:
 
@@ -208,23 +228,38 @@ The first list was written so.
 
 The check reads lines of text. It does not follow a value or a call.
 
-- **A query built or sent by another crate's helper.** A plugin that calls a function of another crate,
-  which calls the sender, is counted where the sender's call is written and nowhere else.
-- **A helper under another name.** One imported `as` another name, or handed on as a value: the place
-  that hands it on is not a call, and what is done with it further on is not seen.
-- **The callers of a function of one file**, but for the two in the table. A function that spells the
-  address once and is called many times in its file is one place.
-- **An address that is not the end of one string**: put together from parts, read from a setting, or
-  taken from a value made elsewhere. The place that spells it is counted once, however many requests
-  use it.
-- **A new helper that is handed its address**, in its own file. Its callers are seen where they spell
-  the address.
-- **A host's own reads.** A host that asks for itself through its own door adds no address: the door's
-  one address is what is counted.
+- **A query built or sent by another crate's helper.** A plugin that calls a function of another
+  crate, which calls the sender, is counted where the sender's call is written and nowhere else.
+- **A helper under another name.** One imported `as` another name, or handed on as a value: the
+  place that hands it on is not a call, and what is done with it further on is not seen.
+- **The helper `graphql` through another module.** Its calls are counted where the source imports
+  the name from the module named in the table. Imported through an index that hands it on
+  (`from "@shared/lib"`), as a member of a whole module (`import * as lib`, then `lib.graphql(...)`)
+  or by `await import(...)`, its calls are not counted.
+- **GraphQL text handed to an old plugin's `graphql` function as a member.** Where the function is
+  named by the string `graphql` it is counted. Where it is reached as a member of a plugin's object
+  (`plugins.registry.authorized.graphql`, called or handed to a hook) nothing is counted: the one
+  string behind all such members is in
+  `packages/shared-ui/lib/plugins/authorized-graphql-plugin.ts`, and it is one place however many
+  pages use it.
+- **A page source the check does not read.** One with another ending (`.vue`, `.svelte`); one
+  outside the three folders of pages and outside every folder given with `--pages`; one in a folder
+  whose name is among those never read, so a page at `ui/src/pages/build/list.tsx` is not read
+  (`build`), nor is one under a folder named `external`, `target`, `generated`, `pkg` or `test`.
+- **The callers of a function of one file**, but for the two in the table. A function that spells
+  the address once and is called many times in its file is one place.
+- **An address that no one string spells**: put together from parts (`"/" + door`), read from a
+  setting, or taken from a value made elsewhere. A constant that spells it is one place, where it is
+  spelled, however many requests use it.
+- **A new helper that is handed its address**, in its own file. Its callers are seen where they
+  spell the address.
+- **A host's own reads.** A host that asks for itself through its own door adds no address: the
+  door's one address is what is counted.
 - **Where a client plugin's read ends.** Which services still answer at `/graphql` is not in the
   sources of the hosts.
 - **Comments and strings it cannot tell.** A comment that begins after code and runs over several
-  lines is read as code from its second line. So is the text of a string that runs over several lines.
+  lines is read as code from its second line. So is the text of a string that runs over several
+  lines.
 - **Test code it cannot tell.** A test outside a `#[cfg(test)]` module, or a test module in a file
   whose name does not say so, is read as product.
 - **Other languages.** A script inside an `.html` file, and a plugin that is not Rust.

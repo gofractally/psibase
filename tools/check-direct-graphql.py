@@ -11,9 +11,10 @@ plugin does not send GraphQL text. What the tree still holds of either is listed
 Reads SOURCE TEXT ONLY, never a built file: the tracked files of <tree> where <tree> is the top of a git
 checkout, every file under it where it is not. It counts, a file at a time, in three groups:
 
-  pages     page sources that spell the address `/graphql`, or call a helper that sends a GraphQL request
+  pages     page sources that spell the address `/graphql` (or the string `graphql` alone, which is
+            the address without its slash), or call a helper that sends a GraphQL request
   plugins   plugin sources that call the old plugin library's sender, make a body as GraphQL text, or
-            spell the address `/graphql`
+            spell the address as a page may
   doors     a host's door for a plugin's read: where a read that went through a client plugin still
             ends at `/graphql`
 
@@ -55,13 +56,15 @@ TITLE = {
 # What a group is, as the list says it under the group's heading.
 SAID = {
     PAGES: [
-        "A page source that spells the address `/graphql`, or calls a helper that sends a GraphQL",
-        "request for it. The count of a file is the two together.",
+        "A page source that spells the address `/graphql` (or the string `graphql` alone, which is",
+        "the address without its slash), or calls a helper that sends a GraphQL request for it.",
+        "The count of a file is all of them together.",
     ],
     PLUGINS: [
         "A plugin source that sends GraphQL text itself: a call of the old plugin library's sender,",
-        "a body made as GraphQL text, or the address `/graphql`. A client plugin that reads through",
-        "its host is not one of these; one that posts to `/graphql` itself is.",
+        "a body made as GraphQL text, or the address, spelled as a page may spell it. A client",
+        "plugin that reads through its host is not one of these; one that posts to `/graphql`",
+        "itself is.",
     ],
     DOORS: [
         "NOT a page that went round its client plugin. Here a read that DID go through a client",
@@ -77,7 +80,7 @@ SAID = {
 # below goes up. Raising one is a change to the check, and is reviewed as one.
 # It is the ceiling of OWN_LIST, the list beside the check, and of no other: a list given with --known
 # is another tree's.
-CEILING = {PAGES: 42, PLUGINS: 47, DOORS: 5}
+CEILING = {PAGES: 43, PLUGINS: 48, DOORS: 5}
 OWN_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "direct-graphql", "known.txt")
 
 # ----------------------------------------------------------------------------------------------------
@@ -286,9 +289,18 @@ def code_of(text, rust):
 # ----------------------------------------------------------------------------------------------------
 # What is counted
 
-# The address: `/graphql` as the END of a string (`"/graphql"`, `${origin}/graphql` in a template). The
-# content type `application/graphql` is not one.
-ADDRESS = re.compile(r"(?<!application)/graphql([\"'`])")
+# The address of a request, as a string spells it. Two spellings are counted:
+#   THE_ADDRESS  `/graphql` as the END of a string (`"/graphql"`, `${origin}/graphql` in a template), or
+#                with `?`, `/` or `#` after it there (`"/graphql?query="`, `"/graphql/"`).
+#   THE_WORD     the string `graphql` alone, the whole of it (`"graphql"`). It is the address without
+#                its slash: what a helper that makes an address is handed (`siblingUrl(null, "shop",
+#                "graphql")` puts the slash itself), what the old sender hands on as its endpoint, and
+#                the name an old plugin's `graphql` function is called by.
+# The content type `application/graphql` is neither.
+ADDRESS = re.compile(r"(?<!application)/graphql(?:([\"'`])|[?/#])")
+WORD = re.compile(r"([\"'`])graphql\1")
+THE_ADDRESS, THE_WORD = "the address", 'the string "graphql"'
+SPELLED = (THE_ADDRESS, THE_WORD)
 # A string that is only compared with an address asks nothing; nor does the address of a module.
 ASKED_BEFORE = (
     "endsWith(", "startsWith(", "includes(", "ends_with(", "starts_with(", "contains(", "==", "!=",
@@ -297,17 +309,28 @@ ASKED_BEFORE = (
 ASKED_AFTER = ("==", "!=", "=>")
 
 
+def asks(line, opens, closes):
+    """Whether the string at line[opens:closes] is more than compared, and is no module's address."""
+    return not (line[:opens].rstrip().endswith(ASKED_BEFORE) or line[closes:].lstrip().startswith(ASKED_AFTER))
+
+
 def addresses(line):
-    """How many times the line spells the address of a request."""
-    count = 0
+    """What the line spells of the address of a request: THE_ADDRESS or THE_WORD for each, in the
+    order they stand in the line."""
+    out = []
     for found in ADDRESS.finditer(line):
-        opened = line.rfind(found.group(1), 0, found.start())
-        before = line[:opened if opened >= 0 else found.start()].rstrip()
-        after = line[found.end():].lstrip()
-        if before.endswith(ASKED_BEFORE) or after.startswith(ASKED_AFTER):
-            continue
-        count += 1
-    return count
+        quote, closes = found.group(1), found.end()
+        if not quote:
+            # Something follows the address in its string, which ends at the next quote.
+            rest = re.search(r"[\"'`]", line[closes:])
+            quote, closes = (rest.group(0), closes + rest.end()) if rest else (None, len(line))
+        opened = line.rfind(quote, 0, found.start()) if quote else -1
+        if asks(line, opened if opened >= 0 else found.start(), closes):
+            out.append((found.start(), THE_ADDRESS))
+    for found in WORD.finditer(line):
+        if asks(line, found.start(), found.end()):
+            out.append((found.start(), THE_WORD))
+    return [what for _, what in sorted(out)]
 
 
 # THE HELPERS WHOSE CALLS ARE COUNTED in page sources: each sends a GraphQL request for its caller.
@@ -344,7 +367,7 @@ def imports(text, name, ending):
 
 def page_places(path, lines):
     """[(line number, what)] of a page source."""
-    places = [(n + 1, "the address") for n, line in enumerate(lines) for _ in range(addresses(line))]
+    places = [(n + 1, what) for n, line in enumerate(lines) for what in addresses(line)]
     text = "\n".join(lines)
     for name, where, _ in PAGE_HELPERS:
         if where[0] == "in" and where[1] != path:
@@ -373,13 +396,13 @@ def plugin_places(path, lines):
                 places.append((n + 1, "a call of post_graphql_get_json"))
         if "=>" not in line:
             places += [(n + 1, "a body made as GraphQL text")] * line.count(TEXT_BODY)
-        places += [(n + 1, "the address")] * addresses(line)
+        places += [(n + 1, what) for what in addresses(line)]
     return places
 
 
 def door_places(path, lines):
     """[(line number, what)] of a host's source."""
-    return [(n + 1, "the address") for n, line in enumerate(lines) for _ in range(addresses(line))]
+    return [(n + 1, what) for n, line in enumerate(lines) for what in addresses(line)]
 
 
 PLACES = {PAGES: page_places, PLUGINS: plugin_places, DOORS: door_places}
@@ -495,7 +518,7 @@ def table(found, how, also=NOTHING_MORE):
         for kind, owner, paths in sections:
             lines.append("  %s (%s)" % (owner, kind))
             for path in paths:
-                a = sum(1 for _, what in found[path] if what == "the address")
+                a = sum(1 for _, what in found[path] if what in SPELLED)
                 n = len(found[path])
                 address, calls = address + a, calls + n - a
                 shown = "%7d %6d %6d" % (a, n - a, n) if group == PAGES else "%20d" % n

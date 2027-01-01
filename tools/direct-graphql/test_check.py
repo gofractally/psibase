@@ -173,7 +173,9 @@ class Check(unittest.TestCase):
             "fn a() { do_post(sender, \"graphql\".to_string(), BodyTypes::Graphql(text)) }\n"
             "fn b() { home::ask(Request { target: \"/graphql\".to_string(), body }) }\n"
             "fn c(body: BodyTypes) -> &str { match body { BodyTypes::Graphql(_) => \"application/graphql\", _ => \"\" } }\n"))
-        self.broken("packages/user/Cart/plugin/src/lib.rs is not on the list and holds 2: a file that is not listed has none (line 1 a body made as GraphQL text, 2 the address)")
+        self.broken(
+            "packages/user/Cart/plugin/src/lib.rs is not on the list and holds 3: a file that is not listed has none "
+            "(line 1 a body made as GraphQL text, 1 the string \"graphql\", 2 the address)")
 
     def test_a_removed_place_fails_until_the_list_is_lowered(self):
         self.put(PAGE, "export const names = () => [];\n")
@@ -252,6 +254,72 @@ class Check(unittest.TestCase):
             "pub const GRAPHQL: &str = \"application/graphql\";\n"))
         self.assertIn(TOTAL, self.holds())
 
+    def test_the_string_graphql_alone_is_the_address_without_its_slash(self):
+        # A helper that makes an address puts the slash itself; an old plugin's function is called by the name.
+        self.put("packages/user/Shop/ui/src/asks.ts", (
+            "export const a = (q: string) => fetch(siblingUrl(null, \"shop\", \"graphql\"), { method: \"POST\", body: q });\n"
+            "export const b = (q: string) => fetch(new URL('graphql', base), { method: \"POST\", body: q });\n"
+            "export const c = (q: string) => supervisor.functionCall({ service: \"shop\", method: \"graphql\", params: [q] });\n"
+            "class Authorized extends PluginInterface {\n    get graphql() {\n        return this._call<[query: string], string>(`graphql`);\n    }\n}\n"))
+        self.put("packages/user/Cart/plugin/src/lib.rs", (
+            "fn total(text: String) -> Result<String, Error> {\n"
+            "    server::post(PostRequest { endpoint: \"graphql\".to_string(), body: BodyTypes::Json(text) })\n}\n"))
+        self.put("rust/psicl/src/ask.rs", "fn door(&self, app: &str) -> Result<Url> {\n    self.url(app, \"graphql\")\n}\n")
+        said = self.broken(
+            "3 thing(s) break",
+            "packages/user/Shop/ui/src/asks.ts is not on the list and holds 4: a file that is not listed has none "
+            "(line 1 the string \"graphql\", 2 the string \"graphql\", 3 the string \"graphql\", 6 the string \"graphql\")",
+            "packages/user/Cart/plugin/src/lib.rs is not on the list and holds 1: a file that is not listed has none (line 2 the string \"graphql\")",
+            "rust/psicl/src/ask.rs is not on the list and holds 1: a file that is not listed has none (line 2 the string \"graphql\")",
+            more=["--places"])
+        # In the table and the totals it is counted with the address; the counted lines say which it is.
+        self.assertIn("TOTAL 11: pages that ask /graphql themselves 6 (the address 5, calls of helpers 1); plugins that send GraphQL text 3; a host's door for a plugin's read 2", said)
+        self.assertIn("\npackages/user/Shop/ui/src/asks.ts:6: the string \"graphql\"\n", said)
+
+    def test_the_string_graphql_is_not_counted_where_it_is_compared_or_is_not_the_whole_string(self):
+        self.put("packages/user/Shop/ui/src/kinds.ts", (
+            "import { parse } from \"graphql\";\n"
+            "const parser = require(\"graphql\");\n"
+            "const isQuery = (kind: string) => kind === \"graphql\" || \"graphql\" == kind || kind !== \"graphql\";\n"
+            "const known = (kinds: string[]) => kinds.includes(\"graphql\");\n"
+            "const label = \"a graphql query\";\n"
+            "const socket = \"graphql-ws\";\n"
+            "const file = \"rows.graphql\";\n"
+            "const word = \"graphqls\";\n"
+            "const upper = \"GraphQL\";\n"
+            "// fetch(siblingUrl(null, \"shop\", \"graphql\")) was asked here before.\n"))
+        self.put("packages/user/Shop/plugin/src/kinds.rs", (
+            "fn is_query(kind: &str) -> bool { kind == \"graphql\" || kind.starts_with(\"graphql\") }\n"
+            "fn door(kind: &str) -> u8 { match kind { \"graphql\" => 1, _ => 0 } }\n"
+            "/// The endpoint `\"graphql\"` was posted to here.\n"
+            "pub const NAME: &str = \"graphql query\";\n"))
+        self.assertIn(TOTAL, self.holds())
+
+    def test_what_follows_the_address_in_its_string_does_not_hide_it(self):
+        self.put("packages/user/Shop/ui/src/asks.ts", (
+            "export const a = (q: string) => fetch(\"/graphql?query=\" + encodeURIComponent(q));\n"
+            "export const b = (q: string) => fetch(`${origin}/graphql?query=${encodeURIComponent(q)}`);\n"
+            "export const c = (q: string) => fetch(\"/graphql/\", { method: \"POST\", body: q });\n"
+            "export const d = (q: string) => fetch('/proxy/shop/graphql#' + q);\n"
+            "export const e = (q: string) => fetch(`${origin}/graphql?query=${names[\"rows\"]}`);\n"))
+        self.put("packages/user/Cart/plugin/src/lib.rs", "fn total() -> Result<String, Error> {\n    get(&format!(\"{}/graphql?query={}\", host, text))\n}\n")
+        self.broken(
+            "2 thing(s) break",
+            "packages/user/Shop/ui/src/asks.ts is not on the list and holds 5: a file that is not listed has none "
+            "(line 1 the address, 2 the address, 3 the address, 4 the address, 5 the address)",
+            "packages/user/Cart/plugin/src/lib.rs is not on the list and holds 1: a file that is not listed has none (line 2 the address)")
+        # Not the address of a request: compared, a module's address, or a longer word.
+        self.put("packages/user/Shop/ui/src/asks.ts", (
+            "import { graphqlAuth } from \"@shared/lib/graphql/graphql-auth\";\n"
+            "const other = import(\"./lib/graphql/index\");\n"
+            "const isQuery = (path: string) => path.startsWith(\"/graphql?\") || path === \"/graphql/\";\n"
+            "const socket = \"/graphql-ws\";\n"
+            "const page = \"/graphql.html\";\n"
+            "const type = \"application/graphql; charset=utf-8\";\n"
+            "const other_type = \"application/graphql/\";\n"))
+        self.put("packages/user/Cart/plugin/src/lib.rs", "fn is_query(path: &str) -> bool { path.starts_with(\"/graphql?\") }\n")
+        self.assertIn(TOTAL, self.holds())
+
     def test_a_rust_test_module_is_not_read_and_what_follows_it_is(self):
         self.put(PLUGIN, PLUGIN_TEXT + "\nfn after() -> Result<String, Error> {\n    post_graphql_get_json(\"{ after }\")\n}\n")
         self.broken(PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, 9 a call of post_graphql_get_json, 21 a call of post_graphql_get_json)")
@@ -281,12 +349,12 @@ class Check(unittest.TestCase):
         self.broken("packages/user/Shop/ui/src/lib.ts is not on the list and holds 1: a file that is not listed has none (line 5 a call of postGraphQL)")
 
     def test_a_helper_of_a_common_name_is_counted_where_it_is_imported_and_nowhere_else(self):
-        # Not the helper: a function of the file's own, a member of another thing, a word in a string.
+        # Not the helper: a function of the file's own, a member of another thing, a word of a string.
         self.put("packages/user/Shop/ui/src/own.ts", (
             "const graphql = (text: string) => text.trim();\n"
             "export const a = graphql(\"{ a }\");\n"
             "export const b = plugin.authorized.graphql(\"{ b }\");\n"
-            "export const c = call(\"graphql\");\n"))
+            "export const c = call(\"a graphql query\");\n"))
         self.assertIn(TOTAL, self.holds())
         self.put("packages/user/Shop/ui/src/own.ts", (
             "import {\n    type GraphQLUrlOptions,\n    graphql,\n} from \"../../../shared-ui/lib/graphql\";\n"
