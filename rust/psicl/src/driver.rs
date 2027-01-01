@@ -1963,10 +1963,19 @@ pub struct Terminal {
     /// until the terminal acts on them. (Of one app at most
     /// [`MOST_QUEUED`] presentations are queued, and a request once.)
     pub presentations: VecDeque<Presentation>,
-    /// The requests whose presentation is over, until the terminal acts
-    /// on them: decided (its plugin's `dismiss`), or ended with nothing
-    /// decided ([`Driver::presentation_undecided`]). One that is
-    /// presented for this terminal anew leaves this list.
+    /// THE REQUESTS THIS TERMINAL'S TURN TOOK FROM ITS QUEUE AND THAT HAVE
+    /// NOT ENDED SINCE ([`Driver::take_presentations`]): the one it shows
+    /// a view for, and within a turn those the turn has not come to yet.
+    /// The end of a request is kept for this terminal only while the
+    /// request is here ([`Driver::presentation_over`]).
+    taken: HashSet<(String, String)>,
+    /// The requests THIS TERMINAL TOOK whose presentation is over, until
+    /// the terminal acts on them: decided (its plugin's `dismiss`), or
+    /// ended with nothing decided ([`Driver::presentation_undecided`]).
+    /// One that is presented for this terminal anew leaves this list and
+    /// is held again (`taken`). Between two turns of the terminal `taken`
+    /// and this list together hold at most the one request it shows, and
+    /// within a turn at most what that turn took and one.
     pub dismissed: VecDeque<Presentation>,
     /// Apps whose client plugin was started again because it changed
     /// (`true`), or whose view is to be (`false`): until the terminal
@@ -2067,6 +2076,19 @@ impl Terminal {
         let app = app_of(&event.from);
         self.heard.retain(|kept| app_of(&kept.from) != app);
         self.heard.push(event.clone());
+    }
+
+    /// WHETHER AN END OF THIS REQUEST WAITED FOR THE TERMINAL
+    /// ([`Terminal::dismissed`]); IT WAITS NO MORE. For whoever acts on
+    /// that end in place of the terminal's turn, or makes it void: the
+    /// turn that comes to a request it took and passes over it, the
+    /// terminal that ended the request itself, and a `present` of the
+    /// request for this terminal anew.
+    pub fn take_end(&mut self, app: &str, request: &str) -> bool {
+        let waited = self.dismissed.len();
+        self.dismissed
+            .retain(|ended| ended.app != app || ended.request != request);
+        self.dismissed.len() < waited
     }
 }
 
@@ -2972,23 +2994,60 @@ impl Driver {
     /// terminal's view asked and however many askings wait for it: ended
     /// here, every one of them is answered with its plugin's refusal as
     /// it was (the broker's `presentation_undecided`). So no terminal is
-    /// left with it: IT LEAVES EVERY TERMINAL'S QUEUE, and every terminal
-    /// that shows views for a decision is told that it ended
-    /// ([`Terminal::dismissed`]): the one that shows a view for it leaves
-    /// that view at its next turn, and its person is where they were. A
-    /// terminal that shows no such view is told nothing: it has no turn
-    /// that would take it.
+    /// left with it ([`Driver::presentation_over`]): IT LEAVES EVERY
+    /// TERMINAL'S QUEUE, and a terminal whose turn took it is told that
+    /// it ended: the one that shows a view for it leaves that view at
+    /// its next turn, and its person is where they were.
     pub fn presentation_undecided(&mut self, app: &str, request: &str) {
         self.broker.presentation_undecided(app, request);
-        let presenting = self.terminals.values_mut();
-        for terminal in presenting.filter(|terminal| terminal.can_present) {
+        self.presentation_over(app, request);
+    }
+
+    /// THE TERMINAL `seat` TAKES WHAT IS QUEUED FOR IT: the one way its
+    /// turn has its queue. WHAT IT TAKES IS NOTED, each request once
+    /// ([`Terminal::taken`]): from here on the terminal holds the
+    /// request (it shows a view for it, or comes to it in this turn),
+    /// and the request's end is kept for it
+    /// ([`Driver::presentation_over`]).
+    pub fn take_presentations(&mut self, seat: SeatId) -> VecDeque<Presentation> {
+        let terminal = self.terminal(seat);
+        let queued = std::mem::take(&mut terminal.presentations);
+        for taken in &queued {
+            let pair = (taken.app.clone(), taken.request.clone());
+            terminal.taken.insert(pair);
+        }
+        queued
+    }
+
+    /// THE PRESENTATION OF A REQUEST IS OVER, FOR EVERY TERMINAL: decided
+    /// (its plugin's `dismiss`), or ended with nothing decided
+    /// ([`Driver::presentation_undecided`]). ONE RULE FOR BOTH.
+    ///
+    /// IT LEAVES EVERY TERMINAL'S QUEUE: a request that is over is not
+    /// brought up. (Brought up, it took the place of the one the person
+    /// was deciding, which was ended undecided for it.)
+    ///
+    /// ITS END IS KEPT ONLY FOR A TERMINAL WHOSE TURN TOOK THE REQUEST
+    /// ([`Terminal::taken`], where it is held no more): that terminal
+    /// shows a view for it and leaves the view at its next turn, or has
+    /// it before it in the turn that runs and passes over it
+    /// ([`Terminal::dismissed`]). For a terminal that had it queued, or
+    /// never had it, nothing is kept. A plugin names its requests, and
+    /// presents and ends as many as it likes between two turns of a
+    /// terminal: what is kept of an end is bounded by what the terminal
+    /// itself took, and by nothing a plugin says.
+    fn presentation_over(&mut self, app: &str, request: &str) {
+        let pair = (app.to_string(), request.to_string());
+        for terminal in self.terminals.values_mut() {
             let queue = &mut terminal.presentations;
             queue.retain(|queued| queued.app != app || queued.request != request);
-            terminal.dismissed.push_back(Presentation {
-                app: app.to_string(),
-                request: request.to_string(),
-                ..Presentation::default()
-            });
+            if terminal.taken.remove(&pair) {
+                terminal.dismissed.push_back(Presentation {
+                    app: app.to_string(),
+                    request: request.to_string(),
+                    ..Presentation::default()
+                });
+            }
         }
     }
 
@@ -4638,11 +4697,16 @@ impl Driver {
                 // the record before this one. (Kept, the terminal's turn
                 // passes over the queued one where it shows a view for
                 // the request already, and then leaves that view: the
-                // asking waits for a view that is not shown.)
+                // asking waits for a view that is not shown.) AND THE
+                // TERMINAL HOLDS THE REQUEST AGAIN: it has not acted on
+                // that end, so it shows the view still, or has the
+                // request before it in the turn that runs, and the next
+                // end of the request is one it is told.
                 let terminal = self.terminal(seat);
-                terminal.dismissed.retain(|ended| {
-                    ended.app != presentation.app || ended.request != presentation.request
-                });
+                if terminal.take_end(&presentation.app, &presentation.request) {
+                    let pair = (presentation.app.clone(), presentation.request.clone());
+                    terminal.taken.insert(pair);
+                }
                 if !queued {
                     terminal.presentations.push_back(presentation);
                 }
@@ -4657,10 +4721,9 @@ impl Driver {
             }
             DISMISS => {
                 let presentation: Presentation = psio::from_pssz(&call.body).map_err(bad)?;
-                // Every terminal looks whether it is the one it shows.
-                for terminal in self.terminals.values_mut() {
-                    terminal.dismissed.push_back(presentation.clone());
-                }
+                // The decision is made: the request is over for every
+                // terminal, as one that ended with nothing decided is.
+                self.presentation_over(&presentation.app, &presentation.request);
             }
             // From the broker: one transaction, its actions stamped with
             // the service of the plugin that added each. THE BODY IS THE
@@ -8946,6 +9009,13 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// What is kept for `seat` of the requests its turns took: how many
+    /// it holds, and how many ends wait for it.
+    pub(crate) fn kept_at(driver: &Driver, seat: SeatId) -> (usize, usize) {
+        let terminal = driver.term(seat);
+        (terminal.taken.len(), terminal.dismissed.len())
+    }
+
     /// A DECISION IS ASKED FOR, AS AN APP WITH A VIEW DOES IT: `seat`'s
     /// view of `app` asks its plugin for something (the view's request
     /// `number`), and the plugin has the app's view presented for the
@@ -9092,6 +9162,36 @@ pub(crate) mod tests {
             (queued_at(&driver, 1), answered(&plugin, third), answers),
             (stay.collect::<Vec<_>>(), is_queued(), Default::default())
         );
+    }
+
+    /// WHAT A PLUGIN ENDS IS KEPT FOR NO TERMINAL THAT SHOWS NO VIEW. Two
+    /// terminals are attached, and neither shows views for a decision
+    /// (as a command's does not). Shop's plugin says of twenty requests
+    /// that the decision is made, and presents each for nobody. Neither
+    /// terminal is told of an end, and neither holds a request: it has
+    /// no turn that would take one.
+    ///
+    /// FAULT CAUGHT: every terminal told of every end a plugin says (its
+    /// list grows for as long as it is attached).
+    #[test]
+    fn what_a_plugin_ends_is_kept_for_no_terminal_that_shows_no_view() {
+        let (mut driver, plugin, _one, _two, _home) = two_terminals("ended-no-screen");
+        for number in 1..=20u64 {
+            let request = format!("n{number}");
+            let said = (request.clone(),);
+            asks_host(
+                &mut driver,
+                &plugin,
+                "shop",
+                None,
+                2 * number,
+                "dismiss",
+                &said,
+            );
+            the_plugin_presents(&mut driver, &plugin, None, &request, 2 * number + 1);
+        }
+        let kept = [1, 2].map(|seat| kept_at(&driver, seat));
+        assert_eq!(kept, [(0, 0), (0, 0)]);
     }
 
     /// What a module makes of a refusal.

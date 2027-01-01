@@ -48,6 +48,10 @@ The terminal is `rust/psicl`. Its `Command` enum in `src/main.rs` includes `open
   waited is answered with the plugin's refusal as it was, the request leaves every terminal's
   queue, and a terminal that shows the app's view for it goes back to where its person was. It
   is not remembered there as one that person left. Presented anew, it is shown as any other.
+  A request whose decision is made (its plugin's `dismiss`) is over at every terminal by the
+  same rule (`Driver::presentation_over`). A request that is over is not brought up: one that
+  ended while it was queued, or after a terminal's turn took it and before it was shown, is
+  passed over, and the view the person is in for another request stays.
 
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `psicl key

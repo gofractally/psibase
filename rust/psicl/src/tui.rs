@@ -718,8 +718,14 @@ impl App {
     /// steps for this terminal gives the next step no time to wait
     /// ([`App::carried`]), and every terminal has a turn. ONE SUCH STEP,
     /// as for a burst: the mark is the same, and each turn says it anew.
+    /// THIS TERMINAL NEEDS NO TELLING OF AN END IT MADE: where its turn
+    /// had taken the request the end is kept for it as for any terminal
+    /// that took it, and is taken off its list here. (Left there, the
+    /// request presented for this terminal anew before its next turn
+    /// counts as one it holds still, which it does not.)
     fn undecided(&mut self, driver: &mut Driver, app: &str, request: &str) {
         driver.presentation_undecided(app, request);
+        driver.terminal(self.seat).take_end(app, request);
         self.carried = true;
         self.carry(driver);
     }
@@ -875,13 +881,21 @@ impl App {
         let meanwhile = std::mem::replace(&mut self.taking, true);
         let queued = match meanwhile {
             true => Default::default(),
-            false => std::mem::take(&mut driver.terminal(self.seat).presentations),
+            false => driver.take_presentations(self.seat),
         };
         for presentation in queued {
             let already = self.presenting.as_ref().map_or(false, |(p, _)| {
                 p.app == presentation.app && p.request == presentation.request
             });
             if already {
+                continue;
+            }
+            // IT ENDED AFTER THIS TURN TOOK IT (decided, or ended with
+            // nothing decided, in a burst the turn carried): it is passed
+            // over, and that end is acted on with this. A request that
+            // is over is not shown.
+            let terminal = driver.terminal(self.seat);
+            if terminal.take_end(&presentation.app, &presentation.request) {
                 continue;
             }
             if self
@@ -920,7 +934,14 @@ impl App {
         // The decision is made, or the request ended with nothing decided
         // (at another terminal too: it is over for every one): back to
         // where the user was. It is not among those this user left.
-        while let Some(done) = driver.terminal(self.seat).dismissed.pop_front() {
+        // (NOT IN A SETTLE MADE INSIDE THE TURN: the ends that wait then
+        // are of requests the turn took and has not come to, and the
+        // turn passes over each where it comes to it.)
+        let ended = match meanwhile {
+            true => Default::default(),
+            false => std::mem::take(&mut driver.terminal(self.seat).dismissed),
+        };
+        for done in ended {
             if self.presenting.as_ref().map_or(false, |(p, _)| {
                 p.app == done.app && p.request == done.request
             }) {
@@ -5004,6 +5025,360 @@ mod tests {
         assert_eq!(
             (ended, shown(&two), two.front.as_deref(), waits),
             (vec![refused("r1")], Some(r1()), Some(ASKS), Vec::new())
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // What a plugin ends, and what is kept of it for a terminal
+
+    /// THE APP'S PLUGIN AS ONE THAT ALSO ENDS WHAT IT HAD PRESENTED,
+    /// played. Asked `decide` with a name it does as
+    /// [`presents_and_refuses`]: the view presented for that request
+    /// while it serves the asking, and the asking refused as the
+    /// person's to decide first once the host took the presentation in.
+    /// Asked `nobody` with a name it has the view presented for that
+    /// request OF ITS OWN ACCORD (it serves no asking with that call: a
+    /// `present` nobody is there for). Asked `done` with a name it says
+    /// that the decision is made (`dismiss`); an asking for that request
+    /// that is delivered to it once more is answered then.
+    fn presents_and_ends() -> Box<dyn psibase_broker::ModuleIo> {
+        use crate::driver::tests::{to_the_host, Acting};
+        use psibase_client_plugin::envelope::{Envelope, ERROR, OK};
+        let mut calls = 0u64;
+        let mut open = std::collections::HashMap::<u64, (u64, String)>::new();
+        let mut decided = std::collections::HashSet::new();
+        Box::new(Acting::of(move |instance, heard: &Envelope| {
+            let reply = |to: u64, method: &str, body: Vec<u8>| Envelope {
+                instance,
+                in_reply_to: Some(to),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            };
+            if let Some(call) = heard.in_reply_to {
+                let Some((asking, request)) = open.remove(&call) else {
+                    return vec![];
+                };
+                let refusal = psibase_client_plugin::Error::needs_user(ASKS, &request, "decide");
+                return vec![reply(asking, ERROR, psio::to_pssz(&refusal.to_string()))];
+            }
+            let Ok((request,)) = psio::from_pssz::<(String,)>(&heard.body) else {
+                return vec![];
+            };
+            calls += 1;
+            let present = psio::to_pssz(&("decide".to_string(), request.clone()));
+            match heard.method.as_str() {
+                "decide" if decided.contains(&request) => vec![reply(heard.request, OK, vec![])],
+                "decide" => {
+                    open.insert(calls, (heard.request, request));
+                    let serving = Some(heard.request);
+                    vec![to_the_host(instance, serving, calls, "present", present)]
+                }
+                "nobody" => vec![
+                    reply(heard.request, OK, vec![]),
+                    to_the_host(instance, None, calls, "present", present),
+                ],
+                "done" => {
+                    let said = psio::to_pssz(&(request.clone(),));
+                    decided.insert(request);
+                    vec![
+                        reply(heard.request, OK, vec![]),
+                        to_the_host(instance, None, calls, "dismiss", said),
+                    ]
+                }
+                _ => vec![],
+            }
+        }))
+    }
+
+    /// `seat`'s view of the app has its plugin do `what` with the
+    /// request `request` (the view's asking `number`; [`presents_and_ends`]
+    /// says what), with no key of the person's. No terminal has a turn
+    /// here.
+    fn has_its_plugin(
+        driver: &mut Driver,
+        view: &Fake,
+        seat: u64,
+        what: &str,
+        request: &str,
+        number: u64,
+    ) {
+        view.will_send(ASKS, number, what, &psio::to_pssz(&(request.to_string(),)));
+        driver.tell_view(seat, ASKS, "poke", vec![]);
+        driver.settle();
+    }
+
+    /// What waits at the terminal `seat` for its next turn, and what is
+    /// kept for it: how many presentations are queued for it, how many
+    /// requests it holds of those its turns took, and how many ends it
+    /// is told of.
+    fn waits_at(driver: &Driver, seat: u64) -> (usize, usize, usize) {
+        let (held, ends) = crate::driver::tests::kept_at(driver, seat);
+        (driver.term(seat).presentations.len(), held, ends)
+    }
+
+    /// REQUESTS THAT ARE PRESENTED FOR A TERMINAL AND END BEFORE ITS TURN
+    /// LEAVE IT NOTHING TO ACT ON. The terminal shows the app's view for
+    /// `r0`. BETWEEN TWO OF ITS TURNS the app's plugin has the view
+    /// presented for a hundred requests of other names, one after
+    /// another, and ends each at once by presenting it for nobody (that
+    /// ends a request undecided for every terminal: the plugin does it
+    /// with no terminal's doing). Each asking that waited is answered
+    /// with the plugin's refusal as it was. AND NOTHING WAITS FOR THE
+    /// TERMINAL: none is queued, and it is told of no end, because its
+    /// turn took none of them; the one request it holds is `r0`. At its
+    /// turn it shows `r0` as before, and its view was told to present
+    /// once.
+    ///
+    /// FAULTS CAUGHT: every terminal that shows views told of every end
+    /// (a hundred entries); an end kept for a request that was only
+    /// queued for the terminal.
+    #[test]
+    fn requests_presented_for_a_terminal_and_ended_before_its_turn_leave_it_nothing_to_act_on() {
+        let (mut driver, _home, [mut one, _two], [first, _second]) =
+            at_two_terminals_of("tui-ended-queued", presents_and_ends());
+        asks_for(&mut driver, &first, 1, "r0", 1);
+        one.settle(&mut driver);
+        for number in 1..=100u64 {
+            let request = format!("n{number}");
+            asks_for(&mut driver, &first, 1, &request, 2 * number);
+            has_its_plugin(&mut driver, &first, 1, "nobody", &request, 2 * number + 1);
+        }
+        let (waits, answered) = (waits_at(&driver, 1), answers_to(&first, 2));
+        let has = has_after_its_turn(&mut driver, &mut one, &first);
+        let shows_r0 = (
+            Vec::new(),
+            Some(format!("{ASKS} r0")),
+            1,
+            Some(ASKS.to_string()),
+        );
+        assert_eq!(
+            (waits, answered, has),
+            ((0, 1, 0), vec![refused("n1")], shows_r0)
+        );
+    }
+
+    /// THE SAME WHERE THE PLUGIN SAYS THAT EACH DECISION IS MADE: the
+    /// same rule, the same count. The terminal shows the app's view for
+    /// `r0`; between two of its turns the plugin has the view presented
+    /// for a hundred requests of other names and says of each at once
+    /// that it is decided (`dismiss`). Each asking is delivered to the
+    /// plugin once more and answered. None of them is queued for the
+    /// terminal any more and it is told of no end; at its turn it shows
+    /// `r0` as before, and its view was told to present once.
+    ///
+    /// FAULTS CAUGHT: a decided request left queued for the terminal (it
+    /// comes up at the terminal's turn, and the app's most stops the
+    /// sixty-fifth); every terminal told of every decision.
+    #[test]
+    fn requests_presented_for_a_terminal_and_decided_before_its_turn_leave_it_nothing_to_act_on() {
+        let (mut driver, _home, [mut one, _two], [first, _second]) =
+            at_two_terminals_of("tui-decided-before", presents_and_ends());
+        asks_for(&mut driver, &first, 1, "r0", 1);
+        one.settle(&mut driver);
+        for number in 1..=100u64 {
+            let request = format!("n{number}");
+            asks_for(&mut driver, &first, 1, &request, 2 * number);
+            has_its_plugin(&mut driver, &first, 1, "done", &request, 2 * number + 1);
+        }
+        let (waits, answered) = (waits_at(&driver, 1), answers_to(&first, 200));
+        let has = has_after_its_turn(&mut driver, &mut one, &first);
+        let shows_r0 = (
+            Vec::new(),
+            Some(format!("{ASKS} r0")),
+            1,
+            Some(ASKS.to_string()),
+        );
+        let ok = psibase_client_plugin::envelope::OK.to_string();
+        assert_eq!(
+            (waits, answered, has),
+            ((0, 1, 0), vec![(ok, String::new())], shows_r0)
+        );
+    }
+
+    /// A REQUEST THAT IS PRESENTED FOR NOBODY IS TOLD TO NO TERMINAL. The
+    /// app's plugin has its view presented for a request while it serves
+    /// no asking of a view: nobody is there to be shown it, and the
+    /// request is ended undecided. No terminal's turn took it, so no
+    /// terminal is told that it ended, and none holds it.
+    ///
+    /// FAULT CAUGHT: every terminal that shows views told of every end.
+    #[test]
+    fn a_request_presented_for_nobody_is_told_to_no_terminal() {
+        let (mut driver, _home, _terminals, [first, _second]) =
+            at_two_terminals_of("tui-nobodys", presents_and_ends());
+        has_its_plugin(&mut driver, &first, 1, "nobody", "x1", 1);
+        assert_eq!(
+            (waits_at(&driver, 1), waits_at(&driver, 2)),
+            ((0, 0, 0), (0, 0, 0))
+        );
+    }
+
+    /// A REQUEST WHOSE DECISION IS MADE WHILE IT IS QUEUED NEVER COMES
+    /// UP, AND THE ONE THAT IS SHOWN STAYS. The terminal shows the app's
+    /// view for `r1`; `r2` is queued behind it, and the plugin says that
+    /// `r2` is decided before the terminal's turn. AT THAT TURN nothing
+    /// is queued, the view is not told to present again, the person is
+    /// still in the app's view for `r1`, and the asking for `r1` waits
+    /// on: nobody ended it. (Brought up, a request that is over took the
+    /// place of the one the person was deciding, which was ended
+    /// undecided for it.)
+    ///
+    /// FAULT CAUGHT: a decided request left queued (it comes up: `r1` is
+    /// ended undecided, and the person is in the app's view for `r2`, a
+    /// decision that is made).
+    #[test]
+    fn a_request_decided_while_it_is_queued_never_comes_up_and_the_one_shown_stays() {
+        let (mut driver, _home, [mut one, _two], [first, _second]) =
+            at_two_terminals_of("tui-decided-queued", presents_and_ends());
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        one.settle(&mut driver);
+        asks_for(&mut driver, &first, 1, "r2", 2);
+        has_its_plugin(&mut driver, &first, 1, "done", "r2", 3);
+        let has = has_after_its_turn(&mut driver, &mut one, &first);
+        let shows_r1 = (Vec::new(), Some(r1()), 1, Some(ASKS.to_string()));
+        assert_eq!((has, answers_to(&first, 1)), (shows_r1, Vec::new()));
+    }
+
+    /// A REQUEST THAT ENDS AFTER THE TERMINAL'S TURN TOOK IT AND BEFORE
+    /// IT IS SHOWN IS PASSED OVER, AND THE ONE AFTER IT IS SHOWN. Four
+    /// are queued: `r1` to `r4`. The turn takes all four; as the app's
+    /// view is brought to the front for `r1` it has its plugin say that
+    /// `r3` is decided, in a burst the turn carries there. `r3` is
+    /// neither queued nor shown at that moment: the turn holds it. The
+    /// turn shows `r1`, then `r2` (bringing a view to the front settles
+    /// once more, inside the turn), PASSES OVER `r3` and shows `r4`: the
+    /// view was told to present three times, and the person is in the
+    /// app's view for `r4`.
+    ///
+    /// FAULTS CAUGHT: the turn not looking at the ends it was told of
+    /// before it shows one (`r3` is shown after its end: the view is
+    /// told to present four times); the settle inside the turn taking
+    /// the ends off the list (that of `r3` is gone when the turn comes
+    /// to it).
+    #[test]
+    fn a_request_that_ends_after_the_turn_took_it_and_before_it_is_shown_is_passed_over() {
+        let (mut driver, _home, [mut one, _two], [first, _second]) =
+            at_two_terminals_of("tui-ended-taken", presents_and_ends());
+        for (number, request) in [(1, "r1"), (2, "r2"), (3, "r3"), (4, "r4")] {
+            asks_for(&mut driver, &first, 1, request, number);
+        }
+        // (Sent with what the view is told next: it is brought to the front for `r1`.)
+        first.will_send(ASKS, 5, "done", &psio::to_pssz(&("r3".to_string(),)));
+        let has = has_after_its_turn(&mut driver, &mut one, &first);
+        let queued = ["r1", "r2", "r3", "r4"].map(|request| format!("{ASKS} {request}"));
+        let shows_r4 = Some(format!("{ASKS} r4"));
+        assert_eq!(has, (queued.to_vec(), shows_r4, 3, Some(ASKS.to_string())));
+    }
+
+    /// A REQUEST PRESENTED ANEW WHILE ITS END WAITS IS HELD AGAIN, AND
+    /// ITS NEXT END IS ACTED ON. Both terminals show the app's view for
+    /// `r1`; the home key at terminal 1 ends it, and terminal 2 is told.
+    /// BEFORE TERMINAL 2'S TURN its view asks for `r1` again and the
+    /// plugin has the view presented anew (the end that waited is an end
+    /// of the record before: it is told no more); AND THEN THE REQUEST
+    /// ENDS AGAIN, still before that turn (the plugin presents it for
+    /// nobody). The second asking is answered with the plugin's refusal,
+    /// and AT TERMINAL 2'S TURN the view is no longer shown: its person
+    /// is in `shop`.
+    ///
+    /// FAULT CAUGHT: the end that waited dropped where the request is
+    /// presented anew, and the terminal no longer known to hold the
+    /// request (its next end is told to nobody: terminal 2 goes on
+    /// showing the view of a request that is over).
+    #[test]
+    fn a_request_presented_anew_while_its_end_waits_is_held_again_and_its_next_end_is_acted_on() {
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of("tui-anew-ended", presents_and_ends());
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        one.settle(&mut driver);
+        two.settle(&mut driver);
+        press(&mut one, &mut driver, &["F1"]);
+        asks_for(&mut driver, &second, 2, "r1", 2);
+        has_its_plugin(&mut driver, &second, 2, "nobody", "r1", 3);
+        let there = has_after_its_turn(&mut driver, &mut two, &second);
+        assert_eq!(
+            (answers_to(&second, 2), there),
+            (vec![refused("r1")], nothing_of_it(1))
+        );
+    }
+
+    /// A REQUEST THAT IS ENDED MANY TIMES IS TOLD ONCE TO THE TERMINAL
+    /// THAT SHOWS IT, AND THAT TERMINAL LEAVES THE VIEW. The terminal
+    /// shows the app's view for `r1`. Between two of its turns the
+    /// plugin says fifty times that `r1` is decided, and presents it
+    /// for nobody as often. ONE END WAITS FOR THE TERMINAL, which holds
+    /// the request no more; at its turn the view is no longer shown and
+    /// its person is in `shop`.
+    ///
+    /// FAULTS CAUGHT: an end kept each time it is said (a hundred
+    /// entries); no end kept for a request the terminal shows (the view
+    /// stays, for a decision that is made).
+    #[test]
+    fn a_request_ended_many_times_is_told_once_to_the_terminal_that_shows_it() {
+        let (mut driver, _home, [mut one, _two], [first, _second]) =
+            at_two_terminals_of("tui-ended-often", presents_and_ends());
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        one.settle(&mut driver);
+        for number in 1..=50u64 {
+            has_its_plugin(&mut driver, &first, 1, "done", "r1", 2 * number);
+            has_its_plugin(&mut driver, &first, 1, "nobody", "r1", 2 * number + 1);
+        }
+        let waits = waits_at(&driver, 1);
+        let has = has_after_its_turn(&mut driver, &mut one, &first);
+        assert_eq!((waits, has), ((0, 0, 1), nothing_of_it(1)));
+    }
+
+    /// BETWEEN TWO TURNS A TERMINAL IS KEPT THE ONE REQUEST IT SHOWS, AND
+    /// NO MORE: it holds that one, or one end of it waits. Read after
+    /// each step here: how many presentations are queued for the
+    /// terminal, how many requests it holds, how many ends wait for it.
+    /// - ITS TURN TOOK THREE (`r1` to `r3`; each was shown in its turn,
+    ///   and the terminal ended the two before `r3` itself): it holds
+    ///   `r3`, and no end waits.
+    /// - `r3` ENDS (its plugin presents it for nobody): it is held no
+    ///   more, and its end waits.
+    /// - `r3` IS PRESENTED ANEW before the terminal's turn: it is queued
+    ///   and held again, and no end waits.
+    /// - THE TERMINAL'S TURN: it shows `r3` as before.
+    /// - ITS PERSON LEAVES THE VIEW (the view says it is done): the
+    ///   terminal ended the request itself. Nothing is kept.
+    ///
+    /// FAULTS CAUGHT: what a turn takes not noted (the terminal holds
+    /// nothing, and is told of no end); a request left among those held
+    /// when it ends; the end that waited dropped where the request is
+    /// presented anew, and the request not held again; an end the
+    /// terminal made itself left on its own list.
+    #[test]
+    fn between_two_turns_a_terminal_is_kept_the_one_request_it_shows() {
+        use psibase_client_plugin::envelope::HOST;
+        let (mut driver, _home, [mut one, _two], [first, _second]) =
+            at_two_terminals_of("tui-kept-count", presents_and_ends());
+        for (number, request) in [(1, "r1"), (2, "r2"), (3, "r3")] {
+            asks_for(&mut driver, &first, 1, request, number);
+        }
+        one.settle(&mut driver);
+        let took_three = waits_at(&driver, 1);
+        has_its_plugin(&mut driver, &first, 1, "nobody", "r3", 4);
+        let ended = waits_at(&driver, 1);
+        asks_for(&mut driver, &first, 1, "r3", 5);
+        let anew = waits_at(&driver, 1);
+        one.settle(&mut driver);
+        let (after, shows) = (waits_at(&driver, 1), shown(&one));
+        first.will_send(HOST, 0, "quit", &[]);
+        driver.tell_view(1, ASKS, "poke", vec![]);
+        one.settle(&mut driver);
+        let left = (waits_at(&driver, 1), shown(&one));
+        assert_eq!(
+            (took_three, ended, anew, (after, shows), left),
+            (
+                (0, 1, 0),
+                (0, 0, 1),
+                (1, 1, 0),
+                ((0, 1, 0), Some(format!("{ASKS} r3"))),
+                ((0, 0, 0), None)
+            )
         );
     }
 
