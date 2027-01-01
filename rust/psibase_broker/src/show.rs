@@ -11,6 +11,22 @@
 //! There are two marks, and the table says for each call under which it
 //! is refused ([`refused`]). Its cases are with the broker's, where the
 //! look-up is: each call of the table is made there under each mark.
+//!
+//! SHOWING STORED ACTIONS. An app's plugin hands the host a list of stored
+//! actions (the plugin library's `show`), and each is shown by the app it
+//! belongs to. The broker takes the list, says for each action whose it
+//! is and whether that app's plugin says what it is, and gives each a
+//! TICKET: a number of its own, used once. What it hands its host is one
+//! packed record ([`Show`]), with nothing of the stored bytes in it. The
+//! host answers where the show was taken (a page, a terminal's view: a
+//! number of the host's own), and from then the tickets are open, until
+//! another show is taken at that place or the place is gone
+//! ([`Tickets`]). The cases are `tests/show.rs`.
+
+use psibase_client_plugin::host::Stored;
+use psibase_client_plugin::names::AccountNumber;
+use psio::{PsszPack, PsszUnpack};
+use std::collections::HashMap;
 
 /// Why the chain under a root only reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,4 +117,119 @@ const UNDER_A_SHOW: [&str; 5] = ["dismiss", "dismiss_to", "wake_at", "app_seal",
 /// switched on, and the making and the opening of an ask.
 pub fn refused(mark: OnlyReads, method: &str) -> bool {
     UNDER_EITHER.contains(&method) || (mark == OnlyReads::Show && UNDER_A_SHOW.contains(&method))
+}
+
+/// THE MOST STORED ACTIONS SHOWN AT ONCE, at every place together, counted
+/// when a show comes: the tickets that are open, those of the shows the
+/// host was handed and has not answered, and those of the shows that wait
+/// for a plugin. One more is refused.
+pub const MAX_OPEN_TICKETS: usize = 64;
+
+/// WHAT THE BROKER HANDS ITS HOST AS THE BODY OF THE HOST CALL `show`: one
+/// packed record. The host answers it by saying where the show was taken
+/// (`Broker::show_taken`) or by refusing it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct Show {
+    /// The request of the view that asked, at the root of the chain the
+    /// show was made in, as the host numbered it: by it the host knows
+    /// which page, or which view of a terminal, the show is for.
+    pub root: u64,
+    /// One for each stored action of the show, in the show's order.
+    pub items: Vec<ShowItem>,
+}
+
+/// One stored action of a [`Show`], with nothing of its own bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct ShowItem {
+    /// The number a call that shows this action is entered under.
+    pub ticket: u64,
+    /// The app the action belongs to: the account of its service, or of
+    /// the service's front.
+    pub app: AccountNumber,
+    /// Whether that app's plugin has the method by which an app says what
+    /// a stored action is. False too where the app has no plugin here and
+    /// where the account's number spells no name.
+    pub says: bool,
+}
+
+/// What is kept with a ticket: the app the action belongs to, and the
+/// stored action.
+pub(crate) type Kept = (AccountNumber, Stored);
+
+/// THE TICKETS. A number is given once in a run, from 1 on.
+#[derive(Default)]
+pub(crate) struct Tickets {
+    /// The number given last.
+    last: u64,
+    /// The open tickets: where each one's show was taken, and what is
+    /// kept with it.
+    open: HashMap<u64, (u64, Kept)>,
+    /// The shows the host was handed and has not answered, by the host
+    /// call's number: each one's tickets, in the show's order.
+    handed: HashMap<u64, Vec<(u64, Kept)>>,
+}
+
+impl Tickets {
+    /// How many tickets are open.
+    pub(crate) fn open(&self) -> usize {
+        self.open.len()
+    }
+
+    /// How many count towards [`MAX_OPEN_TICKETS`] here: the open ones and
+    /// those of the shows handed out.
+    pub(crate) fn counted(&self) -> usize {
+        self.open.len() + self.handed.values().map(Vec::len).sum::<usize>()
+    }
+
+    /// A show is handed to the host as the host call `call`: a ticket for
+    /// each of `kept`, in order. Their numbers.
+    pub(crate) fn hand_out(&mut self, call: u64, kept: Vec<Kept>) -> Vec<u64> {
+        let tickets: Vec<(u64, Kept)> = kept
+            .into_iter()
+            .map(|kept| {
+                self.last += 1;
+                (self.last, kept)
+            })
+            .collect();
+        let numbers = tickets.iter().map(|(ticket, _)| *ticket).collect();
+        self.handed.insert(call, tickets);
+        numbers
+    }
+
+    /// Whether the host call `call` is a show that was handed out and is
+    /// not answered.
+    pub(crate) fn handed_out(&self, call: u64) -> bool {
+        self.handed.contains_key(&call)
+    }
+
+    /// How many shows are handed out and not answered.
+    pub(crate) fn handed(&self) -> usize {
+        self.handed.len()
+    }
+
+    /// The host took the show handed out as `call` at `place`: what that
+    /// place held ends, and the show's tickets are open there. False, and
+    /// nothing changes, where no such show is handed out.
+    pub(crate) fn taken(&mut self, call: u64, place: u64) -> bool {
+        let Some(tickets) = self.handed.remove(&call) else {
+            return false;
+        };
+        self.place_gone(place);
+        for (ticket, kept) in tickets {
+            self.open.insert(ticket, (place, kept));
+        }
+        true
+    }
+
+    /// The place is gone, or shows something else: its tickets end.
+    pub(crate) fn place_gone(&mut self, place: u64) {
+        self.open.retain(|_, (at, _)| *at != place);
+    }
+
+    /// Of the shows handed out, keeps those whose host call `still_open`
+    /// says is open: the tickets of a show the host refused, or that
+    /// nobody waits for any more, never open.
+    pub(crate) fn keep_handed(&mut self, still_open: impl Fn(u64) -> bool) {
+        self.handed.retain(|call, _| still_open(*call));
+    }
 }

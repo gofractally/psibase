@@ -311,16 +311,36 @@ pub const LAST_SAY: &str = "last_say";
 pub const LAST_SAY_IS_THE_CLIENTS: &str =
     "last_say: only the client asks a sign-in service its last say, and this client does not ask it";
 
-/// The host calls by which an app's stored actions are shown by the apps
-/// that own them (the plugin library's `host::show`, `host::shown`). No
-/// host is handed either: a plugin is answered what a host without the
-/// call answers (`Error::unknown_method`).
+/// THE HOST CALL BY WHICH AN APP'S PLUGIN HAS STORED ACTIONS SHOWN, each
+/// by the app it belongs to (the plugin library's `host::show`). The
+/// broker takes it ([`Broker::show_call`]) and hands its host the call
+/// with a body of its own making: one packed [`crate::show::Show`]. The
+/// host answers by ONE DOOR, [`Broker::show_taken`], or refuses
+/// ([`Broker::host_fail`]).
 pub const SHOW: &str = "show";
+/// The host call by which the owning app's plugin asks which stored action
+/// it is to show (the plugin library's `host::shown`). No host is handed
+/// it: a plugin is answered what a host without the call answers
+/// (`Error::unknown_method`).
 pub const SHOWN: &str = "shown";
 /// The name of what a client asks its host before it asks a sign-in
 /// service its last say: who signs for an account. No module asks it: one
-/// that does is answered as for [`SHOW`], and no host is handed it.
+/// that does is answered as for [`SHOWN`], and no host is handed it.
 pub const WHO_SIGNS: &str = "who_signs";
+
+/// Why a `show` is not taken from the module that made it.
+const SHOW_FOR_OWN_PAGE: &str = "show: stored actions are shown for a call the app's own page made";
+/// Why a show over [`crate::show::MAX_OPEN_TICKETS`] is refused. (The
+/// words say the figure a second time; a test holds the two together:
+/// tests/show.rs.)
+const SHOW_AT_MOST: &str = "show: at most 64 stored actions are shown at once";
+/// Why an `ok` or a `next` for a show that was handed out is refused
+/// ([`Broker::host_reply`]): the twin of [`SUBMIT_BY_APPLIED`].
+pub const SHOW_BY_TAKEN: &str =
+    "a show is answered by where it was taken (show_taken), not as another host call is";
+/// Why one more call that would wait for a plugin the host was asked to
+/// add is refused ([`MAX_LOAD_WAITS`]).
+const TOO_MANY_LOAD_WAITS: &str = "too many calls wait for a client plugin to be loaded";
 
 /// The host call (a notification) by which a broker that cannot load a
 /// plugin itself ([`Broker::set_host_loads`]) asks its host to add the fuel
@@ -660,6 +680,23 @@ pub trait ModuleIo {
     fn contract(&self) -> u32 {
         CONTRACT
     }
+    /// Whether the module has the method `name`, by its own schema. Asked
+    /// where a rule turns on what a module can be asked: whether an app's
+    /// plugin says what a stored action is (`show`). A host that does not
+    /// answer it has no module that does: the default is no.
+    fn has_method(&self, _name: &str) -> bool {
+        false
+    }
+}
+
+/// A `show` that waits for the plugins of the apps its stored actions
+/// belong to, which the host was asked to add ([`LOAD_PLUGIN`]): the call
+/// as it came, less its body; what it holds, unpacked; and the apps the
+/// host has not said of yet.
+struct ShowWait {
+    call: HostCall,
+    stored: Vec<psibase_client_plugin::host::Stored>,
+    apps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -948,6 +985,11 @@ pub struct Broker {
     /// The views' requests under which a chain only reads, each with why
     /// ([`Broker::only_reads_for`]).
     only_reads: HashMap<u64, crate::show::OnlyReads>,
+    /// The tickets of the stored actions that are shown, and of the shows
+    /// the host was handed and has not answered ([`Broker::show_taken`]).
+    tickets: crate::show::Tickets,
+    /// The shows that wait for a plugin the host was asked to add.
+    show_waits: Vec<ShowWait>,
     /// For an app, the verify services its plugin may name in evidence:
     /// the HOST's word ([`Broker::set_allowed_verifiers`]). No entry: none.
     /// Accounts are held by NUMBER, and a piece's is compared as one.
@@ -1008,6 +1050,8 @@ impl Broker {
             presents_own_only: false,
             shown_roots: std::collections::HashSet::new(),
             only_reads: HashMap::new(),
+            tickets: crate::show::Tickets::default(),
+            show_waits: Vec::new(),
             allowed_verifiers: HashMap::new(),
             host_lists_verifiers: false,
             verifier_parked: Vec::new(),
@@ -1252,6 +1296,68 @@ impl Broker {
             }
             self.queue.push_back((wait.sender, wait.envelope));
         }
+        // The shows that waited for it: the host has said of this app, and
+        // a show that waits for no other is handed out (whether the app
+        // has a plugin here is asked then: `hand_out_show`).
+        self.forget_ended_shows();
+        let (ready, rest): (Vec<ShowWait>, Vec<ShowWait>) = std::mem::take(&mut self.show_waits)
+            .into_iter()
+            .map(|mut wait| {
+                wait.apps.retain(|waited| waited != app);
+                wait
+            })
+            .partition(|wait| wait.apps.is_empty());
+        self.show_waits = rest;
+        for wait in ready {
+            self.hand_out_show(wait.call, wait.stored);
+        }
+    }
+
+    /// A SHOW WHOSE ASKER NO LONGER WAITS IS NOBODY'S (the plugin ended or
+    /// was started again, or the call's time was up): it waits for no
+    /// plugin, and its tickets never open. Forgotten wherever the shows
+    /// are counted or looked through, and at the end of every pass.
+    fn forget_ended_shows(&mut self) {
+        let pending = &self.pending;
+        self.show_waits
+            .retain(|wait| pending.contains_key(&wait.call.id));
+        self.tickets.keep_handed(|call| pending.contains_key(&call));
+    }
+
+    /// How many shows are kept that no host has answered: those that wait
+    /// for a plugin and those handed out (for tests and for the curious).
+    pub fn shows_kept(&self) -> usize {
+        self.show_waits.len() + self.tickets.handed()
+    }
+
+    /// Whether the host was asked to add `app`'s plugin and has not said:
+    /// a call to it waits, or a show of an action of its.
+    fn load_asked(&self, app: &str) -> bool {
+        self.load_parked.iter().any(|w| w.app == app)
+            || self
+                .show_waits
+                .iter()
+                .any(|w| w.apps.iter().any(|waited| waited == app))
+    }
+
+    /// Asks the host to add `app`'s plugin ([`LOAD_PLUGIN`]).
+    fn ask_to_load(&mut self, app: &str) {
+        self.host_calls.push(HostCall {
+            id: 0,
+            from: HOST.to_string(),
+            app: app.to_string(),
+            kind: Kind::Plugin,
+            origin: app.to_string(),
+            root: 0,
+            asker: Asker::Nobody,
+            method: LOAD_PLUGIN.to_string(),
+            body: psio::to_pssz(&app.to_string()),
+            notification: true,
+            confirm: false,
+            under: None,
+            joined: Vec::new(),
+            fuel: 0,
+        });
     }
 
     /// A call to an app whose plugin the host adds: kept until the host
@@ -1264,31 +1370,12 @@ impl Broker {
         serving: Option<u64>,
         envelope: Envelope,
     ) {
-        if self.load_parked.len() >= MAX_LOAD_WAITS {
-            return self.refuse(
-                sender,
-                instance,
-                &envelope,
-                "too many calls wait for a client plugin to be loaded",
-            );
+        self.forget_ended_shows();
+        if self.load_parked.len() + self.show_waits.len() >= MAX_LOAD_WAITS {
+            return self.refuse(sender, instance, &envelope, TOO_MANY_LOAD_WAITS);
         }
-        if !self.load_parked.iter().any(|w| w.app == to) {
-            self.host_calls.push(HostCall {
-                id: 0,
-                from: HOST.to_string(),
-                app: to.clone(),
-                kind: Kind::Plugin,
-                origin: to.clone(),
-                root: 0,
-                asker: Asker::Nobody,
-                method: LOAD_PLUGIN.to_string(),
-                body: psio::to_pssz(&to),
-                notification: true,
-                confirm: false,
-                under: None,
-                joined: Vec::new(),
-                fuel: 0,
-            });
+        if !self.load_asked(&to) {
+            self.ask_to_load(&to);
         }
         self.load_parked.push(LoadWait {
             app: to,
@@ -1383,6 +1470,165 @@ impl Broker {
     /// The request `root` is over: its mark is forgotten.
     pub fn forget_only_reads(&mut self, root: u64) {
         self.only_reads.remove(&root);
+    }
+
+    /// A PLUGIN ASKS THE HOST TO SHOW STORED ACTIONS ([`SHOW`]).
+    ///
+    /// TAKEN ONLY FROM A PLUGIN THAT SERVES A CALL ITS OWN APP'S VIEW MADE
+    /// ([`Asker::OwnView`]): what is shown goes under the page that asked,
+    /// and only the app whose page it is puts something there. A show sent
+    /// as a notification is nobody's to answer, and none is taken.
+    ///
+    /// HELD TO THE PLUGIN LIBRARY'S BOUNDS, in its words: the length of the
+    /// body as it came, BEFORE anything of it is unpacked
+    /// (`host::show_too_long`); then, unpacked, the count and the three
+    /// numbers of each action (`host::stored_out_of_bounds`). And to the
+    /// most shown at once ([`crate::show::MAX_OPEN_TICKETS`]), counted now.
+    ///
+    /// WHERE THE HOST ADDS PLUGINS IN ITS OWN TIME, the show waits for the
+    /// plugin of each app an action belongs to that is not started: the
+    /// host is asked for each, once ([`LOAD_PLUGIN`]), and the show is
+    /// handed out when it has said of all ([`Broker::plugin_loaded`]).
+    /// While it waits the call has a request's time
+    /// ([`REQUEST_TIMEOUT_MS`]), and it is one of the calls that wait for
+    /// a plugin ([`MAX_LOAD_WAITS`]).
+    fn show_call(&mut self, call: HostCall) {
+        use psibase_client_plugin::host;
+        if call.notification {
+            self.counters.refused += 1;
+            return;
+        }
+        if call.kind != Kind::Plugin || call.asker != Asker::OwnView {
+            return self.refuse_show(call.id, SHOW_FOR_OWN_PAGE.to_string());
+        }
+        if let Some(why) = host::show_too_long(call.body.len()) {
+            return self.refuse_show(call.id, format!("{SHOW}: {why}"));
+        }
+        let Ok(args::show { stored }) = psio::from_pssz::<args::show>(&call.body) else {
+            return self.refuse_show(call.id, format!("{SHOW}: unreadable arguments"));
+        };
+        if let Some(why) = host::stored_out_of_bounds(&stored) {
+            return self.refuse_show(call.id, format!("{SHOW}: {why}"));
+        }
+        self.forget_ended_shows();
+        let waiting: usize = self.show_waits.iter().map(|w| w.stored.len()).sum();
+        if self.tickets.counted() + waiting + stored.len() > crate::show::MAX_OPEN_TICKETS {
+            return self.refuse_show(call.id, SHOW_AT_MOST.to_string());
+        }
+        // The apps whose plugins the host is still to add. (A number that
+        // spells no app's name has no plugin to look for.)
+        let mut apps: Vec<String> = Vec::new();
+        if self.host_loads_plugins {
+            for item in &stored {
+                let app = spelled(owner_of(item.service)).filter(|name| valid_app(name));
+                if let Some(app) = app.filter(|app| !self.has(app) && !apps.contains(app)) {
+                    apps.push(app);
+                }
+            }
+        }
+        if apps.is_empty() {
+            return self.hand_out_show(call, stored);
+        }
+        if self.load_parked.len() + self.show_waits.len() >= MAX_LOAD_WAITS {
+            self.counters.refused += 1;
+            return self.fail(call.id, TOO_MANY_LOAD_WAITS);
+        }
+        for app in &apps {
+            if !self.load_asked(app) {
+                self.ask_to_load(app);
+            }
+        }
+        if let Some(pending) = self.pending.get_mut(&call.id) {
+            pending.deadline = self.now + REQUEST_TIMEOUT_MS;
+        }
+        // (What it holds is kept once: unpacked, and not as the body too.)
+        let call = HostCall {
+            body: Vec::new(),
+            ..call
+        };
+        self.show_waits.push(ShowWait { call, stored, apps });
+    }
+
+    /// The show `id` is refused to the plugin that made it, in words.
+    fn refuse_show(&mut self, id: u64, why: String) {
+        self.counters.refused += 1;
+        self.fail(id, &failure(kind::HOST, why));
+    }
+
+    /// THE SHOW IS HANDED TO THE HOST: each stored action with the app it
+    /// belongs to (its service's front where it names one: [`owner_of`]),
+    /// whether that app's plugin says what a stored action is, and a
+    /// ticket of its own. The body the host is handed is the broker's: one
+    /// packed [`crate::show::Show`] under the root of the call's chain.
+    /// From here the call is the host's to answer in its own time.
+    fn hand_out_show(
+        &mut self,
+        mut call: HostCall,
+        stored: Vec<psibase_client_plugin::host::Stored>,
+    ) {
+        let kept: Vec<crate::show::Kept> = stored
+            .into_iter()
+            .map(|stored| (owner_of(stored.service), stored))
+            .collect();
+        let says: Vec<(AccountNumber, bool)> = kept
+            .iter()
+            .map(|(app, _)| (*app, self.says_what_it_stores(*app)))
+            .collect();
+        let tickets = self.tickets.hand_out(call.id, kept);
+        let record = crate::show::Show {
+            root: call.root,
+            items: tickets
+                .into_iter()
+                .zip(says)
+                .map(|(ticket, (app, says))| crate::show::ShowItem { ticket, app, says })
+                .collect(),
+        };
+        if let Some(pending) = self.pending.get_mut(&call.id) {
+            pending.deadline = 0;
+        }
+        call.body = psio::to_pssz(&record);
+        self.host_calls.push(call);
+    }
+
+    /// Whether `app`'s plugin is started and has the method by which an
+    /// app says what a stored action is.
+    fn says_what_it_stores(&self, app: AccountNumber) -> bool {
+        spelled(app)
+            .and_then(|name| self.members.get(&name))
+            .map_or(false, |member| {
+                member
+                    .module
+                    .has_method(psibase_client_plugin::host::SHOW_STORED)
+            })
+    }
+
+    /// THE HOST'S ANSWER TO A SHOW IT WAS HANDED ([`SHOW`], the host call
+    /// `call`): it was taken at `place`, the host's own number for where
+    /// the stored actions are shown (a page; a view of a terminal). What
+    /// that place held ends, the show's tickets are open there, and only
+    /// then is the plugin that asked answered. A `call` nobody waits for
+    /// any more, and one that is no show handed out, change nothing.
+    pub fn show_taken(&mut self, call: u64, place: u64) {
+        if !self.pending.contains_key(&call) {
+            self.counters.stale_replies += 1;
+            return;
+        }
+        if !self.tickets.taken(call, place) {
+            self.counters.refused += 1;
+            return;
+        }
+        self.reply(HOST, call, OK, psio::to_pssz(&()));
+    }
+
+    /// The place a show was taken at is gone (its page closed; the view
+    /// ended): the tickets of what it held end.
+    pub fn place_gone(&mut self, place: u64) {
+        self.tickets.place_gone(place);
+    }
+
+    /// How many stored actions are shown: the tickets that are open.
+    pub fn open_tickets(&self) -> usize {
+        self.tickets.open()
     }
 
     /// Which verify services `app`'s plugin may name in the evidence of
@@ -1897,10 +2143,19 @@ impl Broker {
     /// or a `next` for one is refused here: the plugin that submitted is
     /// failed in words, and nothing the host passed reaches it. (An error
     /// for one is an error, by this door or by [`Broker::host_fail`].)
+    ///
+    /// NOR A SHOW'S: a show that was handed out ([`SHOW`]) is answered by
+    /// where it was taken ([`Broker::show_taken`]), on every host. An `ok`
+    /// or a `next` for one is refused here in the same way, and its
+    /// tickets never open. (An error for one is the host's refusal.)
     pub fn host_reply(&mut self, id: u64, method: &str, body: Vec<u8>) {
         if method != ERROR && self.handed_out_as_submit(id) {
             self.counters.refused += 1;
             return self.host_fail(id, &not_a_result(SUBMIT_BY_APPLIED));
+        }
+        if method != ERROR && self.tickets.handed_out(id) {
+            self.counters.refused += 1;
+            return self.host_fail(id, &not_a_result(SHOW_BY_TAKEN));
         }
         self.reply(HOST, id, method, body);
     }
@@ -2458,14 +2713,19 @@ impl Broker {
                 }
                 return;
             }
-            // SHOWING STORED ACTIONS IS NOT CARRIED HERE, AND WHO SIGNS IS
-            // NO MODULE'S TO ASK. A module that asks either is answered
-            // what a host without the call answers, in the plugin library's
-            // words for it, and no host is handed it: so every host answers
-            // the same.
+            // A show of stored actions is the broker's to take: from whom,
+            // within which bounds, and whose each action is.
+            if call.method == SHOW {
+                return self.show_call(call);
+            }
+            // WHICH STORED ACTION A PLUGIN IS TO SHOW IS NOT ANSWERED HERE,
+            // AND WHO SIGNS IS NO MODULE'S TO ASK. A module that asks
+            // either is answered what a host without the call answers, in
+            // the plugin library's words for it, and no host is handed it:
+            // so every host answers the same.
             // (A notification is under no number, and nobody is answered:
             // `fail` does nothing for a number that is not an open call.)
-            if matches!(call.method.as_str(), SHOW | SHOWN | WHO_SIGNS) {
+            if matches!(call.method.as_str(), SHOWN | WHO_SIGNS) {
                 self.counters.refused += 1;
                 let why = psibase_client_plugin::Error::unknown_method(&call.method);
                 self.fail(call.id, why.message());
@@ -4299,6 +4559,7 @@ impl Broker {
         self.permissions.retain(|id, _| pending.contains_key(id));
         self.app_key_calls.retain(|id, _| pending.contains_key(id));
         self.app_seal_calls.retain(|id, _| pending.contains_key(id));
+        self.forget_ended_shows();
         std::mem::take(&mut self.host_calls)
     }
 
@@ -9606,48 +9867,52 @@ mod tests {
         );
     }
 
-    /// SHOWING STORED ACTIONS: a plugin that asks the host to show, or
-    /// what it is to show, is answered what a host without the call
-    /// answers, in the plugin library's words for it (so the plugin reads
-    /// it as "this host has no such call"), and no host is handed either
-    /// call. A notification by the name is answered nothing. Each is
-    /// counted.
+    /// WHICH STORED ACTION TO SHOW: a plugin that asks is answered what a
+    /// host without the call answers, in the plugin library's words for
+    /// it (so the plugin reads it as "this host has no such call"), and no
+    /// host is handed the call. A notification by the name is answered
+    /// nothing. Each is counted. (The show itself is taken: its cases are
+    /// tests/show.rs.)
     #[test]
-    fn show_and_shown_are_answered_as_by_a_host_without_them_and_no_host_is_handed_either() {
+    fn shown_is_answered_as_by_a_host_without_it_and_no_host_is_handed_it() {
         let mut broker = Broker::new("alice", "c");
         let tokens = Fake::default();
         broker.add_plugin("tokens", Box::new(tokens.clone()));
         broker.pump();
         let before = broker.counters.refused;
-        let shown: Vec<psibase_client_plugin::host::Stored> = Vec::new();
-        tokens.send_next(host_request("show", 5, psio::to_pssz(&(shown,)), 0));
         tokens.send_next(host_request("shown", 6, psio::to_pssz(&()), 0));
-        tokens.send_next(host_request("show", 0, vec![], 0));
+        tokens.send_next(host_request("shown", 0, vec![], 0));
         tokens.send_next(host_request("table_get", 7, a_get(), 0));
         let calls = poke(&mut broker, "tokens");
-        let unknown = |method: &str| {
-            let (kind, words) = said(&tokens, if method == "show" { 5 } else { 6 });
-            (
-                kind,
-                words.clone(),
-                psibase_client_plugin::Error::new(words).is_unknown_method(),
-            )
-        };
+        let heard = tokens
+            .seen()
+            .into_iter()
+            .rev()
+            .find(|reply| reply.in_reply_to == Some(6))
+            .map(|reply| {
+                (
+                    reply.method,
+                    psio::from_pssz::<String>(&reply.body).unwrap_or_default(),
+                )
+            });
+        let reads_as_unknown = heard
+            .as_ref()
+            .map(|(_, words)| psibase_client_plugin::Error::new(words.clone()).is_unknown_method());
         assert_eq!(
             (
                 calls
                     .iter()
                     .map(|call| call.method.as_str())
                     .collect::<Vec<_>>(),
-                unknown("show"),
-                unknown("shown"),
+                heard,
+                reads_as_unknown,
                 broker.counters.refused - before,
             ),
             (
                 vec!["table_get"],
-                (ERROR.to_string(), "no such method: show".to_string(), true),
-                (ERROR.to_string(), "no such method: shown".to_string(), true),
-                3,
+                Some((ERROR.to_string(), "no such method: shown".to_string())),
+                Some(true),
+                2,
             )
         );
     }
