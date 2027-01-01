@@ -29,6 +29,10 @@
 //! program asks for a home's first password as a psicl does, is turned
 //! away, and the home has no password.
 //!
+//! AND `psicl vault status` SAYS THE PROCESS'S NUMBER AS A NUMBER, OR
+//! NONE: of the home's `vault.pid` it prints the number that the text is,
+//! and nothing of the text.
+//!
 //! It needs `vault.wasm` beside the psicl that cargo built, or named by
 //! `PSICL_VAULT_WASM` (rust/psicl/dev-build.sh makes it).
 use psio::{PsszPack, PsszUnpack};
@@ -395,11 +399,6 @@ fn a_peer_that_is_turned_away_had_nothing_of_its_request_done() {
     });
     let answered = asked_by_this_program(&home.join("vault.sock"), &first_password);
     let status = psicl(&home).args(["vault", "status"]).output().unwrap();
-    let on_linux = if cfg!(target_os = "linux") {
-        "on Linux the vault does not verify which program asks it: any program you run as this user can ask. What protects the keys is the lock\n"
-    } else {
-        ""
-    };
     assert_eq!(
         (answered, ended(&status), home.join("vault.lock").exists()),
         (
@@ -407,13 +406,79 @@ fn a_peer_that_is_turned_away_had_nothing_of_its_request_done() {
             (
                 Some(0),
                 format!(
-                    "the vault process runs (pid {})\nthe vault has no password yet: `psicl vault unlock`, in a terminal, sets one\n{on_linux}",
-                    served.process.id()
+                    "the vault process runs (pid {})\n{}",
+                    served.process.id(),
+                    with_no_password()
                 ),
                 String::new()
             ),
             false
         )
+    );
+}
+
+/// What `psicl vault status` prints after its first line of a vault that
+/// has no password. (On Linux it adds its line that the vault does not
+/// verify which program asks. That branch is not run on macOS.)
+fn with_no_password() -> String {
+    let on_linux = if cfg!(target_os = "linux") {
+        "on Linux the vault does not verify which program asks it: any program you run as this user can ask. What protects the keys is the lock\n"
+    } else {
+        ""
+    };
+    format!(
+        "the vault has no password yet: `psicl vault unlock`, in a terminal, sets one\n{on_linux}"
+    )
+}
+
+/// `psicl vault status` SAYS THE VAULT PROCESS'S NUMBER AS A NUMBER, OR
+/// SAYS NONE. Of what the home's `vault.pid` holds it prints the number
+/// that the text is, and no pid where the text is none. The real process
+/// answers all the while. With the file as the process wrote it, the line
+/// has its number. Then this test writes the file over with what is no
+/// number (letters, an escape character, a line feed, a second line), and
+/// then takes the file away: both times the first line is "the vault
+/// process runs", and standard output, compared whole, holds nothing of
+/// what was written.
+/// FAULT CAUGHT: the file's text printed as it stands, its ends trimmed.
+#[test]
+fn psicl_vault_status_prints_the_pid_as_a_number_or_none() {
+    let made = Home::made(PathBuf::from(format!(
+        "/tmp/psicl-vp-pid-{}",
+        std::process::id()
+    )));
+    let home = made.0.clone();
+    let served = Served::started(made, None);
+    let status = || ended(&psicl(&home).args(["vault", "status"]).output().unwrap());
+    let as_the_process_wrote_it = status();
+    std::fs::write(
+        home.join("vault.pid"),
+        "no number\u{1b}[2J\nand a second line\n",
+    )
+    .unwrap();
+    let written_over = status();
+    std::fs::remove_file(home.join("vault.pid")).unwrap();
+    let with_no_file = status();
+    let rest = with_no_password();
+    let no_pid = (
+        Some(0),
+        format!("the vault process runs\n{rest}"),
+        String::new(),
+    );
+    assert_eq!(
+        [as_the_process_wrote_it, written_over, with_no_file],
+        [
+            (
+                Some(0),
+                format!(
+                    "the vault process runs (pid {})\n{rest}",
+                    served.process.id()
+                ),
+                String::new()
+            ),
+            no_pid.clone(),
+            no_pid,
+        ]
     );
 }
 

@@ -1120,11 +1120,16 @@ async fn run(cli: Cli) -> Result<()> {
                     Ok(())
                 }
                 VaultCommand::Status => {
-                    let pid = std::fs::read_to_string(home.path("vault.pid")).unwrap_or_default();
                     let vault = VaultClient::new(&home);
                     match vault.is_running() {
                         true => {
-                            println!("the vault process runs (pid {})", pid.trim());
+                            // The process's number as psicl takes it wherever it reads the home's
+                            // `vault.pid` (`VaultClient::pid`: a number, or none). No text of that file
+                            // is printed.
+                            match vault.pid() {
+                                Some(pid) => println!("the vault process runs (pid {pid})"),
+                                None => println!("the vault process runs"),
+                            }
                             let status = vault.status()?;
                             match (status.password_set, status.locked) {
                                 (false, _) => println!("{}", lock::NO_PASSWORD),
