@@ -154,6 +154,27 @@ fn site_of(text: &str) -> Result<String> {
     }
 }
 
+/// A PAGE OF A LIST THIS DEVICE KEEPS (`sent`, `waiting`), as the library
+/// reads one: a cursor is what an earlier answer handed out, the hex of
+/// a row's key. No text at all, text that is no key's hex, and a key
+/// longer than the library takes (1024 bytes) name no place in the list:
+/// refused here in this plugin's words, and the host is asked nothing.
+///
+/// (The keys this plugin itself writes are far inside that bound, and
+/// each is checked before it is one: a chain's id is 64 hex digits
+/// ([`chain_of`]), a network's address at most 253 characters
+/// ([`provider_of`]), a site that and `https://` ([`site_of`]).)
+fn kept_page(page: Page) -> Result<Page> {
+    for cursor in [&page.after, &page.before].into_iter().flatten() {
+        let fine =
+            pcp::page::key_of(cursor).is_ok_and(|key| pcp::page::key_out_of_bounds(&key).is_none());
+        if !fine {
+            return Err(Error::new("not a cursor of this list"));
+        }
+    }
+    Ok(page)
+}
+
 /// How many of the user's newest `sent` events are read to find the
 /// number of the transfer just sent.
 const NEWEST_SENT: u32 = 10;
@@ -1295,6 +1316,7 @@ impl ApiHandler for Bridge {
 
     async fn sent(&self, page: Page) -> Result<Connection<Progress>> {
         mine()?;
+        let page = kept_page(page)?;
         // THE NEWEST FIRST. The list is the table of when each was sent,
         // read from its end: the page asked for is that table's page the
         // other way round (`first` and `after` here are its `last` and
@@ -1406,7 +1428,7 @@ impl ApiHandler for Bridge {
 
     async fn waiting(&self, page: Page) -> Result<Connection<Waiting>> {
         mine()?;
-        let rows = Table::<Given>::new().range(page).await?;
+        let rows = Table::<Given>::new().range(kept_page(page)?).await?;
         let mut edges = Vec::with_capacity(rows.edges.len());
         for edge in rows.edges {
             edges.push(Edge {

@@ -2425,6 +2425,51 @@ fn what_was_sent_is_listed_the_newest_first_a_page_at_a_time() {
     assert_eq!(all, [(2, false), (1, false), (0, false), (0, true)]);
 }
 
+/// A CURSOR IS WHAT AN EARLIER ANSWER HANDED OUT: the hex of a row's
+/// key. Anything else handed to a list this device keeps names no place
+/// in it, and is refused in this plugin's words: no text at all, text
+/// that is no key's hex, and a key longer than a table takes (1024
+/// bytes; the keys this plugin writes are far shorter).
+#[test]
+fn what_is_no_cursor_of_a_list_this_device_keeps_is_refused_in_words() {
+    let mut host = Host::start();
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    let too_long = "ab".repeat(1025);
+    for cursor in ["", "zz", "0", "AB", too_long.as_str()] {
+        for (list, page) in [
+            ("sent", Page::after(2, cursor)),
+            ("sent", Page::before(2, cursor)),
+            ("waiting", Page::after(2, cursor)),
+            ("waiting", Page::before(2, cursor)),
+        ] {
+            assert_eq!(
+                host.view(list, psio::to_pssz(&(page,))),
+                Err("not a cursor of this list".to_string()),
+                "{list}, the cursor “{}”",
+                &cursor[..cursor.len().min(8)]
+            );
+        }
+    }
+    // A key of the most bytes a table takes is a cursor. This one
+    // stands before the newest: nothing comes before it, and the list
+    // follows it.
+    let longest = "ff".repeat(1024);
+    assert!(host
+        .sent_page(Page::before(2, longest.clone()))
+        .edges
+        .is_empty());
+    assert_eq!(host.sent_page(Page::after(2, longest)).edges.len(), 2);
+    // And what an answer handed out is taken: the older of the two.
+    let first = host.sent_page(Page::first(1));
+    let next = host.sent_page(Page::after(1, first.page_info.end_cursor.clone()));
+    assert_eq!(
+        (first.edges[0].node.seq, next.edges[0].node.seq),
+        (1, 0),
+        "the newest, then the one before it"
+    );
+}
+
 /// ONCE THE TRANSACTION IS APPLIED THE ANSWER IS NEVER A REFUSAL. A
 /// person told that a send was refused sends again, and the first
 /// transfer is on its way all the same. Where this device cannot keep

@@ -558,7 +558,10 @@ interface! {
         /// FIRST, by when this device sent them, each with how far it
         /// is. `first` rows from the newest, or from after the cursor
         /// `after`, which are older ones; `last` and `before` read the
-        /// list from its other end, the oldest.
+        /// list from its other end, the oldest. A cursor is one an
+        /// earlier answer handed out: no text at all, or any other
+        /// text, is refused ("not a cursor of this list"). So for
+        /// `waiting`.
         fn sent(page: Page) -> Connection<Progress>;
         /// One transfer the user sent from this device, by the chain it
         /// is for and its number.
