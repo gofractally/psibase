@@ -175,10 +175,11 @@ namespace LocalService
    /// A token the admin page presents to the node's other local services
    /// (`Authorization: Bearer padm.<token>`). The token is not kept: `id`
    /// is the SHA-256 of it, in hex. `session` is the id of the admin
-   /// session it was issued to, or empty if the caller had none. `account`
-   /// is the chain account it was issued to, where the caller was an admin
-   /// by its sign-in as that account and by nothing else: the token is then
-   /// good only while the account is an admin of the node.
+   /// session it was issued to, or empty where the caller was an admin by
+   /// no such session. `account` is the chain account it was issued to,
+   /// where the caller was an admin by its sign-in as that account and by
+   /// nothing else: the token is then good only while the account is an
+   /// admin of the node.
    struct AdminTokenRow
    {
       std::string                           id;

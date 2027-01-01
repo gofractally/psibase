@@ -1571,16 +1571,18 @@ TEST_CASE("x-admin login: a token ends with the session or the appointed account
 
    const HttpHeader anotherHostsPage{"Sec-Fetch-Site", "same-site"};
 
-   auto givenToAlice               = f.token({remote, asAlice});
-   auto givenToAliceNotTheSession  = f.token({remote, asAlice, cookie(session), anotherHostsPage});
-   auto givenToTheSession          = f.token({remote, asAlice, cookie(session)});
-   auto givenToTheSessionAtTheNode = f.token({cookie(session)});
-   auto givenToTheNode             = f.token({asAlice});
+   auto givenToAlice                = f.token({remote, asAlice});
+   auto givenToAliceNotTheSession   = f.token({remote, asAlice, cookie(session), anotherHostsPage});
+   auto givenToTheSession           = f.token({remote, asAlice, cookie(session)});
+   auto givenToTheSessionAtTheNode  = f.token({cookie(session)});
+   auto givenToTheNode              = f.token({asAlice});
+   auto givenToTheNodeNotTheSession = f.token({cookie(session), anotherHostsPage});
    CHECK(f.peers(givenToAlice));
    CHECK(f.peers(givenToAliceNotTheSession));
    CHECK(f.peers(givenToTheSession));
    CHECK(f.peers(givenToTheSessionAtTheNode));
    CHECK(f.peers(givenToTheNode));
+   CHECK(f.peers(givenToTheNodeNotTheSession));
 
    REQUIRE(appoint(false) == HttpStatus::ok);
    CHECK(!f.peers(givenToAlice));
@@ -1588,11 +1590,13 @@ TEST_CASE("x-admin login: a token ends with the session or the appointed account
    CHECK(f.peers(givenToTheSession));
    CHECK(f.peers(givenToTheSessionAtTheNode));
    CHECK(f.peers(givenToTheNode));
+   CHECK(f.peers(givenToTheNodeNotTheSession));
 
    REQUIRE(f.post("/admin-login/out", "", {cookie(session)}).status == HttpStatus::noContent);
    CHECK(!f.peers(givenToTheSession));
    CHECK(!f.peers(givenToTheSessionAtTheNode));
    CHECK(f.peers(givenToTheNode));
+   CHECK(f.peers(givenToTheNodeNotTheSession));
 }
 
 TEST_CASE("x-admin: an appointed account's session by cookie acts only from the admin's own pages")
