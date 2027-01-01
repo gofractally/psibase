@@ -350,10 +350,10 @@ def code_of(text, rust):
             if found.group(2) or (opens < len(lines) and MODULE_OPENS.match(lines[opens])):
                 closed = closes_at(lines, opens)
                 if closed:
-                    # (What stands after the `}` on its line is code again.)
+                    # (What stands after the `}` on its line is read as any line is: code, or comment.)
                     out.extend([""] * (closed[0] - i))
-                    out.append(cut_comment(" " * closed[1] + lines[closed[0]][closed[1]:], '"').rstrip())
-                    i = closed[0] + 1
+                    lines[closed[0]] = " " * closed[1] + lines[closed[0]][closed[1]:]
+                    i = closed[0]
                     continue
                 # Its braces do not close before the text ends. Then nothing is left out: the module is
                 # read as product. (To leave out the rest of the file would hide whatever is in it.)
@@ -497,7 +497,7 @@ def page_places(path, lines):
             continue
         # (A name that is one word of many is found only where it stands alone: not as another's member.)
         alone = r"(?<![\w$])" if where == ANY else r"(?<![\w$.])"
-        for found in re.finditer(alone + re.escape(name) + r"(?![\w$])\s*", text):
+        for found in re.finditer(alone + re.escape(name) + r"\s*", text):
             ends = after_type_arguments(text, found.end())
             if ends < 0 or not OPENS_A_CALL.match(text, ends) or DECLARES.search(text[:found.start()]):
                 continue

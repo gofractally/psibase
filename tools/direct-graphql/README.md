@@ -307,8 +307,12 @@ The check reads lines of text. It does not follow a value or a call.
   (`use ...::BodyTypes::Graphql;`, then `Graphql(text)`); a body made on a line that holds `=>`
   (`Some(text) => post(BodyTypes::Graphql(text))`). A body of another kind sent to the string
   `graphql` is counted for the string (`endpoint: "graphql".to_string()`).
-- **A helper under another name.** One imported `as` another name, or handed on as a value: the
-  place that hands it on is not a call, and what is done with it further on is not seen.
+- **A helper, or the old sender, under another name.** One imported `as` another name
+  (`use ...::post_graphql_get_json as ask;` in a plugin too), or handed on as a value
+  (`let send = server::post_graphql_get_json;`): the place that hands it on is not a call, and what
+  is done with it further on is not seen.
+- **The old sender's name and its `(` on two lines.** In a plugin a call is the name and `(` on one
+  line, as the formatter writes it.
 - **The helper `graphql` through another module.** Its calls are counted where the source imports
   the name, in braces, from a module file named `graphql`, in whatever folder. Imported through an
   index that hands it on (`from "@shared/lib"`), as a member of a whole module (`import * as lib`,
@@ -338,7 +342,8 @@ The check reads lines of text. It does not follow a value or a call.
   sources of the hosts.
 - **Comments and strings it cannot tell.** A comment that begins after code and runs over several
   lines is read as code from its second line. So is the text of a string that runs over several
-  lines.
+  lines. A quoted word inside another string (`"say 'graphql' twice"`) is taken for a string of its
+  own.
 - **Test code it cannot tell.** A test outside a `#[cfg(test)]` module, or a test module in a file
   whose name does not say so, is read as product. So is a test module under another attribute
   (`#[cfg(all(test, feature = "mock"))]`), and one whose `{` stands on the line after its name.

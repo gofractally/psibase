@@ -494,7 +494,10 @@ class Check(unittest.TestCase):
             self.put(PLUGIN, text + after)
             self.broken("1 thing(s) break", PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, "
                         "9 a call of post_graphql_get_json, %d a call of post_graphql_get_json)" % (19 + closing.count("\n")))
-        # What stands after the closing brace on its own line is code again.
+        # What stands after the closing brace on its own line is read as any line is: a comment is none,
+        self.put(PLUGIN, PLUGIN_TEXT.replace("    }\n}\n", "    }\n} /* it posted to \"/graphql\" before,\n   and to \"graphql\" */\n"))
+        self.assertIn(TOTAL, self.holds())
+        # and code is code again.
         self.put(PLUGIN, PLUGIN_TEXT.replace("    }\n}\n", "    }\n} fn after() { post_graphql_get_json(\"{ after }\"); } // as it was\n"))
         self.broken(PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, "
                     "9 a call of post_graphql_get_json, 18 a call of post_graphql_get_json)")
