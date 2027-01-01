@@ -5,7 +5,6 @@ import { ChevronsUpDown, UserRound } from "lucide-react";
 import { AccountMenuItems } from "@shared/components/account-menu";
 import { Avatar } from "@shared/components/avatar";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
-import { useProfile } from "@shared/hooks/use-profile";
 import { useOneAccountInEveryTab } from "@shared/hooks/use-switch-account";
 import {
     DropdownMenu,
@@ -28,14 +27,13 @@ interface Props {
 
 /**
  * The account menu for the foot of an app's sidebar. It opens the same menu
- * as `AccountMenu` does from a top bar; only the trigger differs.
+ * as `AccountMenu` does from a top bar; only the trigger differs. Like the
+ * menu, it reads no profile: `@name` and the generated picture.
  */
 export function UserSidebarNavFooter({ onProfile, children }: Props = {}) {
     const { isMobile } = useSidebar();
     const { data: user, isPending: isPendingUser } = useCurrentUser();
     useOneAccountInEveryTab();
-    const { data: profile } = useProfile(user);
-    const displayName = profile?.profile?.displayName?.trim();
 
     return (
         <SidebarMenu>
@@ -60,18 +58,9 @@ export function UserSidebarNavFooter({ onProfile, children }: Props = {}) {
                                 {isPendingUser ? (
                                     <Skeleton className="h-4 w-32" />
                                 ) : (
-                                    <>
-                                        <span className="truncate font-medium">
-                                            {user
-                                                ? displayName || user
-                                                : "Guest"}
-                                        </span>
-                                        {user && displayName && (
-                                            <span className="text-muted-foreground truncate font-mono text-[11px]">
-                                                @{user}
-                                            </span>
-                                        )}
-                                    </>
+                                    <span className="truncate font-medium">
+                                        {user ? `@${user}` : "Guest"}
+                                    </span>
                                 )}
                             </div>
                             <ChevronsUpDown className="ml-auto size-4" />

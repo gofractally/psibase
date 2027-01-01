@@ -18,7 +18,6 @@ import { useTheme } from "@shared/components/theme-provider";
 import { useConnectAccount } from "@shared/hooks/use-connect-account";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useLogout } from "@shared/hooks/use-logout";
-import { useProfile } from "@shared/hooks/use-profile";
 import {
     signOutHere,
     switchHere,
@@ -65,13 +64,15 @@ interface Props {
  * given on its way) is common-lib's `account`, as in every app: the menu
  * has no copy of it.
  *
+ * WHO IS SIGNED IN is drawn with no profile: `@name`, and the generated
+ * picture (`Avatar` with no picture handed in). THE MENU READS NO PROFILE
+ * and asks nobody for one: no display name, no uploaded picture.
+ *
  * Render it inside a DropdownMenuContent. `AccountMenu` (top bar) and
  * `UserSidebarNavFooter` (sidebar) are the two triggers that do.
  */
 export const AccountMenuItems = ({ onProfile, children }: Props) => {
     const { data: user } = useCurrentUser();
-    const { data: profile } = useProfile(user);
-    const displayName = profile?.profile?.displayName?.trim();
 
     const { mutateAsync: logout } = useLogout();
     const { mutateAsync: connect } = useConnectAccount({
@@ -101,14 +102,20 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                         </span>
                     )}
                     <div className="grid min-w-0 leading-tight">
-                        <span className="truncate text-sm font-semibold">
-                            {user ? displayName || user : "Guest"}
-                        </span>
-                        <span className="text-muted-foreground truncate font-mono text-[11px]">
-                            {user
-                                ? `@${user}`
-                                : "No account chosen for this app"}
-                        </span>
+                        {user ? (
+                            <span className="truncate font-mono text-sm font-semibold">
+                                @{user}
+                            </span>
+                        ) : (
+                            <>
+                                <span className="truncate text-sm font-semibold">
+                                    Guest
+                                </span>
+                                <span className="text-muted-foreground truncate font-mono text-[11px]">
+                                    No account chosen for this app
+                                </span>
+                            </>
+                        )}
                     </div>
                 </div>
             </DropdownMenuLabel>
