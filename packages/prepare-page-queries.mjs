@@ -85,7 +85,7 @@ for (const name of made) {
 }
 for (const name of fs.readdirSync(outDir)) {
     if (!GENERATED.test(name) || made.includes(name)) continue;
-    fs.rmSync(path.join(outDir, name));
+    fs.rmSync(path.join(outDir, name), { force: true });
     console.log(`removed ${path.relative(process.cwd(), path.join(outDir, name))}: its query file is gone`);
 }
 fs.rmSync(scratch, { recursive: true, force: true });
