@@ -4,8 +4,9 @@
     python3 -I tools/direct-graphql/test_check.py
 
 Each test makes its tree and its list in a folder of its own (tempfile.mkdtemp) and removes that folder
-when it ends. Nothing of the real tree is read: what the real tree holds is the check's own run
-(ctest `direct-graphql-check`).
+when it ends. No source of the real tree is read: what the real tree holds is the check's own run
+(ctest `direct-graphql-check`). One test reads the list beside the check, and that file alone, to hold
+the check's CEILING to its totals.
 """
 import contextlib
 import importlib.util
@@ -124,6 +125,12 @@ class Check(unittest.TestCase):
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             status = check.main([self.tree] + (["--known", self.known] if known else []) + list(more))
         return status, said.getvalue()
+
+    def own_list_is(self, file, ceiling):
+        """Makes `file` the list beside the check, and `ceiling` its ceiling, until the test ends."""
+        self.addCleanup(setattr, check, "OWN_LIST", check.OWN_LIST)
+        self.addCleanup(setattr, check, "CEILING", check.CEILING)
+        check.OWN_LIST, check.CEILING = file, ceiling
 
     def holds(self, *more):
         status, said = self.run_check(*more)
@@ -511,14 +518,13 @@ class Check(unittest.TestCase):
         self.assertEqual(
             check.judge(found, known, {check.PAGES: 1, check.PLUGINS: 0, check.DOORS: 0}),
             ["the list totals 2 of pages that ask /graphql themselves: more than the check's CEILING of 1, and the list only shrinks"])
+        self.assertEqual(
+            check.judge(found, known, {check.PAGES: 3, check.PLUGINS: 0, check.DOORS: 0}),
+            ["the list totals 2 of pages that ask /graphql themselves: fewer than the check's CEILING of 3: lower CEILING to 2 in the same change"])
 
     def test_the_ceiling_is_of_the_list_beside_the_check_and_of_no_other(self):
-        # The list beside the check is this tree's, and the ceiling its first totals: both made small here.
-        own, ceiling = check.OWN_LIST, check.CEILING
-        self.addCleanup(setattr, check, "OWN_LIST", own)
-        self.addCleanup(setattr, check, "CEILING", ceiling)
-        check.OWN_LIST = self.known
-        check.CEILING = {check.PAGES: 2, check.PLUGINS: 2, check.DOORS: 1}
+        # The list beside the check is this tree's, and the ceiling its totals: both made small here.
+        self.own_list_is(self.known, {check.PAGES: 2, check.PLUGINS: 2, check.DOORS: 1})
         status, said = self.run_check(known=False)
         self.assertEqual(status, 0, said)
         self.assertIn("only shrink: within the check's CEILING; NOT CHECKED AGAINST A BASE (no --base)", said)
@@ -537,6 +543,59 @@ class Check(unittest.TestCase):
         status, said = self.run_check("--known", other, known=False)
         self.assertEqual(status, 0, said)
         self.assertIn("only shrink: NO CEILING (it is of the check's own list, and --known gave another); NOT CHECKED AGAINST A BASE (no --base)", said)
+
+    def test_a_list_under_the_ceiling_fails_until_the_ceiling_is_lowered(self):
+        self.own_list_is(self.known, {check.PAGES: 2, check.PLUGINS: 2, check.DOORS: 1})
+        self.assertEqual(self.run_check(known=False)[0], 0)
+        # A place goes, and its line with it: the list totals fewer than the ceiling says.
+        without = KNOWN.replace("%s 1\n" % PAGE, "")
+        self.put(PAGE, "export const names = () => [];\n")
+        self.listed(without)
+        status, said = self.run_check(known=False)
+        self.assertEqual(status, 1, said)
+        self.assertIn("1 thing(s) break", said)
+        self.assertIn("the list totals 1 of pages that ask /graphql themselves: fewer than the check's CEILING of 2: lower CEILING to 1 in the same change", said)
+        # The ceiling lowered as the sentence says: it holds.
+        check.CEILING = {check.PAGES: 1, check.PLUGINS: 2, check.DOORS: 1}
+        status, said = self.run_check(known=False)
+        self.assertEqual(status, 0, said)
+        # So the place cannot come back later, here or in another file, with the list raised for it.
+        self.put("packages/user/Shop/ui/src/prices.ts", ONE_MORE_FETCH)
+        self.listed(without + "packages/user/Shop/ui/src/prices.ts 1\n")
+        status, said = self.run_check(known=False)
+        self.assertEqual(status, 1, said)
+        self.assertIn("1 thing(s) break", said)
+        self.assertIn("the list totals 2 of pages that ask /graphql themselves: more than the check's CEILING of 1, and the list only shrinks", said)
+
+    def test_the_ceiling_is_the_totals_of_the_list_beside_the_check(self):
+        # The list of the real tree, and no source of it: the three numbers are the list's, no more and no fewer.
+        listed = check.totals(check.read_known(check.OWN_LIST))
+        self.assertEqual(sorted(listed), sorted(check.GROUPS))
+        self.assertEqual(check.CEILING, listed)
+
+    def test_a_swap_inside_a_group_passes_the_ceiling_and_only_a_base_refuses_it(self):
+        # WHAT THE CEILING DOES NOT HOLD. One place out of one file and a new one in another file of the
+        # same group, the list changed with them: the group totals what it did.
+        self.own_list_is(self.known, {check.PAGES: 2, check.PLUGINS: 2, check.DOORS: 1})
+        older = os.path.join(self.folder, "older.txt")
+        self.listed(KNOWN, older)
+        new = "packages/user/Shop/ui/src/prices.ts"
+        self.put(PAGE, "export const names = () => [];\n")
+        self.put(new, ONE_MORE_FETCH)
+        self.listed(KNOWN.replace("%s 1\n" % PAGE, "%s 1\n" % new))
+        status, said = self.run_check(known=False)
+        self.assertEqual(status, 0, said)
+        self.assertIn("only shrink: within the check's CEILING; NOT CHECKED AGAINST A BASE (no --base)", said)
+        status, said = self.run_check("--base", older, known=False)
+        self.assertEqual(status, 1, said)
+        self.assertIn("1 thing(s) break", said)
+        self.assertIn(new + " was added to the list: it is not in the base's list, and the list only shrinks", said)
+        # One place out and another in, in the SAME file: its count is what it was, and no base sees it.
+        self.put(new, "export {};\n")
+        self.put(PAGE, ONE_MORE_FETCH)
+        self.listed(KNOWN)
+        status, said = self.run_check("--base", older, known=False)
+        self.assertEqual(status, 0, said)
 
     def test_an_empty_list_lists_every_place_of_a_tree(self):
         self.listed("")

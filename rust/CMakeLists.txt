@@ -153,8 +153,13 @@ set_tests_properties(client-state-audit client-state-audit-unit PROPERTIES TIMEO
 # asks `/graphql` itself, of a plugin that sends GraphQL text and of a
 # host's door for a plugin's read is held to the list beside the check: a
 # file has exactly the count its line says, and a file without a line has
-# none. It reads the tracked sources, so it needs no build; it does not
-# follow a value or a call, and its README says what that leaves unseen.
+# none. The list's totals are the numbers of CEILING in the check, so no
+# group's total goes up unless the check changes. This entry gives the
+# check no older list: a place out of one file and a new one in another
+# file of the same group passes here, and only --base refuses that (the
+# README's "Only shrink"). It reads the tracked sources, so it needs no
+# build; it does not follow a value or a call, and its README says what
+# that leaves unseen.
 # -unit is the check's own tests, on small source trees it makes.
 add_test(
     NAME direct-graphql-check

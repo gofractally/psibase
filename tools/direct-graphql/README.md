@@ -160,21 +160,46 @@ services behind them publish a PQL schema, and the list only shrinks here too.
 - A file without a line has none.
 - A line for a file the check does not read fails.
 
-When a place goes, lower its line in the same change, and delete a line that reaches none. The check
-says what the line becomes.
+When a place goes, lower its line in the same change, and delete a line that reaches none; then
+lower the group's number in `CEILING` by as many. The check says what the line becomes, and then
+what the number becomes.
 
 ## Only shrink
 
-- **The ceiling.** `CEILING` in the check holds the totals of the first list, a group at a time. The
-  list may not total more in any group. Raising a number is a change to the check. It is the ceiling of
-  the list beside the check, and is not applied to another list given with `--known`.
-- **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
-  fails. To hold a change to the list it started from:
+Two things hold the list to what it was: the ceiling, always, and a base, when one is given.
 
-  ```sh
-  git show <base>:tools/direct-graphql/known.txt > older.txt
-  python3 -I tools/check-direct-graphql.py . --base older.txt
-  ```
+**The ceiling.** `CEILING` in the check holds three numbers, a group's total each, and they are the
+totals of the list beside the check. For each group there are three cases:
+
+| The list's total of a group | The check |
+| --- | --- |
+| more than its number in `CEILING` | fails: `more than the check's CEILING of N, and the list only shrinks` |
+| fewer than its number | fails: `lower CEILING to N in the same change` |
+| the same | holds |
+
+So the three numbers always say what the list totals, a place that went cannot come back under an
+old ceiling, and no group's total goes up unless its number in the check goes up. Raising a number
+is a change to the check, and is reviewed as one. It is the ceiling of the list beside the check,
+and is not applied to another list given with `--known`.
+
+**`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
+fails. To hold a change to the list it started from:
+
+```sh
+git show <base>:tools/direct-graphql/known.txt > older.txt
+python3 -I tools/check-direct-graphql.py . --base older.txt
+```
+
+**What is not held.** The build's test `direct-graphql-check` gives no base: it has no older list to
+give. The check's last lines say so each time (`NOT CHECKED AGAINST A BASE`). Without a base:
+
+- **A swap inside one group passes.** One place out of one file and a new place in another file of
+  the same group, with the list changed for both, leaves the group's total what it was. The ceiling
+  does not see it. A base does: the new file's line `was added to the list`. Whoever lands a change
+  that touches the list runs the two lines above.
+- **A swap inside one file passes always**, with a base too. One place out and another in leaves the
+  file's count what it was. The list holds a number a file, and does not know one place from
+  another.
 
 `--write-known FILE` writes the list the tree would hold to, with its headings; nothing is judged then.
 The first list was written so.

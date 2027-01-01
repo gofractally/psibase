@@ -18,10 +18,11 @@ checkout, every file under it where it is not. It counts, a file at a time, in t
             ends at `/graphql`
 
 and holds the counts to the list: a file has exactly the count its line says (more fails; fewer fails
-too, until the list is lowered); a file without a line has none; the list's totals are within CEILING
-below (the list beside the check: a list given with --known is another tree's, and has no ceiling
-here), and within --base FILE (an older list) when one is given. It prints the table and the totals,
-and exits 0 when the rule holds, 1 when it does not, 2 on an argument or a list it cannot read.
+too, until the list is lowered); a file without a line has none; the list's totals are the numbers of
+CEILING below, no more and no fewer (the list beside the check: a list given with --known is another
+tree's, and has no ceiling here), and within --base FILE (an older list) when one is given. It prints
+the table and the totals, and exits 0 when the rule holds, 1 when it does not, 2 on an argument or a
+list it cannot read.
 --write-known FILE writes the list the tree would hold to (nothing is judged then). --places prints
 every counted line.
 
@@ -69,8 +70,11 @@ SAID = {
     ],
 }
 
-# THE CEILING ("only shrink"): the totals of the first list, a group at a time. The list may not total
-# more than this in any group. Changing these numbers is a change to the check, and is reviewed as one.
+# THE CEILING ("only shrink"): the totals of the list beside the check, a group at a time, and always
+# the same numbers as that list's. A list that totals more in a group fails: a place was added. One
+# that totals fewer fails too, until the number here is lowered in the same change: so a place that
+# went cannot come back under an old ceiling, and no group's total goes up unless a number on the line
+# below goes up. Raising one is a change to the check, and is reviewed as one.
 # It is the ceiling of OWN_LIST, the list beside the check, and of no other: a list given with --known
 # is another tree's.
 CEILING = {PAGES: 42, PLUGINS: 47, DOORS: 5}
@@ -432,7 +436,8 @@ def judge(found, known, ceiling=None, base=None, also=NOTHING_MORE):
     """What breaks the result rule, as sentences; none when it holds.
 
     found: {path: [(line, what)]}. known, base: {path: count} (base None: not checked against a base).
-    ceiling: {group: total} the list must be within. also: what the switches added to what is read."""
+    ceiling: {group: total} the list's totals must be, no more and no fewer. also: what the switches
+    added to what is read."""
     broken = []
 
     def lines_of(path):
@@ -451,9 +456,13 @@ def judge(found, known, ceiling=None, base=None, also=NOTHING_MORE):
                 path, has, listed, "its line becomes `%s %d`" % (path, has) if has else "delete its line"))
     if ceiling is not None:
         for group, total in totals(known, also).items():
-            if total > ceiling.get(group, 0):
+            limit = ceiling.get(group, 0)
+            if total > limit:
                 broken.append("the list totals %d of %s: more than the check's CEILING of %d, and the list only shrinks" % (
-                    total, TITLE[group], ceiling.get(group, 0)))
+                    total, TITLE[group], limit))
+            elif total < limit:
+                broken.append("the list totals %d of %s: fewer than the check's CEILING of %d: lower CEILING to %d in the same change" % (
+                    total, TITLE[group], limit, total))
     if base is not None:
         for path, count in sorted(known.items()):
             if path not in base:
