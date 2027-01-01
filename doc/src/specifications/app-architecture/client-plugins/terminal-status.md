@@ -280,7 +280,9 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   `rust/psicl/src/tui.rs`): every terminal then has a turn and acts on what that run
   brought, also a terminal whose turn was before. So too after a pass of a broker process
   in which a terminal's session ended (`serve_on` in `rust/psicl/src/brokerd.rs`): the
-  terminals that stay have a turn for what its leaving brought. That is one step: after
+  terminals that stay have a turn for what its leaving brought. And a turn in which a
+  terminal ended a request undecided counts as one whose run brought something, also
+  where no caller waited for that request (`App::undecided`). That is one step: after
   turns that carried nothing the step waits as before. Past 200 with no turn in between,
   the browser host hands each further one over 50 ms later.
   (14) It asks in the same three ways whether a subscription ends the row and the count

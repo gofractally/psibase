@@ -693,11 +693,30 @@ impl App {
         self.carried |= driver.burst().carried;
     }
 
+    /// THIS TERMINAL ENDS A REQUEST UNDECIDED
+    /// ([`Driver::presentation_undecided`]), AND THAT COUNTS AS SOMETHING
+    /// CARRIED, whatever the burst after it carries. The end is for
+    /// every terminal: one that shows the app's view for the request is
+    /// told on a list its own turn reads, and where no caller waited for
+    /// the request in the broker the burst after the end carries
+    /// nothing. A terminal whose turn was before would then show a
+    /// request that is over until something else comes. So the loop that
+    /// steps for this terminal gives the next step no time to wait
+    /// ([`App::carried`]), and every terminal has a turn. ONE SUCH STEP,
+    /// as for a burst: the mark is the same, and each turn says it anew.
+    fn undecided(&mut self, driver: &mut Driver, app: &str, request: &str) {
+        driver.presentation_undecided(app, request);
+        self.carried = true;
+        self.carry(driver);
+    }
+
     /// WHETHER A BURST THIS TERMINAL CARRIED SINCE ITS LAST TURN BEGAN
-    /// CARRIED ANYTHING. BOTH LOOPS THAT STEP FOR A TERMINAL ASK THIS, as
-    /// they ask [`App::presentation_queued`], and give the driver's next
-    /// step no time to wait where it is so: every terminal then has a
-    /// turn in which it acts on what such a burst brought. Without it
+    /// CARRIED ANYTHING (a request this terminal ended undecided since
+    /// then counts as that: [`App::undecided`]). BOTH LOOPS THAT STEP
+    /// FOR A TERMINAL ASK THIS, as they ask
+    /// [`App::presentation_queued`], and give the driver's next step no
+    /// time to wait where it is so: every terminal then has a turn in
+    /// which it acts on what such a burst brought. Without it
     /// that lies until something else comes: the burst carried it to its
     /// end, so the driver's step finds nothing to carry and waits. ONE
     /// SUCH STEP: the turn after it says anew whether it carried
@@ -848,8 +867,7 @@ impl App {
                 .contains(&(presentation.app.clone(), presentation.request.clone()))
             {
                 // The user walked away from this one: it waits in its app.
-                driver.presentation_undecided(&presentation.app, &presentation.request);
-                self.carry(driver);
+                self.undecided(driver, &presentation.app, &presentation.request);
                 continue;
             }
             // One at a time: an earlier one that was not decided is over.
@@ -872,8 +890,7 @@ impl App {
                         presentation.app
                     ));
                     self.front = back;
-                    driver.presentation_undecided(&presentation.app, &presentation.request);
-                    self.carry(driver);
+                    self.undecided(driver, &presentation.app, &presentation.request);
                 }
             }
         }
@@ -924,8 +941,7 @@ impl App {
             while self.left.len() > LEFT_MOST {
                 self.left.pop_front();
             }
-            driver.presentation_undecided(&presentation.app, &presentation.request);
-            self.carry(driver);
+            self.undecided(driver, &presentation.app, &presentation.request);
         }
     }
 
@@ -4624,8 +4640,15 @@ mod tests {
     fn at_two_terminals_of_an_app_that_has_the_person_decide(
         name: &str,
     ) -> (Driver, crate::driver::tests::OwnHome, [App; 2], [Fake; 2]) {
+        at_two_terminals_of(name, presents_and_refuses(Default::default()))
+    }
+
+    /// The same two terminals, with `plugin` as the app's plugin, played.
+    fn at_two_terminals_of(
+        name: &str,
+        plugin: Box<dyn psibase_broker::ModuleIo>,
+    ) -> (Driver, crate::driver::tests::OwnHome, [App; 2], [Fake; 2]) {
         let (mut driver, _plugin, home) = a_driver(name, true);
-        let plugin = presents_and_refuses(Default::default());
         assert!(driver.broker.add_plugin(ASKS, plugin));
         let views = [Fake::default(), Fake::default()];
         let listed = vec!["shop".to_string(), ASKS.to_string()];
@@ -4930,6 +4953,74 @@ mod tests {
         assert_eq!(
             (ended, shown(&two), two.front.as_deref(), waits),
             (vec![refused("r1")], Some(r1()), Some(ASKS), Vec::new())
+        );
+    }
+
+    /// THE APP'S PLUGIN AS ONE THAT HAS ITS VIEW PRESENTED AND GOES ON
+    /// SERVING, played: asked for a decision by its name (`decide`) it
+    /// has the app's view presented for that request, and says nothing
+    /// to its caller yet. NO CALLER WAITS FOR THE REQUEST IN THE BROKER:
+    /// the asking is open at the plugin, and the broker keeps none for
+    /// the presentation.
+    fn presents_and_goes_on_serving() -> Box<dyn psibase_broker::ModuleIo> {
+        use crate::driver::tests::{to_the_host, Acting};
+        use psibase_client_plugin::envelope::Envelope;
+        let mut number = 0u64;
+        Box::new(Acting::of(move |instance, heard: &Envelope| {
+            if heard.in_reply_to.is_some() || heard.method != "decide" {
+                return vec![];
+            }
+            number += 1;
+            let (request,) = psio::from_pssz::<(String,)>(&heard.body).unwrap();
+            let arguments = psio::to_pssz(&("decide".to_string(), request));
+            let serving = Some(heard.request);
+            vec![to_the_host(instance, serving, number, "present", arguments)]
+        }))
+    }
+
+    /// A TURN THAT ENDS A REQUEST NO CALLER WAITS FOR IS ONE THAT CARRIED
+    /// SOMETHING. Terminal 1 shows the app's view for `r1`; its plugin
+    /// goes on serving the asking and has refused nobody. Terminal 2's
+    /// view asks for `r1` too, and terminal 2 has nothing to show the
+    /// app's view with. A PASS OF THE LOOP, each terminal's turn in
+    /// their order: terminal 1's turn finds nothing; terminal 2's takes
+    /// the presentation and ends it undecided, for every terminal. No
+    /// caller waited for it, so the burst after that end carries nothing;
+    /// terminal 1 was told directly, and its turn was before. TERMINAL 2
+    /// SAYS THAT ITS TURN CARRIED SOMETHING, so the loop gives the next
+    /// step no time to wait. THE NEXT PASS: terminal 1 no longer shows
+    /// the view and its person is in `shop`; and no turn of that pass
+    /// says that it carried anything.
+    ///
+    /// FAULTS CAUGHT: a turn that ends a request saying only what its
+    /// bursts carried (terminal 1 shows the view of a request that is
+    /// over until something else comes); what a turn said kept past the
+    /// next turn (the loop's step waits for nothing again and again).
+    #[tokio::test]
+    async fn a_turn_that_ends_a_request_no_caller_waits_for_is_one_that_carried_something() {
+        let plugin = presents_and_goes_on_serving();
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of("tui-ends-unwaited", plugin);
+        two.open.retain(|open| open != ASKS);
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        one.settle(&mut driver);
+        let shows = shown(&one);
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        // A PASS OF THE LOOP.
+        one.after(&mut driver).await;
+        two.after(&mut driver).await;
+        let pass = (shown(&one), one.carried(), two.carried());
+        // THE NEXT PASS.
+        one.after(&mut driver).await;
+        two.after(&mut driver).await;
+        let next = (shown(&one), one.front.clone(), one.carried(), two.carried());
+        assert_eq!(
+            (shows, pass, next),
+            (
+                Some(r1()),
+                (Some(r1()), false, true),
+                (None, Some("shop".to_string()), false, false)
+            )
         );
     }
 
