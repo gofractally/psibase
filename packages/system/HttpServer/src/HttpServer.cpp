@@ -113,6 +113,25 @@ namespace SystemService
                           .contentType = "application/json",
                           .body        = std::vector(msg.begin(), msg.end())};
       }
+
+      template <typename T, typename Tables>
+      struct TableNumber;
+      template <typename T, DbId Db, typename... Ts>
+      struct TableNumber<T, DbTables<Db, Ts...>>
+          : boost::mp11::mp_find<boost::mp11::mp_list<Ts...>, T>
+      {
+      };
+
+      bool frozenByOwner(AccountNumber account)
+      {
+         UniqueKvHandle base{psibase::kvOpen(DbId::service, std::span<const char>{}, KvMode::read)};
+         AccountTable   rows{static_cast<KvHandle>(base),
+                             psibase::tablePrefix(Accounts::service,
+                                                  TableNumber<AccountTable, Accounts::Tables>::value),
+                             KvMode::read};
+         auto row = rows.getIndex<0>().get(account);
+         return row && (row->state & Account::ownerFrozen);
+      }
    }  // namespace
 
    void HttpServer::registerServer(AccountNumber server)
@@ -127,6 +146,8 @@ namespace SystemService
 
    std::optional<AccountNumber> HttpServer::getServer(AccountNumber service)
    {
+      if (frozenByOwner(service))
+         return std::nullopt;
       if (auto row = Tables{getReceiver(), KvMode::read}.open<RegServTable>().get(service))
          return row->server;
       return std::nullopt;
@@ -208,6 +229,23 @@ namespace SystemService
                           .contentType = "text/plain",
                           .body        = std::vector(words.begin(), words.end()),
                           .headers     = std::move(headers)};
+      }
+
+      // SAFETY: nothing is served as an account its owner froze, by
+      // whichever address a request came. This refusal is asked ahead of
+      // the account's redirect, its registered server, `sites` and its
+      // published folder, which a freeze leaves as they were set, and
+      // `getServer` names no server for it. The status stays 404: on that
+      // status alone a host of client plugins lets go of the account's plugin.
+      std::optional<HttpReply> frozenAddressRefusal(AccountNumber account)
+      {
+         if (!frozenByOwner(account))
+            return std::nullopt;
+         auto reply = plainRefusal(HttpStatus::notFound,
+                                   registeredName(account) +
+                                       " is frozen by its owner: its address answers nothing");
+         reply.headers.push_back({"Cache-Control", "no-store"});
+         return reply;
       }
 
       // A reply to a request that reached its service through another app's
@@ -673,6 +711,8 @@ namespace SystemService
 
       // WHO ANSWERS A REQUEST TO `<account>.<host>`, in this order:
       //
+      //   0. this service alone, for an account its owner froze
+      //      (frozenAddressRefusal), ahead of the account's redirect too;
       //   1. the server the account registered (registerServer). Its
       //      answer is sent with its own headers;
       //   2. the `sites` service: where there is no registered server, or
@@ -1244,6 +1284,12 @@ namespace SystemService
          return;
       }
 
+      if (auto refusal = frozenAddressRefusal(*service_opt))
+      {
+         sendReplyImpl(HttpServer::service, sock, std::move(*refusal));
+         return;
+      }
+
       // If the subdomain has a redirect set, that takes precedence
       if (auto dest = getRedirect(*service_opt))
       {
@@ -1500,10 +1546,23 @@ namespace SystemService
             notFound();
             return;
          }
+         auto refusedAsFrozen = [&](AccountNumber account)
+         {
+            auto refusal = frozenAddressRefusal(account);
+            if (refusal)
+               sendReplyImpl(HttpServer::service, sock, std::move(*refusal), Via::proxy);
+            return refusal.has_value();
+         };
+         if (refusedAsFrozen(other))
+            return;
          // A service that only redirects (the home page's name) is asked
          // where it is served.
          if (auto dest = getRedirect(other))
+         {
             other = *dest;
+            if (refusedAsFrozen(other))
+               return;
+         }
          req.headers.push_back(
              {std::string{http_detail::viaHeader}, registeredName(*service_opt)});
          req.target = std::move(path);
@@ -1678,6 +1737,8 @@ namespace SystemService
       if (service_opt)
       {
          if (auto refusal = refusedBetweenHosts(req, root, *service_opt))
+            return refusal;
+         if (auto refusal = frozenAddressRefusal(*service_opt))
             return refusal;
       }
       if (!service_opt || service_opt->subaccount() || getRedirect(*service_opt))

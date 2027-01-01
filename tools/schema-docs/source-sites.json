@@ -256,7 +256,7 @@
   "service": "accounts",
   "what": "the event's record and its bit (C++): bit 3; it names the account and carries nothing else",
   "path": "packages/system/Accounts/include/services/system/Accounts.hpp",
-  "line": 108,
+  "line": 111,
   "symbol": "struct AuthSeqMoved",
   "before": 14
  },

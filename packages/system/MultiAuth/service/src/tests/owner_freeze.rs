@@ -9,6 +9,7 @@
 //! own (`accounts::freeze`, which only that service's account sends); a
 //! FREEZE here is the owner's.
 
+use super::frozen_address::{answers_nothing, get};
 use super::owner::{
     as_owner, auth_service_of, module_of, no_claim, owned_by, owner_key, owner_of, take_owner,
 };
@@ -20,7 +21,8 @@ use super::queries::data;
 use super::*;
 use crate::Invite;
 use psibase::services::accounts::{Owner, HELD, OWNER_FROZEN, REQUEST_CANCELLED};
-use psibase::services::setcode;
+use psibase::services::{ipfs, setcode};
+use std::collections::HashSet;
 
 /// What a send as an account its owner froze is refused with.
 fn frozen(account: AccountNumber) -> String {
@@ -28,12 +30,12 @@ fn frozen(account: AccountNumber) -> String {
 }
 
 /// `account` freezes itself: an action of its owner's.
-fn freeze(account: AccountNumber) -> Action {
+pub(super) fn freeze(account: AccountNumber) -> Action {
     accounts::Wrapper::pack_from(account).ownerFreeze()
 }
 
 /// Whether `account` is frozen, as anybody reads it.
-fn is_frozen(chain: &Chain, account: AccountNumber) -> bool {
+pub(super) fn is_frozen(chain: &Chain, account: AccountNumber) -> bool {
     accounts::Wrapper::push_from(chain, ASKER)
         .recoveryOf(account)
         .get()
@@ -946,45 +948,26 @@ fn the_code_an_account_ran_acts_until_the_freezes_transaction_ends(
     Ok(())
 }
 
-// WHAT A CHAIN DOES TODAY, NOT A RULE TO KEEP: A FROZEN ACCOUNT IS STILL
-// GIVEN A CODE ENTRY ON A CONSENT FROM BEFORE THE FREEZE. This test pins
-// an open gap so that it is seen, and the step that closes the gap turns
-// it.
-//
-// Beside its code row an account has a row of further code entries.
-// `setcode::setEntry` writes it and tells the accounts service nothing,
-// and `setcode` keeps a consent to an entry (`authEntry`) until its
-// transaction ends, as it keeps a consent to code. Alice's owner's key
-// consents through the entry to an entry that names the hash of code
-// which is stored and runs for another account; her owner freezes her;
-// carol sets the entry; all in one transaction, and it is taken. Alice is
-// frozen and her row of entries holds the entry.
-//
-// The part that IS a rule: no code runs from it. She has no code row, and
-// a call of her finds nothing to run. And after the freeze's transaction
-// nobody writes an entry of hers: carol's next `setEntry` finds no
-// consent.
-//
-// The gap: the entry of the kind `SITE_KIND`, which this one is, names
-// the folder the file store serves at the account's address, its pages
-// and its client plugin. It is one of the words about its own address
-// that a freeze leaves (a redirect, a registered server, `sites`, this
-// entry), and the freeze does not read it: the same entry is written
-// through the owner's entry right ahead of the freeze. What is wanted is
-// that a frozen account's address answers with none of them. The next
-// step puts that rule in the one place where requests are served (the
-// http service answers for a frozen account's address before it looks at
-// a redirect, a server, `sites` or a folder); whoever builds it makes
-// this test say that what the entry names is served no more.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
-fn today_a_frozen_account_is_still_given_a_code_entry_on_a_consent_from_before_the_freeze(
+fn the_folder_a_code_entry_names_is_not_served_at_a_frozen_accounts_address(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let ([_, _, c, _], owner) = alice_and_her_owner(&chain);
-    let stored = chain
-        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(DEFINER))
-        .unwrap()
-        .expect("the test service runs code");
+    let plan = SitePlan::new(
+        ALICE,
+        vec![(
+            "/index.html".to_string(),
+            b"<p>put up after the freeze</p>".to_vec(),
+        )],
+    )
+    .unwrap();
+    let folder: Checksum256 = plan.id.digest.into();
+    let nothing = HashSet::new();
+    let mut uploaded = plan.chunk_actions(CAROL, &nothing);
+    uploaded.extend(plan.structure_actions(CAROL, &nothing));
+    for action in uploaded {
+        ok(push(&chain, vec![action], &[&c]));
+    }
     let entries = || {
         chain
             .kv_get::<CodeEntriesRow, _>(CodeEntriesRow::DB, &code_entries_key(ALICE))
@@ -1002,10 +985,11 @@ fn today_a_frozen_account_is_still_given_a_code_entry_on_a_consent_from_before_t
             as_owner(setcode::Wrapper::pack_from(ALICE).authEntry(
                 ALICE,
                 SITE_KIND,
-                stored.codeHash.clone(),
+                folder.clone(),
             )),
             as_owner(freeze(ALICE)),
-            entry(CAROL, &stored.codeHash),
+            entry(CAROL, &folder),
+            ipfs::Wrapper::pack_from(CAROL).followEntry(ALICE),
         ],
         &[&owner, &c],
     ));
@@ -1015,10 +999,14 @@ fn today_a_frozen_account_is_still_given_a_code_entry_on_a_consent_from_before_t
         account: ALICE,
         entries: vec![CodeEntry {
             kind: SITE_KIND,
-            hash: stored.codeHash.clone(),
+            hash: folder.clone(),
         }],
     };
     assert_eq!(entries(), Some(written.clone()));
+
+    answers_nothing(&get(&chain, ALICE, "/"), ALICE);
+    answers_nothing(&get(&chain, ALICE, "/index.html"), ALICE);
+
     assert_eq!(chain.code_hash_of(ALICE), None);
     refused(
         push(&chain, vec![by_its_code(ALICE, mint(ALICE, 981))], &[]),
