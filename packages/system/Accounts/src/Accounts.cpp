@@ -73,7 +73,25 @@
 //   action of an owner's entry: by what `Transact::callFrame` answers,
 //   asked in the service's outermost running action alone (the Rust
 //   library's `psibase_service::call_frame`; a form that lets itself be
-//   entered again must answer a deeper call with neither).
+//   entered again must answer a deeper call with neither). A request's
+//   times are a block's own (32 bits of seconds), and `due` and the count
+//   of requests are never wrapped: the action that would take either past
+//   its end is refused. A hold marks a request that has no mark, and a
+//   release moves the due time of one that has; `changeOwner` refuses a
+//   held account and a frozen one itself, where no authority is asked
+//   too (a chain's boot).
+// - the owner's freeze: the action `ownerFreeze`, taken only as the action
+//   of the sender's own owner's entry, sets bit 2 of `state` and ends each
+//   pending request (`requestEnded` with `how` 1); the history event
+//   `ownerFroze` and the UI event `OwnerFroze` (bit 8). It is refused
+//   while the account runs code (its code row names code). `decider`
+//   answers `accounts` for a frozen account as for a held one,
+//   `checkAuthSys` and `ownerAuth` refuse it (a held account first), and
+//   `recoveryOf` answers `frozen` from the bit. `unfreeze` clears bit 0
+//   and no other bit. No action clears bit 2.
+//   doc/consensus/vectors/owner-change.json is the least this form is held
+//   to for the two items above: its cases, step by step, with the owner's
+//   row as bytes.
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 

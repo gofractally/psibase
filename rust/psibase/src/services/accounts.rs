@@ -22,7 +22,8 @@ pub struct Account {
     pub fullName: u128,
     /// Bit 0 ([`HELD`]): the account is held by administration. Bit 1
     /// ([`ACTS_AS_PRIMARY`]): the sub-account acts as its primary
-    /// account. The other bits are reserved and 0.
+    /// account. Bit 2 ([`OWNER_FROZEN`]): the account's owner froze it.
+    /// The other bits are reserved and 0.
     pub state: u8,
 }
 
@@ -83,6 +84,17 @@ pub const HELD: u8 = 1;
 /// Whoever then speaks for such a primary takes the bits back itself:
 /// every one by `signOut`, one by `setActAs` with `false`.
 pub const ACTS_AS_PRIMARY: u8 = 2;
+
+/// The bit of [`Account::state`] that says the account's owner froze it
+/// (`ownerFreeze`). While it is set nothing is sent as the account, by
+/// its auth service or through its owner's entry: `decider` answers
+/// `accounts` for it, as for an account that is held, and `ownerAuth`
+/// refuses it. A frozen account runs no code: one that runs code is not
+/// frozen, and giving an account code is a send as the account. Reading
+/// stays open, as under [`HELD`]. No action clears the bit: not the
+/// owner's, not the auth service's, and not `unfreeze`, which releases
+/// the hold of administration and nothing else.
+pub const OWNER_FROZEN: u8 = 4;
 
 /// Who owns an account. One kind so far: a key. A later kind is one more
 /// variant after the last, which leaves the packed form of a key as it
@@ -235,8 +247,8 @@ pub enum NewAccountMode {
 pub const OWNER_CHANGED: u8 = 2;
 
 /// The terms an account's owner is changed and recovered under, as
-/// `recoveryOf` answers them. The delays are in seconds. Every account has
-/// the terms [`Recovery::of`] gives.
+/// `recoveryOf` answers them. The delays are in seconds. Every name is
+/// answered the terms [`Recovery::of`] gives, one that is no account too.
 #[derive(
     Debug,
     Clone,
@@ -258,11 +270,14 @@ pub struct Recovery {
     pub noticeDelay: u32,
     /// The same for an account under its owner's freeze.
     pub frozenNoticeDelay: u32,
+    /// The account's owner froze it (`ownerFreeze`). Read from the
+    /// account's state ([`OWNER_FROZEN`]) when `recoveryOf` answers.
+    pub frozen: bool,
 }
 
 impl Recovery {
-    /// The terms of an account that has set none: no partner, and 7, 30
-    /// and 90 days.
+    /// The terms of an account that has set none and is not frozen: no
+    /// partner, and 7, 30 and 90 days.
     pub fn of(account: AccountNumber) -> Self {
         const DAY: u32 = 24 * 60 * 60;
         Recovery {
@@ -271,6 +286,7 @@ impl Recovery {
             changeDelay: 7 * DAY,
             noticeDelay: 30 * DAY,
             frozenNoticeDelay: 90 * DAY,
+            frozen: false,
         }
     }
 }
@@ -302,14 +318,14 @@ pub struct Request {
     pub kind: u8,
     pub newOwner: Owner,
     /// The block time from which `settle` takes the request.
-    pub due: crate::TimePointSec,
+    pub due: crate::TimePointSec32,
     /// The key `newOwner` names has signed for it: the transaction that
     /// made the request, or one with `acceptOwner` for it.
     pub accepted: bool,
     /// Set while the account is held: the block time at which it was
     /// held. No request is settled then, and at the release `due` moves
     /// out by the time the hold lasted.
-    pub heldAt: Option<crate::TimePointSec>,
+    pub heldAt: Option<crate::TimePointSec32>,
 }
 
 /// `how` of `requestEnded`: the request was settled and is in force.
@@ -395,7 +411,8 @@ mod service {
     }
 
     /// Whether a transaction that carries `claims` acts as the owner of
-    /// `account`: it returns if the account is not held, has a key as
+    /// `account`: it returns if the account is neither held nor frozen
+    /// by its owner ([`OWNER_FROZEN`](super::OWNER_FROZEN)), has a key as
     /// its owner, and that key is among `claims` with the same 32 bytes
     /// of its checker's code hash and the same bytes of the key. It
     /// aborts otherwise, with the reason in words. `transact` asks it
@@ -422,7 +439,10 @@ mod service {
     /// on.
     ///
     /// Aborts where the account has a change of owner pending: the owner
-    /// cancels that one first (`cancelRequest`).
+    /// cancels that one first (`cancelRequest`). Aborts where the
+    /// account is held or frozen by its owner, where it has had every
+    /// id a request can have, and where the due time is past the last
+    /// time a block can have: neither number is wrapped.
     #[action]
     fn changeOwner(newOwner: Owner) -> u32 {
         unimplemented!()
@@ -470,13 +490,17 @@ mod service {
     /// gap it puts them in the transaction that settles, AFTER `settle`:
     /// an owner's entry is judged when its turn comes, and the first
     /// action of a transaction before any of it runs, so `settle` goes
-    /// first.
+    /// first. Where somebody settled first, that transaction is refused
+    /// at its first action (the account has no such request) and all of
+    /// it is undone: the new owner then sends its entries alone.
     #[action]
     fn settle(target: AccountNumber, id: u32) {
         unimplemented!()
     }
 
-    /// The terms `account` is changed and recovered under.
+    /// The terms `account` is changed and recovered under, and whether
+    /// its owner froze it. Answered for any name: one that is no account
+    /// has the terms of an account that has set none.
     #[action]
     fn recoveryOf(account: AccountNumber) -> Recovery {
         unimplemented!()
@@ -486,6 +510,40 @@ mod service {
     /// cancelled, in the order of their ids.
     #[action]
     fn requestsOf(account: AccountNumber) -> Vec<Request> {
+        unimplemented!()
+    }
+
+    /// The owner of the sender freezes the account. Sent through
+    /// `transact::asOwner` and refused on any other send: the account's
+    /// auth service cannot freeze it.
+    ///
+    /// REFUSED WHILE THE ACCOUNT RUNS CODE. Code is called, not sent as
+    /// the account, so no freeze stops it: whoever held a key of the
+    /// account before could have given it code that sends what its
+    /// caller names, and would go on acting as the frozen account by
+    /// calling that code. The owner removes the code through the entry
+    /// ahead of the freeze, in one transaction (`setcode::setCode` with
+    /// no code). In this order: it refuses a send that is not the
+    /// owner's entry; then an account that runs code; then an account
+    /// that has no owner.
+    ///
+    /// Sets [`OWNER_FROZEN`](super::OWNER_FROZEN) in the account's row,
+    /// ends each request of the account (`requestEnded` with
+    /// `REQUEST_CANCELLED`) and emits `ownerFroze`. From here on nothing
+    /// is sent as the account, by its auth service or through its
+    /// owner's entry, so no request is made for it and nothing gives it
+    /// code: the freeze closes the account to whoever holds a copy of a
+    /// key of it. Sign-ins made before go on reading: the freeze leaves
+    /// the account's auth service and `authSequence` as they were (the
+    /// removal of code ahead of it moves that number, as every change of
+    /// an account's code does). The row of each sub-account is left too:
+    /// one that had the leave to act as the account is refused as every
+    /// other send as it is.
+    ///
+    /// NO ACTION UNDOES IT. What the owner could undo, a copy of the
+    /// owner's key could undo too.
+    #[action]
+    fn ownerFreeze() {
         unimplemented!()
     }
 
@@ -548,8 +606,9 @@ mod service {
     }
 
     /// Who decides what may be done as the account: its auth service,
-    /// or `accounts` itself while the account is held (`HELD`). Every
-    /// service that asks another account's auth service for a decision
+    /// or `accounts` itself while the account is held (`HELD`) or frozen
+    /// by its owner (`OWNER_FROZEN`). Every service that asks another
+    /// account's auth service for a decision
     /// (`checkAuthSys`, `isAuthSys`, `isRejectSys`, `getDlgsSys`) asks
     /// the service this names.
     ///
@@ -600,8 +659,8 @@ mod service {
     /// made before go on reading. The sender must be `accounts`.
     ///
     /// The time to a request's due time does not run while its account
-    /// is held: each [`Request`](super::Request) of the account is
-    /// marked with this block's time (`heldAt`).
+    /// is held: each [`Request`](super::Request) of the account that has
+    /// no mark is marked with this block's time (`heldAt`).
     ///
     /// Aborts if an account does not exist.
     #[action]
@@ -611,17 +670,21 @@ mod service {
 
     /// Releases each account that is held: clears `HELD` and emits
     /// `unfroze`. The sender must be `accounts`. The due time of each
-    /// [`Request`](super::Request) of the account moves out by the time
-    /// the hold lasted.
+    /// [`Request`](super::Request) of the account that has a mark moves
+    /// out by the time the hold lasted, and the release aborts where
+    /// that is past the last time a block can have. It clears `HELD`
+    /// and no other bit: an account its owner froze
+    /// ([`OWNER_FROZEN`](super::OWNER_FROZEN)) is frozen after the
+    /// release as it was before.
     #[action]
     fn unfreeze(accounts: Vec<AccountNumber>, memo: Option<String>) {
         unimplemented!()
     }
 
     /// The auth interface, as `accounts` answers it for an account that
-    /// is held (see `decider`): no. Asked by `transact`,
-    /// which refuses the action on a no, it aborts with the reason in
-    /// words; any other asker is answered `false`.
+    /// is held or frozen by its owner (see `decider`): no. Asked by
+    /// `transact`, which refuses the action on a no, it aborts with the
+    /// reason in words; any other asker is answered `false`.
     #[action]
     fn checkAuthSys(
         flags: u32,
@@ -914,7 +977,7 @@ mod service {
     /// event of the same members (`RequestMade`, bit 5;
     /// `RequestAccepted`, bit 6; `RequestEnded`, bit 7).
     #[event(history)]
-    fn requestMade(account: AccountNumber, id: u32, kind: u8, due: crate::TimePointSec) {}
+    fn requestMade(account: AccountNumber, id: u32, kind: u8, due: crate::TimePointSec32) {}
 
     /// The key the request names as the new owner accepted it.
     #[event(history)]
@@ -924,6 +987,12 @@ mod service {
     /// `REQUEST_CANCELLED`.
     #[event(history)]
     fn requestEnded(account: AccountNumber, id: u32, how: u8) {}
+
+    /// The owner of `account` froze it (`ownerFreeze`). The service says
+    /// the same to the account alone in a UI event of the same member
+    /// (`OwnerFroze`, bit 8).
+    #[event(history)]
+    fn ownerFroze(account: AccountNumber) {}
 }
 
 #[test]

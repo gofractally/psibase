@@ -383,8 +383,10 @@ the owner of its sender, and returns what it returns.
 - It is an action of the account, and `action` is sent as the same account.
 - Transact does not ask the account's auth service about it. It asks the accounts service
   (`accounts::ownerAuth`) with the transaction's claims, which refuses unless the account is
-  not held, has an owner, and the owner's claim is among them: the same 32 bytes of the hash
-  of its checker's code, and the same key.
+  not held, is not frozen by its owner, has an owner, and the owner's claim is among them:
+  the same 32 bytes of the hash of its checker's code, and the same key. So the owner's key
+  runs nothing through the entry of an account its owner froze
+  ([accounts](accounts.md#an-accounts-owner), "The owner's freeze").
 - It is refused wherever a service calls it: through `runAs`, inside another `asOwner`, and
   from a service's own code. Only an action that a transaction lists is an owner's entry.
 - Every other action of the same transaction is checked as ever: an owner's entry lets

@@ -7447,6 +7447,649 @@ fn a_change_of_owner_ends_nothing_but_the_old_owners_entry() {
     }
 }
 
+/// One action by itself, as [`by_itself`] runs it, in a block of this
+/// time.
+fn by_itself_at(chain: &mut Chain, at: i64, act: Action) -> Result<Vec<u8>, String> {
+    let bc = chain.block_at(at);
+    bc.call_start_block().unwrap();
+    chain.act_in(bc, DbMode::transaction(), packed_empty(act))
+}
+
+/// An account's row of owners as it lies in the database of `accounts`
+/// (table 2), read without the service
+fn stored_owner_row(chain: &Chain, id: AccountNumber) -> Option<Vec<u8>> {
+    let key = psio::to_key(&(account("accounts"), 2u16, 0u8, id));
+    chain
+        .block()
+        .db
+        .kv_get_raw(DbId::Service, &key)
+        .unwrap()
+        .map(|row| row.to_vec())
+}
+
+/// An account's row of owners put as it lies, in a block `transact`
+/// begins: `now` is the time of that block
+fn put_owner_row_started(chain: &mut Chain, now: &mut i64, id: AccountNumber, row: &[u8]) {
+    let key = psio::to_key(&(account("accounts"), 2u16, 0u8, id));
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let session = bc.db.start_write(chain.writer.clone()).unwrap();
+    bc.db.kv_put_raw(DbId::Service, &key, row).unwrap();
+    session.commit().unwrap();
+    chain.finish(bc);
+    *now = seconds(status(chain).head.unwrap().header.time);
+}
+
+/// AT A CHAIN'S BOOT NO AUTHORITY IS ASKED, and an owner's entry
+/// (`transact::asOwner`) runs for whoever sends it: `transact` does not put
+/// `accounts::ownerAuth` before it. So an action of the owner is reached
+/// there by what `ownerAuth` refuses in every block after the boot, and two
+/// of those refusals are the action's own:
+///
+/// `changeOwner` for an account that is HELD. A request made under a hold
+/// would carry no mark of the hold, and its time would run through it.
+///
+/// `changeOwner` for an account its owner FROZE, here in the boot itself.
+/// A freeze ends every request, and a request made after it would be
+/// settled a week on: the owner of a frozen account would change.
+///
+/// `changeOwner` and `ownerFreeze` for an account that has NO OWNER, in
+/// words.
+///
+/// The account beside them, which has an owner and is neither held nor
+/// frozen, shows the road: its `changeOwner` is taken in the boot, in a
+/// transaction that carries no claim at all.
+#[test]
+fn at_a_boot_the_owners_actions_refuse_a_hold_a_freeze_and_a_missing_owner() {
+    use psibase::services::accounts::{Owner, Request};
+    const WEEK: i64 = 7 * 24 * 60 * 60;
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let (owner, next) = (k1_key(110), k1_key(111));
+    let claim_of = |key: &Key| Claim {
+        verifier: k1,
+        rawData: key.spki.clone().into(),
+    };
+    let as_owner = |act: Action| {
+        let sender = act.sender.to_string();
+        action(&sender, "transact", "asOwner", psio::to_pssz(&(act,)))
+    };
+    let asks = |name: &str| {
+        as_owner(action(
+            name,
+            "accounts",
+            "changeOwner",
+            psio::to_pssz(&(Owner::Key(claim_of(&next)),)),
+        ))
+    };
+    let freezes =
+        |name: &str| as_owner(action(name, "accounts", "ownerFreeze", psio::to_pssz(&())));
+
+    let mut chain = Chain::with_services(
+        "boot-owners-entry",
+        transact_wasm(),
+        true,
+        Vec::new(),
+        |bc| {
+            let run = |actions: Vec<Action>, keys: &[&Key]| {
+                let boot = Tapos {
+                    expiration: TimePointSec::from_ticks(3),
+                    claimBudget: budget_for(keys.len()),
+                    ..Default::default()
+                };
+                let trx = signed_naming(k1, &Default::default(), boot, actions, keys);
+                let (_, result) = bc.push_transaction(trx, true, true);
+                result.map_err(|e| e.what())
+            };
+            let made = |name: &str| {
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account(name),
+                        account("auth-any"),
+                        NewAccountMode::RequireNew,
+                    )),
+                )
+            };
+            let takes = |name: &str| {
+                action(
+                    name,
+                    "accounts",
+                    "claimOwner",
+                    psio::to_pssz(&(claim_of(&owner),)),
+                )
+            };
+            let holds = action(
+                "accounts",
+                "accounts",
+                "freeze",
+                psio::to_pssz(&(vec![account("keptback")], None::<String>)),
+            );
+            assert_eq!(
+                run(
+                    vec![
+                        action("accounts", "accounts", "init", Vec::new()),
+                        action("setcode", "setcode", "init", Vec::new()),
+                        made("keptback"),
+                        made("icedover"),
+                        made("ownerless"),
+                        made("freehold"),
+                    ],
+                    &[]
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                run(
+                    vec![
+                        takes("keptback"),
+                        takes("icedover"),
+                        takes("freehold"),
+                        holds,
+                        freezes("icedover"),
+                    ],
+                    &[&owner]
+                ),
+                Ok(())
+            );
+
+            let held = run(vec![asks("keptback")], &[]);
+            assert!(
+                held.as_ref()
+                    .is_err_and(|words| words.contains("keptback is held")),
+                "{held:?}"
+            );
+            let frozen = run(vec![asks("icedover")], &[]);
+            assert!(
+                frozen
+                    .as_ref()
+                    .is_err_and(|words| words.contains("icedover is frozen by its owner")),
+                "{frozen:?}"
+            );
+            for sent in [asks("ownerless"), freezes("ownerless")] {
+                let refused = run(vec![sent], &[]);
+                assert!(
+                    refused.as_ref().is_err_and(|words| words
+                        .contains("ownerless has no owner: nothing is done as its owner")),
+                    "{refused:?}"
+                );
+            }
+            assert_eq!(run(vec![asks("freehold")], &[]), Ok(()));
+            assert_eq!(
+                run(
+                    vec![action("transact", "transact", "finishBoot", Vec::new())],
+                    &[]
+                ),
+                Ok(())
+            );
+        },
+    );
+
+    let born = seconds(status(&chain).head.unwrap().header.time);
+    let mut now = born;
+    let mut pending = |name: &str| -> Vec<Request> {
+        let asked = action(
+            "freehold",
+            "accounts",
+            "requestsOf",
+            psio::to_pssz(&(account(name),)),
+        );
+        psio::from_pssz(&by_itself(&mut chain, &mut now, asked).unwrap()).unwrap()
+    };
+    assert_eq!(pending("keptback"), Vec::new());
+    assert_eq!(pending("icedover"), Vec::new());
+    assert_eq!(pending("ownerless"), Vec::new());
+    assert_eq!(
+        pending("freehold"),
+        vec![Request {
+            account: account("freehold"),
+            id: 1,
+            kind: 0,
+            newOwner: Owner::Key(claim_of(&next)),
+            due: psibase::block_time_from_seconds(born + WEEK).unwrap(),
+            accepted: false,
+            heldAt: None,
+        }]
+    );
+    assert!(is_held_row(&chain, "keptback"));
+    assert!(!is_held_row(&chain, "freehold"));
+    assert_eq!(
+        stored_account_row(&chain, account("icedover"))
+            .unwrap()
+            .state,
+        psibase::services::accounts::OWNER_FROZEN
+    );
+}
+
+/// Whether the account's row, as it lies, has the bit of a hold
+fn is_held_row(chain: &Chain, name: &str) -> bool {
+    let row = stored_account_row(chain, account(name)).unwrap();
+    row.state & psibase::services::accounts::HELD != 0
+}
+
+/// THE MARK OF A HOLD HAS A DIRECTION. A hold marks each request of the
+/// account that has no mark with the time of the hold, and a release moves
+/// the due time of each request that has a mark by the time since the mark
+/// and takes the mark away. Neither does the other's part, whatever state
+/// the rows are in:
+///
+/// `unmarked` is held and its request has no mark (no action leaves that
+/// state: the rows are put as they lie). The release leaves the request
+/// exactly as it is. It does not mark it.
+///
+/// `markedup` is not held and its request has a mark. The hold leaves the
+/// mark as it is, and the release moves the due time by the whole time
+/// since that mark.
+#[test]
+fn a_hold_marks_what_has_no_mark_and_a_release_moves_what_has_one() {
+    use psibase::services::accounts::{Owner, Request};
+    const WEEK: i64 = 7 * 24 * 60 * 60;
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let (owner, next) = (k1_key(112), k1_key(113));
+    let claim_of = |key: &Key| Claim {
+        verifier: k1,
+        rawData: key.spki.clone().into(),
+    };
+    let time = |seconds: i64| psibase::block_time_from_seconds(seconds).unwrap();
+    let request = |name: &str, due: i64, held_at: Option<i64>| Request {
+        account: account(name),
+        id: 1,
+        kind: 0,
+        newOwner: Owner::Key(claim_of(&next)),
+        due: time(due),
+        accepted: true,
+        heldAt: held_at.map(&time),
+    };
+    let row = |name: &str, due: i64, held_at: Option<i64>| {
+        psio::to_pssz(&(
+            account(name),
+            1u64,
+            Owner::Key(claim_of(&owner)),
+            1u32,
+            vec![request(name, due, held_at)],
+        ))
+    };
+    let holds = |name: &str, on: bool| {
+        action(
+            "accounts",
+            "accounts",
+            if on { "freeze" } else { "unfreeze" },
+            psio::to_pssz(&(vec![account(name)], None::<String>)),
+        )
+    };
+    let pending = |chain: &mut Chain, now: &mut i64, name: &str| -> Vec<Request> {
+        let asked = action(
+            "unmarked",
+            "accounts",
+            "requestsOf",
+            psio::to_pssz(&(account(name),)),
+        );
+        psio::from_pssz(&by_itself(chain, now, asked).unwrap()).unwrap()
+    };
+
+    let (mut chain, mut now) = multi_chain("owner-marks", Vec::new());
+    for name in ["unmarked", "markedup"] {
+        plain_account(&mut chain, &mut now, name);
+    }
+
+    // HELD, WITH A REQUEST THAT HAS NO MARK
+    assert_eq!(
+        by_itself(&mut chain, &mut now, holds("unmarked", true)),
+        Ok(Vec::new())
+    );
+    let due = now + WEEK;
+    put_owner_row_started(
+        &mut chain,
+        &mut now,
+        account("unmarked"),
+        &row("unmarked", due, None),
+    );
+    let released = now + 1000;
+    assert_eq!(
+        by_itself_at(&mut chain, released, holds("unmarked", false)),
+        Ok(Vec::new())
+    );
+    now = released;
+    assert!(!is_held_row(&chain, "unmarked"));
+    assert_eq!(
+        pending(&mut chain, &mut now, "unmarked"),
+        vec![request("unmarked", due, None)]
+    );
+
+    // NOT HELD, WITH A REQUEST THAT HAS A MARK
+    let marked = now;
+    put_owner_row_started(
+        &mut chain,
+        &mut now,
+        account("markedup"),
+        &row("markedup", due, Some(marked)),
+    );
+    let held = now + 1000;
+    assert_eq!(
+        by_itself_at(&mut chain, held, holds("markedup", true)),
+        Ok(Vec::new())
+    );
+    now = held;
+    assert!(is_held_row(&chain, "markedup"));
+    assert_eq!(
+        pending(&mut chain, &mut now, "markedup"),
+        vec![request("markedup", due, Some(marked))]
+    );
+    let released = now + 1000;
+    assert_eq!(
+        by_itself_at(&mut chain, released, holds("markedup", false)),
+        Ok(Vec::new())
+    );
+    now = released;
+    assert_eq!(
+        pending(&mut chain, &mut now, "markedup"),
+        vec![request("markedup", due + (released - marked), None)]
+    );
+}
+
+/// A REQUEST'S NUMBER IS GIVEN ONCE, AND THE COUNT IS NEVER WRAPPED. An
+/// account's requests are counted from 1 in 32 bits. The row of an account
+/// is put as it lies with the count one short of its end: the next request
+/// takes the last number, and after it `changeOwner` is refused in words
+/// and the row is what it was. The count is not started again at 0.
+#[test]
+fn a_requests_number_is_never_given_twice() {
+    use psibase::services::accounts::Owner;
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let (owner, next) = (k1_key(114), k1_key(115));
+    let claim_of = |key: &Key| Claim {
+        verifier: k1,
+        rawData: key.spki.clone().into(),
+    };
+    let as_owner = |act: Action| action("counted1", "transact", "asOwner", psio::to_pssz(&(act,)));
+    let asks = || {
+        as_owner(action(
+            "counted1",
+            "accounts",
+            "changeOwner",
+            psio::to_pssz(&(Owner::Key(claim_of(&next)),)),
+        ))
+    };
+    let (mut chain, mut now) = multi_chain("owner-count", Vec::new());
+    let mut nonce = 0u32;
+    let counted = account("counted1");
+    plain_account(&mut chain, &mut now, "counted1");
+    let takes = action(
+        "counted1",
+        "accounts",
+        "claimOwner",
+        psio::to_pssz(&(claim_of(&owner),)),
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, k1, takes, &[&owner]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    let row_with = |requests: u32| {
+        psio::to_pssz(&(
+            counted,
+            1u64,
+            Owner::Key(claim_of(&owner)),
+            requests,
+            Vec::<psibase::services::accounts::Request>::new(),
+        ))
+    };
+    assert_eq!(stored_owner_row(&chain, counted), Some(row_with(0)));
+    put_owner_row_started(&mut chain, &mut now, counted, &row_with(u32::MAX - 1));
+
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, k1, asks(), &[&owner]),
+        (Ok(()), Ok(psio::to_pssz(&u32::MAX)))
+    );
+    let cancels = as_owner(action(
+        "counted1",
+        "accounts",
+        "cancelRequest",
+        psio::to_pssz(&(u32::MAX,)),
+    ));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, k1, cancels, &[&owner]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(stored_owner_row(&chain, counted), Some(row_with(u32::MAX)));
+
+    let (proofs, again) = run_naming(&mut chain, &mut now, &mut nonce, k1, asks(), &[&owner]);
+    assert_eq!(proofs, Ok(()));
+    assert!(
+        again
+            .as_ref()
+            .is_err_and(|words| words
+                .contains("counted1 has had every request a request's number can count")),
+        "{again:?}"
+    );
+    assert_eq!(stored_owner_row(&chain, counted), Some(row_with(u32::MAX)));
+}
+
+/// A DUE TIME IS NEVER WRAPPED. A request's due time is a block's time, 32
+/// bits of seconds, and a release moves it out by what the hold lasted. The
+/// row of a held account is put as it lies, with a marked request that is
+/// due ten seconds before the last time there is. Its release, a thousand
+/// seconds after the mark, is refused in words, and the account and the row
+/// are what they were. The due time is not started again near 0.
+#[test]
+fn a_due_time_is_never_moved_past_the_last_time() {
+    use psibase::services::accounts::{Owner, Request};
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let (owner, next) = (k1_key(124), k1_key(125));
+    let claim_of = |key: &Key| Claim {
+        verifier: k1,
+        rawData: key.spki.clone().into(),
+    };
+    let lastdue = account("lastdue1");
+    let holds = |on: bool| {
+        action(
+            "accounts",
+            "accounts",
+            if on { "freeze" } else { "unfreeze" },
+            psio::to_pssz(&(vec![lastdue], None::<String>)),
+        )
+    };
+    let (mut chain, mut now) = multi_chain("owner-last-time", Vec::new());
+    plain_account(&mut chain, &mut now, "lastdue1");
+    assert_eq!(by_itself(&mut chain, &mut now, holds(true)), Ok(Vec::new()));
+    let marked = now;
+    let row = psio::to_pssz(&(
+        lastdue,
+        1u64,
+        Owner::Key(claim_of(&owner)),
+        1u32,
+        vec![Request {
+            account: lastdue,
+            id: 1,
+            kind: 0,
+            newOwner: Owner::Key(claim_of(&next)),
+            due: psibase::block_time_from_seconds(i64::from(u32::MAX) - 10).unwrap(),
+            accepted: true,
+            heldAt: psibase::block_time_from_seconds(marked),
+        }],
+    ));
+    put_owner_row_started(&mut chain, &mut now, lastdue, &row);
+
+    let released = by_itself_at(&mut chain, marked + 1000, holds(false));
+    assert!(
+        released
+            .as_ref()
+            .is_err_and(|words| words
+                .contains("a request's due time is past the last time a block can have")),
+        "{released:?}"
+    );
+    assert!(is_held_row(&chain, "lastdue1"));
+    assert_eq!(stored_owner_row(&chain, lastdue), Some(row));
+}
+
+/// THE OWNER'S FREEZE CLOSES THE ROAD OF A SUB-ACCOUNT THAT ACTS AS THE
+/// ACCOUNT. A primary account under `auth-sig`, with an owner's key, gave
+/// its sub-account `+2` the bit by which what the sub-account sends is run
+/// as the primary (`setActAs`). The owner freezes the primary
+/// (`transact::asOwner` of `accounts::ownerFreeze`, signed by the owner's
+/// key alone).
+///
+/// Before the freeze what the sub-account sends is run as the primary.
+/// After it that send is refused, in `transact`'s words for a primary whose
+/// auth service does not let the sub-account act: the accounts service
+/// decides for a frozen account, and it lets nobody. The sub-account's row
+/// is what it was, bit and number, and so are the auth service and the
+/// number of the primary's row: the freeze writes one bit of the primary's
+/// `state`. The primary's own key sends nothing as it either.
+#[test]
+fn a_sub_account_that_acts_as_a_frozen_account_sends_nothing_as_it() {
+    use psibase::services::accounts::OWNER_FROZEN;
+    const FROZEN: &str = "steward1 is frozen by its owner: nothing can be done as it";
+    const NOT_BY_THE_SUB: &str =
+        "the primary's auth service does not let a sub-account do this as the primary";
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let (mut chain, mut now) = multi_chain(
+        "owner-freeze-sub",
+        vec![
+            ("who", 0, tells_its_sender()),
+            ("policy", 0, policy("canActAsSys", 1, None)),
+        ],
+    );
+    let mut nonce = 0u32;
+    plain_account(&mut chain, &mut now, "passerby");
+    let (primary, sub) = (account("steward1"), account("steward1+2"));
+    let (its_own, owner) = (k1_key(116), k1_key(117));
+    let seen = |by: AccountNumber| by.value.to_le_bytes().to_vec();
+    let tell = |sender: &str| action(sender, "who", "tell", Vec::new());
+    let as_owner = |act: Action| action("steward1", "transact", "asOwner", psio::to_pssz(&(act,)));
+    let row_of = |chain: &Chain, id: AccountNumber| {
+        let row = stored_account_row(chain, id).unwrap();
+        (row.authService, row.authSequence, row.state)
+    };
+    let decider = |chain: &mut Chain, now: &mut i64| {
+        let asked = action(
+            "passerby",
+            "accounts",
+            "decider",
+            psio::to_pssz(&(primary,)),
+        );
+        by_itself(chain, now, asked)
+    };
+
+    sig_account(&mut chain, &mut now, "steward1", &its_own.spki);
+    let takes = action(
+        "steward1",
+        "accounts",
+        "claimOwner",
+        psio::to_pssz(&(Claim {
+            verifier: k1,
+            rawData: owner.spki.clone().into(),
+        },)),
+    );
+    let made = action(
+        "steward1",
+        "accounts",
+        "newAccount",
+        psio::to_pssz(&(sub, account("policy"), NewAccountMode::RequireNew)),
+    );
+    for (sent, keys, answer) in [
+        (takes, vec![&its_own, &owner], Vec::new()),
+        (made, vec![&its_own], psio::to_pssz(&true)),
+    ] {
+        assert_eq!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, sent, &keys),
+            (Ok(()), Ok(answer))
+        );
+    }
+    let given = stored_account_row(&chain, sub).unwrap().authSequence;
+    let lets = action(
+        "steward1",
+        "accounts",
+        "setActAs",
+        psio::to_pssz(&(sub, true, account("policy"), given)),
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, k1, lets, &[&its_own]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    let (before, subs_before) = (row_of(&chain, primary), row_of(&chain, sub));
+    assert_eq!((before.0, before.2), (account("auth-sig"), 0));
+    assert_eq!(subs_before.2, 2);
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            k1,
+            tell("steward1+2"),
+            &[]
+        ),
+        (Ok(()), Ok(seen(primary)))
+    );
+    assert_eq!(
+        decider(&mut chain, &mut now),
+        Ok(psio::to_pssz(&account("auth-sig")))
+    );
+
+    // THE FREEZE
+    let freezes = as_owner(action(
+        "steward1",
+        "accounts",
+        "ownerFreeze",
+        psio::to_pssz(&()),
+    ));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, k1, freezes, &[&owner]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(row_of(&chain, primary), (before.0, before.1, OWNER_FROZEN));
+    assert_eq!(row_of(&chain, sub), subs_before);
+    assert_eq!(
+        decider(&mut chain, &mut now),
+        Ok(psio::to_pssz(&account("accounts")))
+    );
+
+    let (_, by_the_sub) = run_naming(
+        &mut chain,
+        &mut now,
+        &mut nonce,
+        k1,
+        tell("steward1+2"),
+        &[],
+    );
+    assert!(
+        by_the_sub
+            .as_ref()
+            .is_err_and(|words| words.contains(NOT_BY_THE_SUB)),
+        "{by_the_sub:?}"
+    );
+    let (_, by_its_own) = run_naming(
+        &mut chain,
+        &mut now,
+        &mut nonce,
+        k1,
+        tell("steward1"),
+        &[&its_own],
+    );
+    assert!(
+        by_its_own
+            .as_ref()
+            .is_err_and(|words| words.contains(FROZEN)),
+        "{by_its_own:?}"
+    );
+    let (_, by_the_owner) = run_naming(
+        &mut chain,
+        &mut now,
+        &mut nonce,
+        k1,
+        as_owner(tell("steward1")),
+        &[&owner],
+    );
+    assert!(
+        by_the_owner
+            .as_ref()
+            .is_err_and(|words| words.contains(FROZEN)),
+        "{by_the_owner:?}"
+    );
+    assert_eq!(row_of(&chain, primary), (before.0, before.1, OWNER_FROZEN));
+    assert_eq!(row_of(&chain, sub), subs_before);
+}
+
 /// EVERY CASE OF THE VECTOR FILE'S `setActAsByOwner`
 /// (doc/consensus/vectors/sub-accounts.json), on the stored modules of
 /// `accounts`, `transact` and `auth-sig`: THE OWNER'S ENTRY IS NO WAY ROUND

@@ -1326,9 +1326,9 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 // Waits for the C++ declaration of accounts to have decider, the five
 // actions of the auth interface, the four of an account's owner, the six
 // of a change of owner (acceptOwner, cancelRequest, changeOwner,
-// recoveryOf, requestsOf, settle), and codeChanged, getSub, setActAs and
-// setSubName (gofractally/psibase#3612), and for the C++ declaration of
-// transact to have asOwner and callFrame (the
+// recoveryOf, requestsOf, settle), ownerFreeze, and codeChanged, getSub,
+// setActAs and setSubName (gofractally/psibase#3612), and for the C++
+// declaration of transact to have asOwner and callFrame (the
 // Rust services have them first: the TODO(cpp-catch-up) blocks at the top
 // of Accounts.cpp and Transact.cpp), for the C++
 // declaration of setcode to have authEntry and setEntry
@@ -1338,7 +1338,7 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 // setCard, takeKey, vote and withdraw (gofractally/psibase#2484: the Rust
 // service has them first).
 // Remove this mark when the test passes: a pass is red.
-#[should_panic(expected = "differences: 33\n\
+#[should_panic(expected = "differences: 34\n\
     accounts::acceptOwner: in the view, not in C++\n\
     accounts::canAuthUserSys: in the view, not in C++\n\
     accounts::cancelRequest: in the view, not in C++\n\
@@ -1353,6 +1353,7 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
     accounts::isRejectSys: in the view, not in C++\n\
     accounts::newOwned: in the view, not in C++\n\
     accounts::ownerAuth: in the view, not in C++\n\
+    accounts::ownerFreeze: in the view, not in C++\n\
     accounts::ownerOf: in the view, not in C++\n\
     accounts::recoveryOf: in the view, not in C++\n\
     accounts::requestsOf: in the view, not in C++\n\
