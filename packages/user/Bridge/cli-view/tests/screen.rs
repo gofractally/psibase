@@ -1633,9 +1633,11 @@ fn a_link_whose_transfer_is_not_among_those_listed_leaves_nothing_marked() {
         played.screen
     );
     // AND THE VIEW SAYS SO: the link is kept, and its transfer is not
-    // one of those listed.
+    // one of those listed. The line of keys names the arrows, and no key
+    // of a row.
     assert_eq!(played.green, KEPT_NOT_LISTED);
     assert_eq!(played.red, "");
+    assert_eq!(played.hint, RECEIVED_KEYS_NO_ROW);
     // Enter takes nothing and receives nothing; nor do v and f act.
     played.key("Enter");
     played.key("v");
@@ -2574,6 +2576,12 @@ const RECEIVED_KEYS: &str = "Enter take or receive   l open a link   p address  
 const RECEIVED_KEYS_MORE: &str = "Enter take or receive   m more   l open a link   p address   v cancel   f forget   r read again   Esc back";
 const TOKENS_KEYS: &str = "↑↓ a token   b send it back   r read again   Esc back";
 const TOKENS_KEYS_MORE: &str = "↑↓ a token   b send it back   m more   r read again   Esc back";
+/// The same two lines WHERE NOTHING IS MARKED: the arrows, which mark a
+/// row again, and no key of a row.
+const RECEIVED_KEYS_NO_ROW: &str = "↑↓ a row   l open a link   r read again   Esc back";
+const RECEIVED_KEYS_NO_ROW_MORE: &str =
+    "↑↓ a row   m more   l open a link   r read again   Esc back";
+const TOKENS_KEYS_NO_ROW: &str = "↑↓ a token   m more   r read again   Esc back";
 
 #[test]
 fn a_list_that_goes_on_says_so_in_its_count_and_under_its_heading() {
@@ -3619,6 +3627,109 @@ fn after_a_take_down_marks_the_row_that_took_the_place_and_up_the_one_before() {
     on(&played, 1);
 }
 
+/// WHERE NOTHING IS MARKED THE LINE OF KEYS NAMES THE ARROWS, which mark
+/// a row again, and none of Enter, p, v and f, which do nothing then. By
+/// each road that ends with nothing marked: a take, a receive, a forget,
+/// and a row gone by another's doing.
+#[test]
+fn where_nothing_is_marked_the_line_of_keys_names_the_arrows_and_no_key_of_a_row() {
+    let mut played = Played {
+        deposits: deposits_of(3),
+        waiting: vec![
+            waiting(4, state::READY),
+            waiting(5, state::READY),
+            waiting(6, state::READY),
+        ],
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    let nothing_marked = |played: &Played| {
+        assert_eq!(marked(&played.screen), Vec::<String>::new());
+        assert_eq!(played.hint, RECEIVED_KEYS_NO_ROW);
+    };
+    let on = |played: &Played, what: &str| {
+        let rows = marked(&played.screen);
+        assert!(
+            rows.len() == 1 && rows[0].contains(what),
+            "the mark is on {rows:?}, not on {what}"
+        );
+        assert_eq!(played.hint, RECEIVED_KEYS);
+    };
+    on(&played, "#1");
+    // A TAKE. An arrow marks a row, and the keys of a row are named again.
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", "1")]);
+    nothing_marked(&played);
+    played.key("Down");
+    on(&played, "#2");
+    // A RECEIVE: the first transfer, under the two deposits.
+    played.key("row:2");
+    on(&played, "number 4");
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [said("receive", &format!("{}|4|", there()))]
+    );
+    nothing_marked(&played);
+    // A FORGET.
+    played.key("row:2");
+    on(&played, "number 5");
+    played.key("f");
+    assert_eq!(
+        played.asked(),
+        [said("forget_link", &format!("{}|5", there()))]
+    );
+    nothing_marked(&played);
+    // A ROW GONE BY ANOTHER'S DOING: the last transfer is marked, and is
+    // received elsewhere.
+    played.key("Down");
+    on(&played, "number 6");
+    played.waiting.clear();
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    nothing_marked(&played);
+    // THE LAST ROWS GO: the screen has no row, and the line names no
+    // arrows either.
+    played.key("Up");
+    on(&played, "#3");
+    played.key("Enter");
+    played.key("Up");
+    on(&played, "#2");
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", "3"), said("take", "2")]);
+    assert_eq!(listed(&played.screen, TAKE), Vec::<String>::new());
+    assert_eq!(played.hint, "l open a link   r read again   Esc back");
+}
+
+/// The same where the list goes on: the arrows, and m.
+#[test]
+fn where_nothing_is_marked_and_the_list_goes_on_the_line_names_the_arrows_and_m() {
+    let mut played = Played {
+        deposits: deposits_of(150),
+        ..Default::default()
+    }
+    .open_at(120, 300);
+    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", "1")]);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    assert_eq!(played.hint, RECEIVED_KEYS_NO_ROW_MORE);
+}
+
+/// A SCREEN WITH NO ROW names neither the arrows nor a key of a row.
+#[test]
+fn a_screen_with_no_row_names_no_arrows_and_no_key_of_a_row() {
+    let mut played = Played::default().open();
+    played.key("w");
+    assert_eq!(played.hint, "l open a link   r read again   Esc back");
+    played.key("Esc");
+    played.key("h");
+    assert_eq!(played.hint, "r read again   Esc back");
+    played.key("Esc");
+    played.key("o");
+    assert_eq!(played.hint, "r read again   Esc back");
+}
+
 #[test]
 fn the_screen_is_drawn_at_the_end_of_each_read_while_another_is_out() {
     let mut played = Played {
@@ -4184,15 +4295,19 @@ fn the_mark_of_the_tokens_screen_stays_on_its_token_or_on_none_after_a_read() {
     );
     // The marked token itself is no longer here: nothing is marked, and
     // b opens no form. ↓ marks the token that stands at its place now.
+    assert_eq!(played.hint, TOKENS_KEYS_MORE);
     played.holdings.wrapped.edges.remove(48);
     played.key("r");
     assert_eq!(marked(&played.screen), Vec::<String>::new());
+    // (The line of keys does not name b, which does nothing now.)
+    assert_eq!(played.hint, TOKENS_KEYS_NO_ROW);
     assert!(played.key("b").contains(TOKENS), "{}", played.screen);
     played.key("Down");
     assert_eq!(
         marked(&played.screen),
         ["▸ #51 token 51 at home b send back"]
     );
+    assert_eq!(played.hint, TOKENS_KEYS_MORE);
     // After m, a token past the first hundred is marked; a read shows
     // the first hundred again, and it is not among them: nothing is
     // marked. ↓ marks the last of them (its place is past them).

@@ -220,7 +220,7 @@ struct Ui {
     message: String,
     failed: bool,
     /// The keys the client's line was last told ([`show_hint`]).
-    hint: &'static str,
+    hint: String,
 }
 
 /// A transfer just opened by its link, by what it is: its chain and its
@@ -321,34 +321,63 @@ fn plugin() -> api::api::Proxy<Remote> {
 const MENU_HINT: &str =
     "w arrived and waiting   s send   o sent   h other networks' tokens   Esc leave";
 const SEND_HINT: &str = "Tab the next field   Enter send   Esc back";
-const SENT_HINT: &str =
-    "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
-const WAITING_HINT: &str = "Enter take or receive   l open a link   p address   v cancel   f forget   r read again   Esc back";
 const PROVIDER_HINT: &str =
     "type that network's address (example.org:8443)   Enter keep   Esc cancel";
 const LINK_HINT: &str = "paste the link the sender gave you   Enter open   Esc cancel";
-const HOLDINGS_HINT: &str = "↑↓ a token   b send it back   r read again   Esc back";
-/// The two screens with a list that goes on: the same keys, and `m`,
-/// which brings the list's next rows.
-const WAITING_MORE_HINT: &str = "Enter take or receive   m more   l open a link   p address   v cancel   f forget   r read again   Esc back";
-const HOLDINGS_MORE_HINT: &str = "↑↓ a token   b send it back   m more   r read again   Esc back";
 
-/// The keys of the screen as it is now. `m` is named while the screen's
-/// list goes on and no call for more of it is out, and only then: it
-/// does nothing else.
-fn hint_of(ui: &Ui) -> &'static str {
+/// The keys of the screen as it is now. A KEY IS NAMED ONLY WHERE IT
+/// DOES SOMETHING. `m`: while the screen's list goes on and no call for
+/// more of it is out. The keys of a row (Enter, `p`, `v`, `f`; `t`; `b`):
+/// while a row is marked. WHERE NOTHING IS MARKED (its row was taken,
+/// received or forgotten, or went away; or the transfer just opened or
+/// sent is not shown) they do nothing, and the line names the arrows,
+/// which mark a row again; where the screen has no row, not those either.
+fn hint_of(ui: &Ui) -> String {
     // (The list goes on, and a press of `m` would ask for more of it.)
     let asks = |more: &Option<String>, press: &Press| more.is_some() && *press != Press::Out;
+    // (Each key with whether it is named now, in the line's order.)
+    let line = |keys: &[(bool, &str)]| {
+        let named: Vec<&str> = keys
+            .iter()
+            .filter(|(named, _)| *named)
+            .map(|(_, key)| *key)
+            .collect();
+        named.join("   ")
+    };
     match &ui.mode {
-        Mode::Menu => MENU_HINT,
-        Mode::Send { .. } => SEND_HINT,
-        Mode::Sent(_) => SENT_HINT,
-        Mode::Waiting(_) if asks(&ui.more_deposits, &ui.press_deposits) => WAITING_MORE_HINT,
-        Mode::Waiting(_) => WAITING_HINT,
-        Mode::Link { .. } => LINK_HINT,
-        Mode::Provider { .. } => PROVIDER_HINT,
-        Mode::Holdings(_) if asks(&ui.holdings.more, &ui.holdings.press) => HOLDINGS_MORE_HINT,
-        Mode::Holdings(_) => HOLDINGS_HINT,
+        Mode::Menu => MENU_HINT.to_string(),
+        Mode::Send { .. } => SEND_HINT.to_string(),
+        Mode::Sent(selected) => line(&[
+            (!ui.sent.is_empty(), "↑↓ a transfer"),
+            (
+                *selected < ui.sent.len(),
+                "t take back one that was not received",
+            ),
+            (true, "r read again   Esc back"),
+        ]),
+        Mode::Waiting(selected) => {
+            let rows = before_links(ui) + waiting_rows(ui).len();
+            let marked = *selected < rows;
+            line(&[
+                (marked, "Enter take or receive"),
+                (!marked && rows > 0, "↑↓ a row"),
+                (asks(&ui.more_deposits, &ui.press_deposits), "m more"),
+                (true, "l open a link"),
+                (marked, "p address   v cancel   f forget"),
+                (true, "r read again   Esc back"),
+            ])
+        }
+        Mode::Link { .. } => LINK_HINT.to_string(),
+        Mode::Provider { .. } => PROVIDER_HINT.to_string(),
+        Mode::Holdings(selected) => {
+            let rows = ui.holdings.wrapped.len();
+            line(&[
+                (rows > 0, "↑↓ a token"),
+                (*selected < rows, "b send it back"),
+                (asks(&ui.holdings.more, &ui.holdings.press), "m more"),
+                (true, "r read again   Esc back"),
+            ])
+        }
     }
 }
 
@@ -356,16 +385,16 @@ fn hint_of(ui: &Ui) -> &'static str {
 /// It is sent when a screen is entered (`always`), and again whenever
 /// what it should say has changed without that: a list of the screen
 /// goes on, or no longer does, or a call for more of it goes out or
-/// comes back.
+/// comes back; or a row is marked, or none is any longer.
 fn show_hint(always: bool) {
     let hint = with(|ui| {
         let hint = hint_of(ui);
         let changed = ui.hint != hint;
-        ui.hint = hint;
+        ui.hint.clone_from(&hint);
         (always || changed).then_some(hint)
     });
     if let Some(hint) = hint {
-        term::client().hint(hint.to_string());
+        term::client().hint(hint);
     }
 }
 
