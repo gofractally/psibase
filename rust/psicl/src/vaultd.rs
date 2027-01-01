@@ -1708,6 +1708,7 @@ fn started(home: &Home) -> Result<Start> {
 }
 
 /// What a look at the home's lock came to ([`lock_looked_at`]).
+#[derive(Debug, PartialEq, Eq)]
 enum Look {
     /// The lock was not given because it is held.
     Held,
@@ -1729,7 +1730,7 @@ enum Look {
 /// vault process holds that as long as it serves: it refuses a shared
 /// lock, so the look says "held" of it. Two psicls that look at the same
 /// moment are both given the shared lock, and neither says of the other
-/// that the lock is held. THREE ANSWERS:
+/// that the lock is held. THREE ANSWERS ([`look_of`]):
 ///
 /// - not given because it is held: held;
 /// - given, or no such file (a start makes it, and is given the lock):
@@ -1751,14 +1752,7 @@ enum Look {
 /// by something that is no look, is "not held" to this look and "held" to
 /// every start.)
 fn lock_looked_at(home: &Home) -> Look {
-    match lock_opened_for_a_look(home).map(|file| file.try_lock_shared()) {
-        Ok(Ok(())) => Look::NotHeld,
-        Ok(Err(std::fs::TryLockError::WouldBlock)) => Look::Held,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Look::NotHeld,
-        Ok(Err(std::fs::TryLockError::Error(error))) | Err(error) => {
-            Look::NotKnown(error.to_string())
-        }
-    }
+    look_of(lock_opened_for_a_look(home).map(|file| file.try_lock_shared()))
 }
 
 /// THE OPEN OF THE HOME'S LOCK FOR A LOOK ([`lock_looked_at`], which says
@@ -1769,6 +1763,28 @@ fn lock_opened_for_a_look(home: &Home) -> std::io::Result<std::fs::File> {
         .read(true)
         .write(true)
         .open(home.path(PROCESS_LOCK))
+}
+
+/// WHAT A LOOK COMES TO, FROM THE OUTCOME OF ITS OPEN AND OF ITS ASK
+/// ([`lock_looked_at`], the one maker of `asked` from what the system
+/// gave: the outer result is the open's, the inner one the ask's). FIVE
+/// OUTCOMES, in four arms:
+///
+/// - opened, and the lock given: not held;
+/// - opened, and the lock refused because it is held: held;
+/// - not opened, because there is no such file: not held;
+/// - not opened for another reason, OR OPENED AND THE LOCK REFUSED FOR
+///   ANOTHER REASON THAN THAT IT IS HELD: not known, with the failure in
+///   the system's words.
+fn look_of(asked: std::io::Result<Result<(), std::fs::TryLockError>>) -> Look {
+    match asked {
+        Ok(Ok(())) => Look::NotHeld,
+        Ok(Err(std::fs::TryLockError::WouldBlock)) => Look::Held,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Look::NotHeld,
+        Ok(Err(std::fs::TryLockError::Error(error))) | Err(error) => {
+            Look::NotKnown(error.to_string())
+        }
+    }
 }
 
 /// What a psicl finds that looks for its home's vault process and asks
@@ -7217,6 +7233,46 @@ pub(crate) mod tests {
             lock.read_to_end(&mut Vec::new())
                 .map_err(|error| error.to_string()),
             Ok(0)
+        );
+    }
+
+    /// WHAT A LOOK COMES TO, OUTCOME BY OUTCOME ([`super::look_of`]): the
+    /// five outcomes of the open and of the ask, a row each, laid out as
+    /// the function's four arms. No file and no lock is needed: the
+    /// failures are made here, so their words are this test's own.
+    ///
+    /// THE LAST ROW HAS NO OTHER CASE: an ask that is refused for another
+    /// reason than that the lock is held. The cases with a file play the
+    /// open's failure.
+    /// FAULTS CAUGHT: an ask refused otherwise than "held" taken for a
+    /// lock that is not held; and, planted together and told apart by
+    /// their rows, each of the other four outcomes turned.
+    #[test]
+    fn what_a_look_comes_to_follows_the_outcome_of_its_open_and_of_its_ask() {
+        use super::{look_of, Look};
+        use std::fs::TryLockError;
+        use std::io::{Error, ErrorKind};
+        assert_eq!(
+            [
+                // Opened, and the lock given.
+                look_of(Ok(Ok(()))),
+                // Opened, and the lock refused because it is held.
+                look_of(Ok(Err(TryLockError::WouldBlock))),
+                // Not opened: no such file.
+                look_of(Err(Error::from(ErrorKind::NotFound))),
+                // Not opened for another reason; opened, and the lock refused for another reason.
+                look_of(Err(Error::other("the open's failure"))),
+                look_of(Ok(Err(TryLockError::Error(Error::other(
+                    "the ask's failure"
+                ))))),
+            ],
+            [
+                Look::NotHeld,
+                Look::Held,
+                Look::NotHeld,
+                Look::NotKnown("the open's failure".to_string()),
+                Look::NotKnown("the ask's failure".to_string()),
+            ]
         );
     }
 
