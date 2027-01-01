@@ -271,11 +271,13 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   head BEFORE it sends the query (on a timer too), and sends it once.
   (13) Answers are handed to a plugin as they come, and none is handed over later. What
   goes between the modules and the host is carried at most the broker's `MAX_IN_A_PASS`
-  turns at a time. Where a step's run left work the step is over with it: the host's own
-  loop comes round (a key, a terminal that leaves, the event socket and a timer are
-  taken; each attached terminal's own turn carries one run more) and the next step's run
-  begins at once, with no pause: nothing is refused, ended or told, and a chain longer
-  than a run arrives whole and in order. Where a run that a terminal's own turn carried
+  turns at a time. Where a step's run carried anything the step is over with it, also
+  where the run left no work: the host's own loop has its turn (a key, a terminal that
+  leaves, the event socket and a timer are taken; each attached terminal's own turn
+  carries one run more at the least, and more where it ends or shows a presentation).
+  Where the run left work, the next step's run goes on with it at once, with no pause:
+  nothing is refused, ended or told, and a chain longer than a run arrives whole and in
+  order. Where a run that a terminal's own turn carried
   brought anything, the next step waits for nothing either (`App::carried` in
   `rust/psicl/src/tui.rs`): every terminal then has a turn and acts on what that run
   brought, also a terminal whose turn was before. So too after a pass of a broker process

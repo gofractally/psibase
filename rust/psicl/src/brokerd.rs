@@ -2581,35 +2581,49 @@ mod tests {
     /// PROCESS FROM ENDING AFTER ITS GRACE. No terminal is attached. An
     /// app's plugin, played, asks the host one thing after another of
     /// its own accord, each answered at once (whose account a spelling
-    /// is that is no name: the node is asked nothing), and it has no
-    /// end: every burst of the driver's leaves work, so no step of the
-    /// driver waits, and each says that something happened. THE LOOP
-    /// LOOKS AT ITS GRACE AT THE TOP OF EVERY TURN, whatever the step
-    /// before it said: the process ends. (The loop of a broker process,
-    /// on a unix socket of this test's own. The grace is short; the
-    /// bound on the process's end is this case's own, as in the case of
-    /// the grace itself above.)
+    /// is that is no name: the node is asked nothing). IT HAS AN END OF
+    /// ITS OWN, FAR PAST WHAT THE GRACE HAS ROOM FOR: until then every
+    /// burst of the driver's leaves work, so no step of the driver
+    /// waits, and each says that something happened. THE LOOP LOOKS AT
+    /// ITS GRACE AT THE TOP OF EVERY TURN, whatever the step before it
+    /// said: the process ends, AND THE PLUGIN WAS STILL ASKING THEN (it
+    /// had asked less often than its own end takes). (The loop of a
+    /// broker process, on a unix socket of this test's own. The grace
+    /// is short; the bound on the process's end is this case's own, as
+    /// in the case of the grace itself above.)
     ///
-    /// FAULT CAUGHT: the grace looked at only after a step that waited
-    /// (the process goes on for as long as the plugin does).
+    /// FAULTS CAUGHT: the grace looked at only after a step that waited
+    /// (the process goes on until the plugin's own end); the count of a
+    /// burst lost (the one burst carried here first takes the plugin to
+    /// its own end, and leaves no work: with a plugin that has no end
+    /// that burst would not come back).
     #[tokio::test]
     async fn a_plugin_that_goes_round_does_not_keep_a_broker_process_from_ending_after_its_grace() {
         use crate::driver::tests::{to_the_host, Acting};
         let (mut driver, listener, _home, _socket) = a_process_of_alice("gr");
-        let mut number = 0u64;
+        // (The plugin's own end, in bursts of the driver's.)
+        let far = 256 * u64::from(psibase_broker::broker::MAX_IN_A_PASS);
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let counted = asked.clone();
         let plugin = Acting::of(move |instance, heard| {
             // (At its start, and at each answer of the host's.)
             let starts = heard.method == psibase_client_plugin::envelope::LOGIN;
-            if !starts && heard.in_reply_to.is_none() {
+            if (!starts && heard.in_reply_to.is_none()) || counted.get() >= far {
                 return vec![];
             }
-            number += 1;
+            counted.set(counted.get() + 1);
             let nobody = psio::to_pssz(&("#1".to_string(),));
-            vec![to_the_host(instance, None, number, "account_of", nobody)]
+            vec![to_the_host(
+                instance,
+                None,
+                counted.get(),
+                "account_of",
+                nobody,
+            )]
         });
         assert!(driver.broker.add_plugin("asks", Box::new(plugin)));
         // (One burst, as the loop's first step carries it: work is left.)
-        let goes_round = driver.settle();
+        let goes_on = driver.settle();
         let process = serve_on(
             driver,
             listener,
@@ -2621,9 +2635,9 @@ mod tests {
             let process = tokio::task::spawn_local(process);
             let ended = tokio::time::timeout(Duration::from_secs(20), process).await;
             assert_eq!(
-                (goes_round, ended.is_ok()),
-                (true, true),
-                "(the plugin goes round, the process ended after its grace)"
+                (goes_on, ended.is_ok(), asked.get() < far),
+                (true, true, true),
+                "(a burst left work, the process ended after its grace, the plugin still asked)"
             );
         };
         tokio::task::LocalSet::new().run_until(outside).await;
@@ -2652,8 +2666,10 @@ mod tests {
     /// burst before that hello is read, no terminal is there yet: the
     /// plugin's presentation is refused as nobody's, and the view asks
     /// again until one is. The view has an end of its own for that, far
-    /// past one burst. The bound is for the fault alone: what is seen
-    /// is waited for as it happens.
+    /// past one burst. The driver looks at its modules on no clock here,
+    /// whatever the environment sets for it, so that nothing but the
+    /// loop ends the wait. The bound is for the fault alone: what is
+    /// seen is waited for as it happens.
     ///
     /// FAULT CAUGHT: the loop giving the driver's step its whole time
     /// where a presentation is queued for a terminal (the second stays
@@ -2661,7 +2677,7 @@ mod tests {
     #[tokio::test]
     async fn a_presentation_queued_while_a_terminal_of_the_broker_process_takes_one_is_taken_with_no_record_of_the_terminals(
     ) {
-        use crate::driver::tests::{to_the_host, Acting};
+        use crate::driver::tests::{checks_its_modules_on_no_clock, to_the_host, Acting};
         use psibase_client_plugin::envelope::{Envelope, ERROR, LOGIN, OK};
         const ASKS: &str = "asks";
         struct AsksAgain {
@@ -2692,6 +2708,7 @@ mod tests {
             }
         }
         let (mut driver, listener, _home, socket) = a_process_of_alice("pq");
+        checks_its_modules_on_no_clock(&mut driver);
         let most = 3;
         let taken = std::rc::Rc::new(std::cell::Cell::new(0));
         let last = std::rc::Rc::new(tokio::sync::Notify::new());

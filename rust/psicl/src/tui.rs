@@ -353,6 +353,16 @@ impl App {
     /// Brings an app to the front, starting its client plugin and its view
     /// if this is the first time. What was in front stays live behind it.
     pub fn open(&mut self, driver: &mut Driver, service: &str) -> Result<()> {
+        self.open_as(driver, service, false)
+    }
+
+    /// [`App::open`]. `presented`: the app comes to the front for a
+    /// decision its plugin asked for, and not by the person's own way
+    /// there. The client's own frame for an app that cannot be shown
+    /// says which keys lead back from it, and those differ: a view that
+    /// is in front for a decision is left by the home key alone
+    /// ([`App::key`]).
+    fn open_as(&mut self, driver: &mut Driver, service: &str, presented: bool) -> Result<()> {
         if !self.open.iter().any(|open| open == service) {
             let modules = (|| -> Result<_> {
                 let plugin = match driver.broker.has(service) {
@@ -376,6 +386,12 @@ impl App {
                     // shown the client says so, in its own words. Every
                     // other app keeps working; the way home is the client's.
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                    // (The keys that lead back from here: where the app
+                    // was brought up for a decision, Esc twice does not.)
+                    let back = match presented {
+                        true => "F1: back.",
+                        false => "F1 (or Esc twice): back.",
+                    };
                     let line = |y: u16, text: String, fg: term::Color, style: u16| term::Run {
                         x: 2,
                         y,
@@ -406,12 +422,7 @@ impl App {
                             term::COLOR_DEFAULT,
                             0,
                         ),
-                        line(
-                            6,
-                            "F1 (or Esc twice): back.".to_string(),
-                            term::indexed(8),
-                            0,
-                        ),
+                        line(6, back.to_string(), term::indexed(8), 0),
                     ];
                     driver.terminal(self.seat).frames.insert(
                         service.to_string(),
@@ -476,8 +487,11 @@ impl App {
     /// terminal at that moment ([`App::key`]: one that stays queued comes
     /// up in the key's own turn). What another app has queued comes up
     /// in its turn; with none the user is where they were. What the key
-    /// does not end: an app whose plugin presents again when its
-    /// presentation is ended undecided comes up again after it.
+    /// does not end: an app whose plugin presents a NEW request each
+    /// time one of its requests is ended undecided comes up again after
+    /// it. (Not so the request that was shown: it is remembered as one
+    /// the user left, and presented again under the same name it is
+    /// ended again and is not shown.)
     fn toggle_home(&mut self, driver: &mut Driver) {
         self.esc_idle = 0;
         if self.at_home() {
@@ -873,7 +887,7 @@ impl App {
             // One at a time: an earlier one that was not decided is over.
             self.leave_presentation(driver);
             let back = self.front.clone();
-            match self.open(driver, &presentation.app) {
+            match self.open_as(driver, &presentation.app, true) {
                 Ok(()) => {
                     let body =
                         psio::to_pssz(&(presentation.route.clone(), presentation.request.clone()));
@@ -1144,8 +1158,10 @@ impl App {
                 // not among those the user left (the one that was shown
                 // is, as any the user leaves), so it is shown when its
                 // plugin presents it again. And an app whose plugin
-                // presents again when its presentation is ended
-                // undecided comes up again after the key.
+                // presents a NEW request each time one of its requests
+                // is ended undecided comes up again after the key. (The
+                // one that was shown, presented again under the same
+                // name, is ended again and is not shown.)
                 let app = self.presenting.as_ref().map(|(shown, _)| &shown.app);
                 let app = app.cloned().unwrap_or_default();
                 self.leave_presentation(driver);
@@ -1180,8 +1196,10 @@ impl App {
                     // view is in front for a decision it ends, undecided,
                     // what that app has shown and queued for this terminal
                     // at that moment (above). An app whose plugin presents
-                    // again when its presentation is ended undecided comes
-                    // up again after that key.
+                    // a NEW request each time one of its requests is ended
+                    // undecided comes up again after that key; the one
+                    // that was shown, presented again under the same
+                    // name, is ended again and is not shown.
                     let app = self.front.clone().unwrap_or_default();
                     let before = (key.code == "Esc")
                         .then(|| driver.term(self.seat).frames.get(&app).cloned());
@@ -3911,6 +3929,9 @@ mod tests {
     /// shown, and the one that is queued with it; the person is where
     /// they were, and the view is told nothing. Poked once more, the
     /// view is told once a turn to its own end, where nothing is queued.
+    /// (The driver looks at its modules on no clock here, whatever the
+    /// environment sets for it: a wait the step's fault leaves is ended
+    /// by nothing else inside the bound.)
     ///
     /// FAULTS CAUGHT: the presentations taken until none is queued (the
     /// view is told to its own end in the first turn); the terminal
@@ -3933,6 +3954,7 @@ mod tests {
         };
         let (mut driver, _home, mut app) =
             at_a_view_whose_plugin_presents("tui-presents-again", Box::new(view));
+        crate::driver::tests::checks_its_modules_on_no_clock(&mut driver);
         let at_rest = app.presentation_queued(&driver);
         // THE FIRST TURN (the view is poked, with no key of the person's).
         poked(&mut app, &mut driver, ASKS);
@@ -5020,6 +5042,67 @@ mod tests {
                 Some(r1()),
                 (Some(r1()), false, true),
                 (None, Some("shop".to_string()), false, false)
+            )
+        );
+    }
+
+    /// THE CLIENT'S OWN FRAME FOR AN APP WHOSE PART FOR A TERMINAL DOES NOT
+    /// FIT NAMES THE KEYS THAT LEAD BACK FROM IT, AND NO OTHER. The app's
+    /// view is a module built for a newer client (read from a folder of
+    /// this test's own, as `--dev` names one): it is not started, and
+    /// where it would be shown the client says so in a frame of its own.
+    /// WHERE THE PERSON OPENED THE APP the frame says "F1 (or Esc twice):
+    /// back.", and Esc twice leads back. WHERE THE APP'S PLUGIN HAD IT
+    /// PRESENTED for a decision, the home key alone leaves it (Esc twice
+    /// does not leave a view that is in front for a decision), and the
+    /// frame says "F1: back.": after Esc twice the person is still
+    /// there, with the request still shown, and F1 leads back to where
+    /// they were.
+    ///
+    /// FAULTS CAUGHT: the frame naming Esc twice where the app was
+    /// presented; the frame naming F1 alone where the person opened the
+    /// app; Esc twice leaving a view that is in front for a decision.
+    #[test]
+    fn the_clients_own_frame_for_an_app_that_does_not_fit_names_the_keys_that_lead_back_from_it() {
+        let view = Fake::default();
+        let plugin = presents_and_refuses(Default::default());
+        let (mut driver, home, mut app) =
+            at_a_view_and_its_plugin("tui-own-frame-keys", Box::new(view.clone()), plugin);
+        // THE APP'S VIEW FOR A TERMINAL, as its folder has it: built for a newer client.
+        let newest = *crate::wasm::CONTRACTS.end() as u8;
+        let folder = home.0.join("asks-dev");
+        let file = folder.join(crate::apps::VIEW_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, crate::wasm::tests::module(Some(newest + 1))).unwrap();
+        driver.apps.dev.insert(ASKS.to_string(), folder);
+        app.open.retain(|open| open != ASKS);
+        // (The line of the client's frame that says the way back.)
+        let says = |app: &App, driver: &Driver| {
+            let text = app.grid(driver).to_text();
+            let line = text.lines().find(|line| line.contains("back."));
+            line.map(|line| line.trim().to_string())
+        };
+        // THE PERSON OPENS THE APP.
+        app.open(&mut driver, ASKS).unwrap();
+        let opened = says(&app, &driver);
+        press(&mut app, &mut driver, &["Esc", "Esc"]);
+        let left = app.front.as_deref() != Some(ASKS);
+        // THE APP'S PLUGIN HAS IT PRESENTED, while the person is in `shop`.
+        app.open(&mut driver, "shop").unwrap();
+        asks_for(&mut driver, &view, 1, "r1", 1);
+        app.settle(&mut driver);
+        let presented = (shown(&app), says(&app, &driver));
+        press(&mut app, &mut driver, &["Esc", "Esc"]);
+        let stays = (shown(&app), app.front.clone());
+        press(&mut app, &mut driver, &["F1"]);
+        let back = (shown(&app), app.front.clone());
+        assert_eq!(
+            ((opened.as_deref(), left), presented, stays, back),
+            (
+                (Some("F1 (or Esc twice): back."), true),
+                (Some(r1()), Some("F1: back.".to_string())),
+                (Some(r1()), Some(ASKS.to_string())),
+                (None, Some("shop".to_string()))
             )
         );
     }

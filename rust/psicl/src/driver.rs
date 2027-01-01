@@ -5440,13 +5440,15 @@ impl Driver {
     //   - Answers are handed to a plugin as they come, and none is held
     //     back or handed over later. What goes between the modules and
     //     the host is carried in bursts of at most the broker's most of
-    //     a pass in turns, and a step whose burst left work waits for
-    //     nothing, gives the thread up once and is over, one burst a
-    //     step ([`Driver::settle`], [`Driver::step`]): a key, a
-    //     terminal's leaving, the socket and a timer are taken before
-    //     the next step's burst, and nothing is paced. There, past 200
-    //     with no turn in between, each further one is handed over 50 ms
-    //     later.
+    //     a pass in turns, and a step whose burst carried anything waits
+    //     for nothing and is over, one burst a step, also where that
+    //     burst left no work; where it left work the step first gives
+    //     the thread up once ([`Driver::burst`], [`Driver::step`]). A
+    //     key, a terminal's leaving, the socket and a timer are taken
+    //     before the next step's burst, each attached terminal's turn
+    //     carries one burst more at the least, and nothing is paced.
+    //     There, past 200 with no turn in between, each further one is
+    //     handed over 50 ms later.
     //   - A command of a run stands in for a view, and ends at once where
     //     only a held subscription is left ([`Driver::not_live`]: a
     //     subscription that was sent and not yet answered is waited for;
