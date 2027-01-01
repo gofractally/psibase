@@ -96,12 +96,15 @@ export const keepGrant = async (grant: Grant): Promise<void> => {
 const usable = async (kept: KeptGrant | undefined, epochs: Epochs): Promise<KeptGrant | undefined> => {
     if (!kept) return undefined;
     const now = epochs[kept.account];
-    if (kept.epoch !== now) {
+    if (now === undefined || kept.epoch !== now) {
         // Not the account's present epoch: the account was signed out
         // everywhere or keys were destroyed since, or the epoch's cookie
-        // went and the epoch was begun anew (epoch.ts). (An epoch that
-        // cannot be read counts as that.) The one question of a kept key
-        // (keystore.ts `keptStands`).
+        // went and the epoch was begun anew (epoch.ts). AND WHERE THE
+        // ACCOUNT'S EPOCH CANNOT BE READ THE GRANT GOES TOO, whatever
+        // epoch its record says, and where it says none. This answers
+        // as the one question of a kept key does (keystore.ts
+        // `keptStands`), and is written out here: that file imports
+        // this one.
         await store.deleteRecord(kept.id);
         return undefined;
     }

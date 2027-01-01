@@ -663,6 +663,20 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
         );
         expect({ atItsEpoch, under, kept: grantRow(place) !== undefined }).toEqual({ atItsEpoch: true, under: "not-here", kept: false });
     });
+    it("A GRANT'S RECORD THAT SAYS NO EPOCH, WHILE THE ACCOUNT'S EPOCH CANNOT BE READ: nothing is answered and the grant is deleted. None is no epoch a grant stands at (enter/kept.ts `usable`). THE RECORD IS WRITTEN BY HAND HERE: a grant is always kept with the epoch it was made at (`keepGrant`), and the one placed says 3 until its epoch is taken out of it", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place, key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        const id = `grant:${hex(CHAIN)}:bob`;
+        const { epoch: keptAt, ...noEpoch } = place.rows.get(id) as { epoch: number };
+        place.rows.set(id, noEpoch);
+        const unread = await asked(roots, {}).then(
+            () => "answered",
+            (e: unknown) => (e as { code?: unknown }).code,
+        );
+        expect({ keptAt, unread, kept: grantRow(place) !== undefined }).toEqual({ keptAt: 3, unread: "not-here", kept: false });
+    });
     it("and by a frame of the vault's as it starts under the page (`dropFallenApart`), with nothing asked: a grant that still stands is left; in the vault's own storage nothing is looked at", async () => {
         const k = passkey(0x2a, "bob");
         at(T0 + 60);
