@@ -1,4 +1,4 @@
-//! The billing service of the package set (`vserver`).
+//! The billing service `vserver`; no package set of this tree holds it.
 //!
 //! THE INTERFACE EVERY BILLING SERVICE ANSWERS IS NOT HERE: it is
 //! [`crate::services::billing`] (gofractally/psibase#3467), which names no
@@ -259,7 +259,7 @@ mod service {
     /// Resources are billed in `token`, a token of the `tokens` service:
     /// there is no token of the network's, so the one this service takes is
     /// named here. The fees are collected for `fee_receiver` in an escrow
-    /// this service holds for it ([`super::fees_address`]), from which it
+    /// this service holds for it (kind [`super::KIND_FEES`]), from which it
     /// withdraws to its own balance when it likes; nothing is asked of it.
     ///
     /// After calling this action, the billing system is NOT yet enabled. The
@@ -283,7 +283,7 @@ mod service {
     }
 
     /// Pays the fees collected since the last payment into the escrow held for
-    /// the account they were collected for ([`super::fees_address`]): one
+    /// the account they were collected for (kind [`super::KIND_FEES`]): one
     /// `tokens` transfer per account owed. Anybody may call it; the fee
     /// receiver calls it before withdrawing. Settling a transaction only adds
     /// to what is owed.
@@ -346,7 +346,7 @@ mod service {
     }
 
     /// Empties the sender's named reserve `sub_account`
-    /// (see [`super::fuel_address`]) into the
+    /// (kind [`super::KIND_RESERVE`], tag [`super::res_sub_tag`]) into the
     /// sender's main credit: what waits in the reserve's escrow and what
     /// is left of the reserve's credit.
     #[action]
@@ -698,8 +698,8 @@ mod service {
     /// of it (the same rate) to the inviter's own inviter, if it has
     /// one, and the rest to `inviter`. Each share is paid half as fuel,
     /// into the receiver's fuel escrow, and half as billing tokens, into
-    /// its balance where that lands and otherwise into
-    /// [`super::commission_address`].
+    /// its balance where that lands and otherwise into the escrow of
+    /// kind [`super::KIND_COMMISSION`] that this service holds for it.
     #[action]
     fn set_inviter(account: AccountNumber, inviter: AccountNumber) {
         unimplemented!()
@@ -1545,39 +1545,6 @@ pub fn res_sub_tag(sub_account: &str) -> crate::services::tokens::Tag {
     crate::services::tokens::Tag(u64::from_le_bytes(first).max(1))
 }
 
-/// Where an account's fuel is: `vserver.<account>.fuel`, or its named
-/// reserve `vserver.<account>.<KIND_RESERVE>.<tag>`. Buying fuel, for oneself
-/// or for anyone else, is a `tokens` transfer to this address in the token
-/// `get_billing_token` names.
-pub fn fuel_address(
-    account: crate::AccountNumber,
-    sub_account: Option<&str>,
-) -> crate::services::tokens::Address {
-    match sub_account {
-        None => crate::services::tokens::Address::held(SERVICE, account, KIND_FUEL),
-        Some(name) => crate::services::tokens::Address {
-            trustee: SERVICE,
-            beneficiary: account,
-            kind: KIND_RESERVE,
-            tag: res_sub_tag(name),
-        },
-    }
-}
-
-/// Where the fees collected for `fee_receiver` are held until it withdraws
-/// them: a `tokens` transfer by the receiver from this address to its own
-/// balance, of any part.
-pub fn fees_address(fee_receiver: crate::AccountNumber) -> crate::services::tokens::Address {
-    crate::services::tokens::Address::held(SERVICE, fee_receiver, KIND_FEES)
-}
-
-/// Where the spendable half of the commission of `inviter` is held when
-/// its balance would not take it at once: the inviter withdraws with a
-/// `tokens` transfer from this address to its own balance, of any part.
-pub fn commission_address(inviter: crate::AccountNumber) -> crate::services::tokens::Address {
-    crate::services::tokens::Address::held(SERVICE, inviter, KIND_COMMISSION)
-}
-
 #[cfg(test)]
 mod reserve_tag_tests {
     use super::*;
@@ -1601,15 +1568,5 @@ mod reserve_tag_tests {
         for name in ["games", "other", "Games", "games ", "g", "savings", "rent"] {
             assert!(seen.insert(res_sub_tag(name)), "{name}");
         }
-        // The address: this service holds it for the account, under the
-        // reserve's kind and that tag; the main fuel has no tag.
-        let alice: crate::AccountNumber = "alice".parse().unwrap();
-        let games = fuel_address(alice, Some("games"));
-        assert_eq!(
-            (games.trustee, games.beneficiary, games.kind, games.tag),
-            (SERVICE, alice, KIND_RESERVE, res_sub_tag("games"))
-        );
-        assert_eq!(fuel_address(alice, None).tag, Tag::NONE);
-        assert_ne!(games, fuel_address(alice, Some("other")));
     }
 }
