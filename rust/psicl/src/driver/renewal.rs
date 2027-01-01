@@ -7845,18 +7845,23 @@ mod tests {
         );
     }
 
-    /// THE RECORD IS LIFTED BY A MOMENT OF THE BRIDGE'S VIEW, NOT SOONER
-    /// THAN THE WAIT, AND BY NO OTHER VIEW'S. A carry's sign-in came to
-    /// nothing: a carry to that network waits. A key to the bridge's view
-    /// at once, inside the wait: it still waits. Two seconds on, by the
-    /// driver's clock, a key to shop's view: it still waits. Then a key to
-    /// the bridge's view: it waits no more. THE FAULTS: the record passed
-    /// on whatever its wait; the record on the list of what any view's
-    /// moment is one for; the bridge's moment passing no carry's record
-    /// on.
+    /// THE RECORD IS ONE NETWORK'S, AND IT IS LIFTED BY A MOMENT OF THE
+    /// BRIDGE'S VIEW, NOT SOONER THAN THE WAIT, AND BY NO OTHER VIEW'S. A
+    /// carry's sign-in came to nothing: a carry to that network waits. A
+    /// CARRY TO ANOTHER NETWORK DOES NOT WAIT; and one to that other whose
+    /// sign-in was made is over: the first network's record stands as it
+    /// stood. A key to the bridge's view at once, inside the wait: it
+    /// still waits. Two seconds on, by the driver's clock, a key to shop's
+    /// view: it still waits. Then a key to the bridge's view: it waits no
+    /// more. THE FAULTS: a record kept under one name for every network;
+    /// a carry held where any network's record stands; a made sign-in
+    /// that ends every network's record; the record passed on whatever
+    /// its wait; the record on the list of what any view's moment is one
+    /// for; the bridge's moment passing no carry's record on.
     #[test]
     fn a_networks_record_is_lifted_by_the_bridges_view_alone_and_not_before_its_wait() {
         const THERE: &str = "closed.localhost:8843";
+        const ANOTHER: &str = "third.localhost:8845";
         let (mut driver, _plugin, _home) = a_driver("carry-lifted", true);
         driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
         let (shop, bridge) = (Fake::default(), Fake::default());
@@ -7865,6 +7870,9 @@ mod tests {
         driver.settle();
         a_carry_is_over(&mut driver, THERE, LastSignIn::CameToNothing);
         let counted = driver.carry_waits(THERE);
+        let to_another = driver.carry_waits(ANOTHER);
+        a_carry_is_over(&mut driver, ANOTHER, LastSignIn::Made);
+        let after_anothers_was_made = driver.carry_waits(THERE);
         driver.tell_view(1, crate::across::BRIDGE, "key", vec![]);
         let inside_the_wait = driver.carry_waits(THERE);
         driver.ahead_ms += 2_000;
@@ -7873,8 +7881,11 @@ mod tests {
         driver.tell_view(1, crate::across::BRIDGE, "key", vec![]);
         let after_the_bridges = driver.carry_waits(THERE);
         assert_eq!(
-            (counted, inside_the_wait, after_shops_key, after_the_bridges),
-            (true, true, true, false)
+            (
+                (counted, to_another, after_anothers_was_made),
+                (inside_the_wait, after_shops_key, after_the_bridges)
+            ),
+            ((true, false, true), (true, true, false))
         );
     }
 
