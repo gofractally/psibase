@@ -203,11 +203,14 @@ body[data-view="app"] #stage { overflow: hidden; }
 /* ---- stored actions that the page in front has shown: the rows under its frame (show-rows-mount.ts) ----
    THE FRAME OF THE PAGE IN FRONT ENDS WHERE THE ROWS BEGIN (`--shows-h`: how tall the rows are, set from their own
    height at each event that changes it; nothing watches a size). The rows never take more than half the stage: past
-   that they scroll, and the page that asked keeps its half. A row that opens is one button, the whole line; a row
-   that opens nothing is paler and no button. Under an open row's line: a bar while its page has not said hello
-   (nothing of its frame is drawn then), or the owner's own page in its frame. */
+   that they scroll, and the page that asked keeps its half. EACH PAGE'S LIST SCROLLS BY ITSELF, inside the rows'
+   place, which does not scroll: a list that is not shown keeps where it was scrolled to, and the list of another
+   page begins at its own top. A row that opens is one button, the whole line; a row that opens nothing is paler and
+   no button. Under an open row's line: a bar while its page has not said hello (nothing of its frame is drawn
+   then), or the owner's own page in its frame. */
 #stage > iframe.on { height: calc(100% - var(--shows-h, 0px)); }
-#shows { position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; max-height: 50%; overflow-y: auto; overscroll-behavior: contain; background: var(--bar); border-top: 1px solid var(--line); }
+#shows { position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; max-height: 50%; display: flex; flex-direction: column; background: var(--bar); border-top: 1px solid var(--line); }
+.shows-of { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .show-row + .show-row { border-top: 1px solid var(--line); }
 .show-line { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 14px; border: 0; background: none; text-align: left; }
 .show-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }

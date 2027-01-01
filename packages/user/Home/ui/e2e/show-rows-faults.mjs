@@ -14,6 +14,7 @@ const MOCK = "src/show-rows-mock.ts";
 
 /** The style sheet's lines. */
 const FRONT = "#stage > iframe.on { height: calc(100% - var(--shows-h, 0px)); }";
+const LISTS = ".shows-of { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }";
 const PALE_WORDS = `.show-row[data-at=""] .show-line { color: var(--dim); }`;
 const PALE_MARK = `.show-row[data-at=""] .mark { opacity: .6; }`;
 const WORDS = ".show-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }";
@@ -38,7 +39,12 @@ const MEASURED = "        deps.tall(on.hidden ? 0 : on.offsetHeight);\n";
 const HEIGHT = "        if (what.tall !== undefined) one.holder.style.height = `${what.tall}px`;\n";
 const PRESSES = `            one.frame.removeAttribute("inert");\n`;
 const ANSWER = "            deps.hello(one.frame, one.made);\n";
-const IN_SIGHT = "        if (row && bringsToSight(what, one.made.page, deps.front())) on.scrollTop = row.offsetTop;\n";
+const IN_SIGHT = "        if (row && list && bringsToSight(what, one.made.page, deps.front())) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;\n";
+/** The mount's part of a fault that is planted in two files: what is moved is the list that is shown, whichever page's list the row is in. */
+const MOVES_SHOWN = [
+    '        const inFront = on.querySelector(":scope > .shows-of:not([hidden])");\n',
+    "        if (row && inFront && bringsToSight(what, one.made.page, deps.front())) inFront.scrollTop += row.getBoundingClientRect().top - inFront.getBoundingClientRect().top;\n",
+].join("");
 const IN_FRONT = "list.hidden = shown.page !== front;";
 const POSTED_FOR = `deps.post(one.frame, { dock: 1, type: "word", word: what.word }, deps.origin(one.made.app));`;
 const HEARD_AS = "did(one, frameSaid(one.slot, origin, deps.origin(one.made.app), said));";
@@ -91,7 +97,8 @@ const FAULTS = [
     { name: "style: the rows hang below the stage's end", file: DOCK, find: "left: 0; right: 0; bottom: 0; max-height: 50%;", put: "left: 0; right: 0; bottom: -30px; max-height: 50%;" },
     { name: "style: the rows take the whole stage", file: DOCK, find: "bottom: 0; max-height: 50%;", put: "bottom: 0; height: 100%;" },
     { name: "style: the rows may take nine tenths of the stage", file: DOCK, find: "bottom: 0; max-height: 50%;", put: "bottom: 0; max-height: 90%;" },
-    { name: "style: the rows do not scroll", file: DOCK, find: "max-height: 50%; overflow-y: auto;", put: "max-height: 50%; overflow-y: hidden;" },
+    { name: "style: the rows do not scroll", file: DOCK, find: LISTS, put: LISTS.replace("overflow-y: auto", "overflow-y: hidden") },
+    { name: "style: the rows' place is what scrolls, one place for every page's list", file: DOCK, find: LISTS, put: ".shows-of { flex: none; }\n#shows { overflow-y: auto; overscroll-behavior: contain; }" },
     { name: "style: a label does not wrap", file: DOCK, find: WORDS, put: ".show-words { flex: none; white-space: nowrap; }" },
     { name: "style: a row may be 28 tall", file: DOCK, find: LINE, put: LINE.replace("min-height: 44px", "min-height: 28px") },
     { name: "style: a row that opens nothing has the words of any other", file: DOCK, find: PALE_WORDS, put: "" },
@@ -167,8 +174,9 @@ const FAULTS = [
     { name: "rule: a row whose page failed is drawn closed", file: RULE, find: FAILED_ROW, put: `line, at: "closed", under: ROW_WORDS.failed(row.app) };` },
     { name: "rule: the sentence of a failed page names no app", file: RULE, find: FAILED_WORDS, put: `failed: (app: string): string => (app ? "It could not show this here." : ""),` },
     { name: "rule: a page that asks for the word of its load is given nothing", file: RULE, find: ASKED_WORD, put: "return word === undefined ? { slot } : { slot };" },
-    { name: "rule: a page first shown moves the rows, whichever page is in front", file: RULE, find: MOVES_ROWS, put: "did.first === true && page > 0;" },
-    { name: "rule: a height that a page says moves the rows", file: RULE, find: MOVES_ROWS, put: "(did.first === true && page === front) || did.tall !== undefined;" },
+    // (A list that is not shown cannot be moved, so these two are planted in the mount as well: it moves the list that is shown.)
+    { name: "rule: a page first shown moves the rows, whichever page is in front (and the mount moves the list that is shown)", file: RULE, find: MOVES_ROWS, put: "did.first === true && page > 0;", also: [{ file: MOUNT, find: IN_SIGHT, put: MOVES_SHOWN }] },
+    { name: "rule: a height that a page says moves the rows (and the mount moves the list that is shown)", file: RULE, find: MOVES_ROWS, put: "(did.first === true && page === front) || did.tall !== undefined;", also: [{ file: MOUNT, find: IN_SIGHT, put: MOVES_SHOWN }] },
     { name: "rule: what Home may frame changed, and every open row is closed", file: RULE, find: STAYS_OPEN, put: "row.open && !row.app ? row : " },
     { name: "rule: a row that stops opening keeps its opening: its frame is not taken", file: RULE, find: CLOSED_THEN, put: "{ ...row, is: isOf(row, knows) }" },
     { name: "rule: a row that is closed because its owner's frame goes is still one that opens", file: RULE, find: CLOSED_THEN, put: "{ ...closed(row), is: row.open ? row.is : isOf(row, knows) }" },

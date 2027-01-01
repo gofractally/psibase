@@ -4,12 +4,13 @@
 // where they begin; that a row that opens nothing is no button and takes no press; that one owner's frame is in the
 // document and no more; that nothing of a frame is drawn before its page said hello; that the rows scroll and the
 // page that asked keeps its half; that the rows are moved to a row once, when its page is first shown under the
-// page in front, and stay where the person scrolled them otherwise; that a row whose kind changes under the person's
-// eyes is a button exactly while it opens, and carries `aria-expanded` only then; that a row carries `aria-busy`
-// while its page is waited for, and stops carrying it before a sentence's words are written; that the place of the
-// sentence under a line has the role "status" and is in the document before its words are, not hidden, with
-// nothing in it and taking no room, and that the words come into that same element and are written once; a phone's
-// width, light and dark. WHAT A SCREEN READER SAYS IS NOT HELD HERE: the checks read attributes and elements.
+// page in front, and stay where the person scrolled them otherwise; that each page's rows keep their own place while
+// another page is in front; that a row whose kind changes under the person's eyes is a button exactly while it
+// opens, and carries `aria-expanded` only then; that a row carries `aria-busy` while its page is waited for, and
+// stops carrying it before a sentence's words are written; that the place of the sentence under a line has the role
+// "status" and is in the document before its words are, not hidden, with nothing in it and taking no room, and that
+// the words come into that same element and are written once; a phone's width, light and dark. WHAT A SCREEN READER
+// SAYS IS NOT HELD HERE: the checks read attributes and elements.
 //
 //   node e2e/show-rows-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
@@ -114,7 +115,7 @@ const REMOVED = ["#mock-show-removed", `"An app is removed", in the strip,`];
 const CHECKED = ["#mock-show-checked", `"It can be checked now", in the strip,`];
 const OVER = ["#mock-show-over", `"The show is over", in the strip,`];
 /** A row of a page that is not in front. */
-const BACK = "#shows > .shows-of[hidden] > .show-row";
+const BACK = (n) => `#shows > .shows-of[hidden] > .show-row:nth-child(${n})`;
 
 // ---------------------------------------------------------------------------------------------------------
 // What the walk reads of the page (reading is not pressing).
@@ -132,6 +133,7 @@ const now = (page) =>
         };
         const drawn = (node) => !!node && getComputedStyle(node).visibility !== "hidden" && node.getBoundingClientRect().height > 0 && node.getBoundingClientRect().width > 0;
         const shows = document.getElementById("shows");
+        const list = shows?.querySelector(":scope > .shows-of:not([hidden])") ?? null;
         const noted = JSON.parse(document.documentElement.dataset.shows ?? "{}");
         const asker = document.querySelector("#stage > iframe.on");
         const rows = [...(shows?.querySelectorAll(":scope > .shows-of:not([hidden]) > .show-row") ?? [])].map((row) => {
@@ -178,7 +180,9 @@ const now = (page) =>
             shown: !!shows && !shows.hidden,
             place: shows && !shows.hidden ? box(shows) : null,
             ground: shows ? getComputedStyle(shows).backgroundColor : null,
-            scroll: shows ? { top: shows.scrollTop, all: shows.scrollHeight, sees: shows.clientHeight } : null,
+            // (How far the rows in front are scrolled, as it is seen: how far their first row begins above the rows'
+            // place; how tall they are in all; how much of them the place shows.)
+            scroll: shows && list?.firstElementChild ? { top: shows.getBoundingClientRect().top + shows.clientTop - list.firstElementChild.getBoundingClientRect().top, all: list.scrollHeight, sees: shows.clientHeight } : null,
             stage: box(document.getElementById("stage")),
             asker: asker ? box(asker) : null,
             asked: asker?.contentDocument?.getElementById("said")?.textContent ?? null,
@@ -651,44 +655,72 @@ const sixteen =
         check(said && Math.abs(after.scroll.top - left.scroll.top) < NEAR, "the person scrolled on, and the open row's page says another height: its frame is made that tall, and the rows stay where the person left them", { before: left.scroll, after: after.scroll, frame: after.rows[15]?.frame?.tall });
     };
 
-/** Two pages have shown: the one in front sixteen rows; the one at the back one, open, its owner's page silent. What comes of the page at the back moves nothing in front; then the page at the back comes to the front. */
+/**
+ * Two pages have shown: the one in front sixteen rows, the one at the back twelve; every owner's page silent. EACH
+ * PAGE'S ROWS KEEP THEIR OWN PLACE while the other page is in front; what comes of an open row at the back moves
+ * nothing in front; and the page that comes to the front again is where the person left it.
+ */
 const two =
     (cast) =>
-    async ({ page, check, press, picture }) => {
+    async ({ page, check, press, row, picture }) => {
         const first = await now(page);
-        check(first.rows.length === 16 && first.back.length === 1 && first.back[0].at === "waiting" && first.frames === 1, "sixteen rows, those of the page in front; the one row of the page at the back is not drawn, and its owner's frame is kept", { rows: first.rows.length, back: first.back, frames: first.frames });
+        check(first.rows.length === 16 && first.back.length === 12 && first.frames === 0, "sixteen rows, those of the page in front; the twelve of the page at the back are not drawn", { rows: first.rows.length, back: first.back.length, frames: first.frames });
         check(first.here === cast.alsoCalled, "the bar names the app whose page is in front", first.here);
         if (!(await scrolledTo({ page, check }, LINE(16)))) throw new Error("the rows could not be scrolled to the last row");
         const left = await now(page);
         if (!(left.scroll.top > 0)) throw new Error("the last row is in sight with the rows not scrolled at all");
         await picture("1-front-scrolled");
 
+        // ---- the page at the back comes to the front: its rows begin at their own top ----
+        if (!(await press(OTHER))) return;
+        const swapped = await now(page);
+        check(
+            swapped.rows.length === 12 && swapped.back.length === 16 && swapped.scroll.all > swapped.scroll.sees && Math.abs(swapped.scroll.top) < NEAR,
+            "the other page comes to the front: its twelve rows begin at their own top, though the sixteen were left scrolled to their end; the sixteen are not drawn",
+            { rows: swapped.rows.length, back: swapped.back.length, scroll: swapped.scroll, left: left.scroll },
+        );
+        check(swapped.here === cast.askerCalled, "the bar names the app whose page is in front now", swapped.here);
+
+        // ---- its last row is opened there (its owner's page says nothing yet), and the sixteen come to the front again ----
+        if (!(await row(12, "the last row of the other page"))) return;
+        if (!(await at(page, 12, "waiting"))) throw new Error("the last row of the other page did not open");
+        const own = await now(page);
+        if (!(own.scroll.top > 0)) throw new Error("the last of the twelve is in sight with the rows not scrolled at all");
+        await picture("2-other-page-in-front");
+        if (!(await press(OTHER))) return;
+        const back = await now(page);
+        check(
+            back.rows.length === 16 && Math.abs(back.scroll.top - left.scroll.top) < NEAR && back.back.length === 12 && back.back[11].at === "waiting" && back.frames === 1,
+            "the sixteen come to the front again: they are where the person left them, at their end; the open row of the page at the back is not drawn, and its owner's frame is kept",
+            { rows: back.rows.length, left: left.scroll, now: back.scroll, back: back.back[11], frames: back.frames },
+        );
+
         // ---- the owner's page under the page at the back is first shown ----
         if (!(await press(HELLO))) return;
-        const greeted = await until(page, (selector) => document.querySelector(selector)?.dataset.at === "shown", BACK);
+        const greeted = await until(page, (selector) => document.querySelector(selector)?.dataset.at === "shown", BACK(12));
         const shown = await now(page);
-        check(greeted && Math.abs(shown.scroll.top - left.scroll.top) < NEAR, "the owner's page under the page at the back is first shown: the rows in front stay where the person scrolled them", { before: left.scroll, after: shown.scroll, back: shown.back });
+        check(greeted && Math.abs(shown.scroll.top - back.scroll.top) < NEAR, "the owner's page under the page at the back is first shown: the rows in front stay where the person scrolled them", { before: back.scroll, after: shown.scroll, back: shown.back[11] });
 
         // ---- it says another height (the rows in front scrolled to their end again, where they were moved) ----
         if (!(await scrolledTo({ page, check }, LINE(16)))) throw new Error("the rows could not be scrolled to the last row again");
         const again = await now(page);
         if (!(again.scroll.top > 0)) throw new Error("the last row is in sight with the rows not scrolled at all");
         if (!(await press(TALL))) return;
-        const said = await until(page, ([selector, tall]) => document.querySelector(`${selector} > .show-page`)?.style.height === `${tall}px`, [BACK, SAID]);
+        const said = await until(page, ([selector, tall]) => document.querySelector(`${selector} > .show-page`)?.style.height === `${tall}px`, [BACK(12), SAID]);
         const after = await now(page);
-        check(said && Math.abs(after.scroll.top - again.scroll.top) < NEAR, "it says another height: its frame is made that tall, and the rows in front do not move", { before: again.scroll, after: after.scroll, back: after.back });
+        check(said && Math.abs(after.scroll.top - again.scroll.top) < NEAR, "it says another height: its frame is made that tall, and the rows in front do not move", { before: again.scroll, after: after.scroll, back: after.back[11] });
 
-        // ---- the page at the back comes to the front ----
+        // ---- the other page comes to the front once more ----
         if (!(await press(OTHER))) return;
-        const swapped = await now(page);
-        await picture("2-other-page-in-front");
-        const frame = swapped.rows[0]?.frame;
+        const last = await now(page);
+        await picture("3-other-page-in-front-again");
+        const frame = last.rows[11]?.frame;
         check(
-            swapped.rows.length === 1 && swapped.rows[0].words === cast.firstNamed && swapped.rows[0].open === "true" && frame?.drawn === true && frame.tall === SAID && swapped.back.length === 16,
-            "the other page comes to the front: its one row is drawn, open, its owner's page as tall as it said at the back; the sixteen are not drawn",
-            { rows: swapped.rows.map((each) => [each.words, each.open, each.frame?.drawn, each.frame?.tall]), back: swapped.back.length },
+            last.rows.length === 12 && last.rows[11].open === "true" && frame?.drawn === true && frame.tall === SAID && last.back.length === 16,
+            "the other page comes to the front once more: its last row is open, its owner's page as tall as it said at the back; the sixteen are not drawn",
+            { rows: last.rows.map((each) => [each.open, each.frame?.drawn, each.frame?.tall]).slice(-1), back: last.back.length },
         );
-        check(swapped.here === cast.askerCalled, "the bar names the app whose page is in front now", swapped.here);
+        check(Math.abs(last.scroll.top - own.scroll.top) < NEAR, "and its rows are where the person left them", { left: own.scroll, now: last.scroll });
     };
 
 /** One state after another: nothing of a state before is left. */

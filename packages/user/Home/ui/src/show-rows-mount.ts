@@ -6,12 +6,14 @@
 // stand-ins (show-rows-mock.ts).
 //
 // WHAT IS DRAWN, in the element handed in (dock.css, "stored actions"): one list for each page that has rows, and
-// only the list of the page in front is shown. A row is ONE LINE: the owner's picture, the rule's line, and on a row
-// that opens the turn that says so. A row that opens is one button, the whole line; a row that opens nothing is no
-// button. Under the line of an open row: a bar while its page has not said hello; the rule's sentence where its
-// page failed; else the owner's own page in its frame. A FRAME IS NEVER MOVED IN THE DOCUMENT (a frame that is
-// moved loads again): a row's element stays where it is while the rule calls it the same one (show-rows.ts
-// `elementOf`: its ticket, its owner and its kind), and a row whose kind is another is made again in its place.
+// only the list of the page in front is shown. EACH LIST SCROLLS BY ITSELF: where a page's rows were scrolled to is
+// that page's own while another page's list is the one shown. A row is ONE LINE: the owner's picture, the rule's
+// line, and on a row that opens the turn that says so. A row that opens is one button, the whole line; a row that
+// opens nothing is no button. Under the line of an open row: a bar while its page has not said hello; the rule's
+// sentence where its page failed; else the owner's own page in its frame. A FRAME IS NEVER MOVED IN THE DOCUMENT (a
+// frame that is moved loads again): a row's element stays where it is while the rule calls it the same one
+// (show-rows.ts `elementOf`: its ticket, its owner and its kind), and a row whose kind is another is made again in
+// its place.
 import {
     type FrameDid,
     ROW_FRAME,
@@ -172,10 +174,11 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         }
         if (!what.now && what.tall === undefined) return;
         draw();
-        // (The rule says when the rows' place is moved to the row: it is brought to the top of that place, so that
-        // the page under its line is in sight where the rows scroll.)
+        // (The rule says when a page's list is moved to the row: the row is brought to the top of its own list, which
+        // is what scrolls, so that the page under its line is in sight.)
         const row = one.holder.parentElement;
-        if (row && bringsToSight(what, one.made.page, deps.front())) on.scrollTop = row.offsetTop;
+        const list = row?.parentElement;
+        if (row && list && bringsToSight(what, one.made.page, deps.front())) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;
     };
 
     on.addEventListener("click", (event) => {

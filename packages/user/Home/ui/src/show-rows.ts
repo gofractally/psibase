@@ -257,10 +257,11 @@ export const framesOf = (state: ShowRows): ShowFrame[] =>
 export type FrameDid = { slot: Slot; word?: string; tall?: number; now?: "greeted" | "failed"; first?: true };
 
 /**
- * WHETHER THE ROWS' PLACE IS MOVED TO A ROW, so that the page under its line is in sight where the rows scroll:
- * ONCE, when that row's page is first shown, and only where the rows of the page that asked (`page`) are the ones
- * drawn (`front`: the page in front; undefined: no app's page is). WHERE THE PERSON SCROLLED TO IS THEIRS: a height,
- * a hello said again, a page that failed, and anything of a list that is not in front move nothing.
+ * WHETHER A PAGE'S LIST IS MOVED TO A ROW OF IT, so that the page under the row's line is in sight where the list
+ * scrolls (each page's list scrolls by itself, and keeps its place while another page's is the one drawn): ONCE,
+ * when that row's page is first shown, and only where the rows of the page that asked (`page`) are the ones drawn
+ * (`front`: the page in front; undefined: no app's page is). WHERE THE PERSON SCROLLED TO IS THEIRS: a height, a
+ * hello said again, a page that failed, and anything of a list that is not in front move nothing.
  */
 export const bringsToSight = (did: FrameDid, page: number, front: number | undefined): boolean => did.first === true && page === front;
 

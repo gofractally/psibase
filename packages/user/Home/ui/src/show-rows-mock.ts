@@ -38,8 +38,8 @@
 //   #show-mixed     four: two that open, one of an app that is not the person's, one of an app Home could not check
 //   #show-loading   one, open, its owner's page silent
 //   #show-sixteen   sixteen that open
-//   #show-two       two pages have shown: the one in front, sixteen that open; the one at the back, one, which was
-//                   open before that page went to the back; every owner's page silent
+//   #show-two       two pages have shown: the one in front, sixteen that open; the one at the back, twelve that
+//                   open; every owner's page silent
 import { ASK_AGAIN_MS } from "./arrive";
 import type { RowRead, ShowCame, ShowFrame } from "./show-rows";
 import { mountShowRows } from "./show-rows-mount";
@@ -272,16 +272,16 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
     }
     const ticket = (n: number) => (state[2] && n === 1 ? 18446744073709551615n : BigInt(n));
     const row = (n: number, app: string, says = true): RowRead => ({ ticket: ticket(n), app, says });
-    /** Sixteen that open, the first of them with the ticket `from`. */
-    const many = (from: number) => Array.from({ length: 16 }, (_, i) => row(from + i, i % 2 ? cast.second : cast.first));
+    /** `count` that open, the first of them with the ticket `from`. */
+    const many = (from: number, count: number) => Array.from({ length: count }, (_, i) => row(from + i, i % 2 ? cast.second : cast.first));
     /** What the page that asked shows, by the state. */
     const shown: Record<string, RowRead[]> = {
         one: [row(1, cast.first)],
         three: [row(1, cast.first), row(2, cast.quiet, false), row(3, "")],
         mixed: [row(1, cast.first), row(2, cast.second), row(3, cast.other), row(4, cast.unchecked)],
         loading: [row(1, cast.first)],
-        sixteen: many(1),
-        two: [row(1, cast.first)],
+        sixteen: many(1, 16),
+        two: many(1, 12),
     };
     const appOf = (page: number) => (page === PAGE ? cast.asker : cast.also);
     const named = (page: number) => ({ app: appOf(page), name: NAMES[appOf(page)] });
@@ -300,9 +300,9 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
     document.body.dataset.mockShows = "1";
     rows.came(show(PAGE, shown[state[1]]));
     if (state[1] === "two") {
-        // (The first page showed while it was in front: its one row is open. Then the other came to the front, and showed.)
+        // (The first page showed while it was in front. Then the other came to the front, and showed.)
         put(ALSO, "Budget 12");
-        rows.came(show(ALSO, many(2)));
+        rows.came(show(ALSO, many(13, 16)));
     }
     const does: Record<string, () => void> = {
         "mock-show-again": () => rows?.came(show(PAGE, shown[state[1]])),
