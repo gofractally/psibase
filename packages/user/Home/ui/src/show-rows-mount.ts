@@ -10,9 +10,34 @@
 // that opens the turn that says so. A row that opens is one button, the whole line; a row that opens nothing is no
 // button. Under the line of an open row: a bar while its page has not said hello; the rule's sentence where its
 // page failed; else the owner's own page in its frame. A FRAME IS NEVER MOVED IN THE DOCUMENT (a frame that is
-// moved loads again): a row's element stays where it is while its ticket and owner are the same.
-import { type FrameDid, type Knows, ROW_FRAME, type RowPicture, type ShowCame, type ShowFrame, allGone, bringsToSight, frameLoaded, frameSaid, framesOf, noRows, pageFailed, pageGone, pageGreeted, pictureOf, rowPressed, showCame, waitOver } from "./show-rows";
+// moved loads again): a row's element stays where it is while the rule calls it the same one (show-rows.ts
+// `elementOf`: its ticket, its owner and its kind), and a row whose kind is another is made again in its place.
+import {
+    type FrameDid,
+    ROW_FRAME,
+    type RowPicture,
+    type ShowCame,
+    type ShowFrame,
+    allGone,
+    bringsToSight,
+    elementOf,
+    frameLoaded,
+    frameSaid,
+    framesOf,
+    knowsOf,
+    noRows,
+    pageFailed,
+    pageGone,
+    pageGreeted,
+    pictureOf,
+    rowPressed,
+    ruledAgain,
+    showCame,
+    showOver,
+    waitOver,
+} from "./show-rows";
 import { type Slot, slotMade } from "./slot";
+import type { Known } from "./what-goes";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
 
@@ -24,8 +49,9 @@ export type ShowRowsDeps = {
     mark(app: string): Node;
     /** What the app's listing calls it, as Home knows it; "": it knows none. */
     name(app: string): string;
-    /** What Home knows of an owner now (show-rows.ts `knowsOf`). */
-    knows(app: string): Knows;
+    /** Whether the account's own list is read since Home started as it, and what Home knows now of the reasons a page may be framed by: the two `knowsOf` is handed (show-rows.ts). */
+    listRead(): boolean;
+    known(): Known;
     /** Home's clock (ms). */
     now(): number;
     /** The page in front, by Home's number for it. Undefined: no app's page is. */
@@ -56,6 +82,8 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
     let state = noRows();
     /** The frames there are, by load. */
     const frames = new Map<number, Framed>();
+    /** What Home knows now, as the rule is handed it. */
+    const knowing = () => ({ listRead: deps.listRead(), known: deps.known() });
 
     /** A row's element: its line (a button where the row opens), the bar, and the sentence under the line. */
     const rowEl = (row: RowPicture, key: string): HTMLElement => {
@@ -101,7 +129,7 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
             list.hidden = shown.page !== front;
             const picture = pictureOf(state, shown.page, deps.name);
             picture.forEach((row, i) => {
-                const key = `${row.ticket}:${row.app}`;
+                const key = elementOf(row);
                 const was = list.children[i] as HTMLElement | undefined;
                 const at = was?.dataset.key === key ? was : rowEl(row, key);
                 if (was && was !== at) was.replaceWith(at);
@@ -152,7 +180,18 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
     return {
         /** A show comes for a page, to be drawn now (after show-rows.ts `showWaits`, where Home waits before it draws). */
         came: (show: ShowCame): void => {
-            state = showCame(state, show, { knows: deps.knows, at: deps.now(), inFront: deps.front() === show.page });
+            const now = knowing();
+            state = showCame(state, show, { knows: (app) => knowsOf(app, now), at: deps.now(), inFront: deps.front() === show.page });
+            draw();
+        },
+        /** What Home may frame changed: each row is what the rule says of it now. */
+        ruled: (): void => {
+            state = ruledAgain(state, knowing());
+            draw();
+        },
+        /** The show is over on a channel. */
+        over: (page: number, channel: string): void => {
+            state = showOver(state, page, channel);
             draw();
         },
         /** The page that asked is gone. */

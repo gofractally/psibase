@@ -18,6 +18,7 @@ import {
     type ShowRows,
     allGone,
     bringsToSight,
+    elementOf,
     frameHeight,
     frameLoaded,
     frameSaid,
@@ -247,6 +248,32 @@ describe("WHAT A ROW IS, AND ITS ONE LINE: Home's fixed sentences, and never a w
 
     it("a frame's title, read out and not drawn, is Home's: whose own page it is", () => {
         expect(framesOf(showCame(noRows(), show([row(1, "accounts")]), now(T))).map((frame) => frame.title)).toEqual(["@accounts's own page: what this action does"]);
+    });
+});
+
+describe("WHICH ELEMENT A DRAWN ROW IS: one through every turn of the row, and another where its ticket, its owner or its kind is another (elementOf)", () => {
+    const of = (state: ShowRows) => pictureOf(state, 1, named).map(elementOf);
+
+    it("A ROW THAT OPENS IS ONE ELEMENT THROUGH EVERY TURN: closed, open with its page waited for, shown, failed, closed again (its frame is put into that element, and a frame that is moved loads again)", () => {
+        const waits = rowPressed(two(), 1, 1n);
+        const turns = [two(), waits, pageGreeted(waits, 1), pageFailed(waits, 1), rowPressed(waits, 1, 1n)];
+        expect([pictureOf(pageFailed(waits, 1), 1, named)[0].at, new Set(turns.map((state) => of(state)[0])).size]).toEqual(["failed", 1]);
+    });
+
+    it("ITS KIND IS ANOTHER, ITS ELEMENT IS ANOTHER (a row that opens is a button, one that opens nothing is none): a row that stops opening and one that opens now are made again, and a row whose kind is the same keeps its element", () => {
+        const before = showCame(noRows(), show([row(1, "accounts"), row(2, "tokens"), row(3, "shop")]), now(T));
+        // (`accounts` leaves the account's list, and the chain says that the producers speak for `shop`.)
+        const after = ruledAgain(before, { listRead: true, known: known({ dock: ["tokens"], lists: ["accounts"], ours: ["shop"] }) });
+        expect([pictureOf(before, 1, named).map((one) => one.at), pictureOf(after, 1, named).map((one) => one.at), of(before).map((was, i) => was === of(after)[i])]).toEqual([
+            ["closed", "closed", undefined],
+            [undefined, "closed", "closed"],
+            [false, true, false],
+        ]);
+    });
+
+    it("another ticket, and another owner for a ticket, are other elements (its owner's picture is made with the element, and its frame is started for its ticket)", () => {
+        const ones = [show([row(1, "accounts")]), show([row(2, "accounts")]), show([row(1, "tokens")])].map((came) => of(showCame(noRows(), came, now(T)))[0]);
+        expect(new Set(ones).size).toBe(3);
     });
 });
 

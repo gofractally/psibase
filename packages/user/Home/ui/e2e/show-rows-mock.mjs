@@ -4,14 +4,15 @@
 // where they begin; that a row that opens nothing is no button and takes no press; that one owner's frame is in the
 // document and no more; that nothing of a frame is drawn before its page said hello; that the rows scroll and the
 // page that asked keeps its half; that the rows are moved to a row once, when its page is first shown under the
-// page in front, and stay where the person scrolled them otherwise; a phone's width, light and dark.
+// page in front, and stay where the person scrolled them otherwise; that a row whose kind changes under the person's
+// eyes is a button exactly while it opens, with what is read out of its turn right; a phone's width, light and dark.
 //
 //   node e2e/show-rows-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
 // A PRESS ONLY ON WHAT IS IN SIGHT (launcher-steps.mjs `seen`; in a frame, `pressIn` below): a row, a press of the
 // strip (the mock's own: "Show again", "Later", "Page says hello", "Wait runs out", "Show nothing", "Page goes",
-// "Page says 200 tall", "Other page in front", "Hello from elsewhere"),
-// a press of a stand-in page's own. NO SLEEP ANYWHERE: the mock's clock stands still until "Later", Home's wait
+// "Page says 200 tall", "Other page in front", "Hello from elsewhere", "An app is removed", "It can be checked now",
+// "The show is over"), a press of a stand-in page's own. NO SLEEP ANYWHERE: the mock's clock stands still until "Later", Home's wait
 // runs out at "Wait runs out", and the walk waits on what the page shows. Parts at 1280 wide (light) and at 390
 // wide (dark, touch), with short and with long names. THE SENTENCES ARE WRITTEN HERE, not read from the page.
 // WebKit here is Playwright's WebKit: NOT Safari. PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core.
@@ -41,8 +42,23 @@ let parts = 0;
 // ---------------------------------------------------------------------------------------------------------
 // WHAT THE WALK EXPECTS, written here: the sample's apps as Home names them, and Home's sentences.
 // ---------------------------------------------------------------------------------------------------------
-/** The sample's apps, short and long: what the listings call the two whose pages ask; the two whose pages open (account, as Home names it, its picture's letter); the one that does not say; the one that is not the person's; the one Home could not check; and row 1's ticket. */
-const SHORT = { long: false, askerCalled: "Proposals", alsoCalled: "Budgets", first: "accounts", firstNamed: "@accounts", firstLetter: "A", second: "tokens", secondNamed: '@tokens ("Wallet")', quietNamed: '@ipfs ("Files")', quietLetter: "F", other: "polls", unchecked: "calendar", ticket: "1" };
+/** The sample's apps, short and long: what the listings call the two whose pages ask; the two whose pages open (account, as Home names it, its picture's letter); the one that does not say; the one that is not the person's; the one Home could not check (and as Home names it once it can); and row 1's ticket. */
+const SHORT = {
+    long: false,
+    askerCalled: "Proposals",
+    alsoCalled: "Budgets",
+    first: "accounts",
+    firstNamed: "@accounts",
+    firstLetter: "A",
+    second: "tokens",
+    secondNamed: '@tokens ("Wallet")',
+    quietNamed: '@ipfs ("Files")',
+    quietLetter: "F",
+    other: "polls",
+    unchecked: "calendar",
+    uncheckedNamed: "@calendar",
+    ticket: "1",
+};
 const LONG = {
     long: true,
     askerCalled: "Tool Library Co-operative",
@@ -56,6 +72,7 @@ const LONG = {
     quietLetter: "T",
     other: "members-and-volunteers-7",
     unchecked: "allotment-seed-exchange3",
+    uncheckedNamed: "@allotment-seed-exchange3",
     ticket: "18446744073709551615",
 };
 const WORDS = {
@@ -89,6 +106,9 @@ const GOES = ["#mock-show-goes", `"Page goes", in the strip,`];
 const TALL = ["#mock-show-tall", `"Page says 200 tall", in the strip,`];
 const OTHER = ["#mock-show-other", `"Other page in front", in the strip,`];
 const ELSEWHERE = ["#mock-show-elsewhere", `"Hello from elsewhere", in the strip,`];
+const REMOVED = ["#mock-show-removed", `"An app is removed", in the strip,`];
+const CHECKED = ["#mock-show-checked", `"It can be checked now", in the strip,`];
+const OVER = ["#mock-show-over", `"The show is over", in the strip,`];
 /** A row of a page that is not in front. */
 const BACK = "#shows > .shows-of[hidden] > .show-row";
 
@@ -417,6 +437,61 @@ const mixed =
         check(pressed && JSON.stringify(opens(after)) === JSON.stringify(opens(second)) && after.frames === 1 && !!after.rows[1]?.frame, "a press on each of the two that open nothing makes no frame and closes nothing", { opens: opens(after), frames: after.frames });
     };
 
+/** The same four, and what Home may frame changes under them: the app Home could not check can be checked; an app is removed while its row is open; the row that opens now is pressed; the show is over. */
+const changes =
+    (cast) =>
+    async ({ page, check, press, row, inFrame, picture }) => {
+        // ---- row 1 open, and its owner's page pressed: what shows that the page is the same one later ----
+        if (!(await row(1, "row 1"))) return;
+        if (!(await at(page, 1, "shown")) || !(await asTall(page, 1))) throw new Error("row 1's page did not come up");
+        if (!(await inFrame(FRAME(1), "#more", "the owner's page's own press"))) return;
+        if (!(await until(page, (selector) => document.querySelector(selector)?.contentDocument?.getElementById("key")?.hidden === false, FRAME(1)))) throw new Error("the owner's page did not take its own press");
+
+        // ---- the app Home could not check can be checked ----
+        if (!(await press(CHECKED))) return;
+        const checked = await now(page);
+        await picture("1-it-can-be-checked");
+        const fourth = checked.rows[3];
+        check(fourth?.words === `${WORDS.place(4, 4)}${cast.uncheckedNamed}` && fourth.button && fourth.turn && fourth.open === "false", "the app Home could not check can be checked: its row is the app as Home names it, a button with its turn, and its turn says closed", { words: fourth?.words, button: fourth?.button, turn: fourth?.turn, open: fourth?.open });
+        check(
+            checked.rows[0]?.open === "true" && checked.frames === 1 && checked.rows[0].frame?.drawn === true && checked.rows[0].frame.key === true && JSON.stringify(checked.posted) === JSON.stringify([ORIGIN(cast.first)]),
+            "the open row is as it was: open, its owner's page the same document with what was pressed in it, and no page loaded anew",
+            { open: checked.rows[0]?.open, frames: checked.frames, frame: checked.rows[0]?.frame, posted: checked.posted },
+        );
+
+        // ---- an app is removed while its row is open ----
+        if (!(await press(REMOVED))) return;
+        const removed = await now(page);
+        await picture("2-an-app-is-removed");
+        const gone = removed.rows[0];
+        check(gone?.words === `${WORDS.place(1, 4)}${WORDS.notYours(cast.first)}` && !gone.button && !gone.turn && gone.open === null, "an app is removed while its row is open: the row says that it is not one of the person's apps, and is no button: it has no turn, and nothing says of it that it is open or closed", { words: gone?.words, button: gone?.button, turn: gone?.turn, open: gone?.open });
+        check(removed.frames === 0 && JSON.stringify(removed.told) === "[]", "its owner's page is gone from the document, and what is around the rows was told so", { frames: removed.frames, told: removed.told });
+        if (!(await row(1, "the row that no longer opens"))) return;
+        const pressed = await now(page);
+        check(pressed.frames === 0 && JSON.stringify(opens(pressed)) === JSON.stringify([null, "false", null, "false"]), "a press on the row that no longer opens makes no frame and opens nothing: the two buttons say closed, and the two that open nothing say neither", { frames: pressed.frames, opens: opens(pressed) });
+
+        // ---- the row that opens now is pressed ----
+        if (!(await row(4, "the row that opens now"))) return;
+        const up = (await at(page, 4, "shown")) && (await answered(page, 4));
+        const open = await now(page);
+        await picture("3-the-checked-row-open");
+        check(
+            up && JSON.stringify(opens(open)) === JSON.stringify([null, "false", null, "true"]) && open.frames === 1 && open.rows[3]?.frame?.title === WORDS.title(cast.unchecked) && open.rows[3].frame.for === "4",
+            "the row that opens now is pressed: its turn says open, and its owner's own page is shown, started for its stored action",
+            { opens: opens(open), frames: open.frames, title: open.rows[3]?.frame?.title, for: open.rows[3]?.frame?.for },
+        );
+
+        // ---- the show is over ----
+        if (!(await press(OVER))) return;
+        const over = await now(page);
+        await picture("4-the-show-is-over");
+        check(
+            !over.shown && over.rows.length === 0 && over.frames === 0 && JSON.stringify(over.told) === "[]" && !!over.asker && over.asked !== null && Math.abs(over.asker.bottom - over.stage.bottom) < NEAR,
+            "the show is over: no rows, no owner's page, and the page that asked is still there, with the whole stage again",
+            { shown: over.shown, rows: over.rows.length, frames: over.frames, told: over.told, asker: over.asker, stage: over.stage },
+        );
+    };
+
 /** One stored action, whose owner's page opens: open from the start; the two-second rule; a show of nothing; the page gone. */
 const one =
     (cast) =>
@@ -584,9 +659,11 @@ const two =
     };
 
 /** One state after another: nothing of a state before is left. */
-const inTurn = async ({ page, check, row }) => {
-    if (!(await row(1, "row 1"))) return;
-    if (!(await at(page, 1, "shown"))) throw new Error("row 1's page did not come up before the state is left");
+const inTurn = async ({ page, check, press, row }) => {
+    if (!(await row(2, "row 2"))) return;
+    if (!(await at(page, 2, "shown"))) throw new Error("row 2's page did not come up before the state is left");
+    // (And the state is left with an app removed: the next state's one row is that app's.)
+    if (!(await press(REMOVED))) return;
     await page.evaluate(() => (location.hash = "#show-one"));
     await until(page, () => document.querySelectorAll("#shows .show-row").length === 1);
     // (Its owner's page is shown: the word of its load was posted by then.)
@@ -611,6 +688,8 @@ try {
     await part(browser, "phone dark, three, long", { ...PHONE, state: "#show-three-long" }, three(LONG));
     await part(browser, "wide light, mixed", { ...WIDE, state: "#show-mixed" }, mixed(SHORT));
     await part(browser, "phone dark, mixed, long", { ...PHONE, state: "#show-mixed-long" }, mixed(LONG));
+    await part(browser, "wide light, mixed, what Home may frame changes", { ...WIDE, state: "#show-mixed" }, changes(SHORT));
+    await part(browser, "phone dark, mixed, long, what Home may frame changes", { ...PHONE, state: "#show-mixed-long" }, changes(LONG));
     await part(browser, "wide light, one", { ...WIDE, state: "#show-one" }, one(SHORT));
     await part(browser, "phone dark, one, long", { ...PHONE, state: "#show-one-long" }, one(LONG));
     await part(browser, "wide light, loading", { ...WIDE, state: "#show-loading" }, loading(SHORT));

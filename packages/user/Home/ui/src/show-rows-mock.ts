@@ -11,7 +11,8 @@
 //     mount as said by the made-up origin of that frame's owner; after the strip's press "Hello from elsewhere", the
 //     next hello as said by an origin that is no sample app's.
 //   - THE CLOCK: a number that stands still, until "Later" puts it forward by Home's two seconds.
-//   - WHAT HOME KNOWS OF AN OWNER: written out here for each sample app.
+//   - WHAT HOME KNOWS (what-goes.ts `Known`): written out here for the sample apps (`known`), and changed by two of
+//     the strip's presses; the mount is told that it changed.
 //   - THE STRIP'S PRESSES (each state's strip has its own: `STRIP`):
 //       "Show again"           the page that asked shows the same stored actions again
 //       "Later"                two seconds pass
@@ -24,6 +25,9 @@
 //       "Other page in front"  the page at the back comes to the front
 //       "Hello from elsewhere" each owner's page says its hello, with the word it was posted, and the mock hands it
 //                              to Home's mount as said by a document of another origin
+//       "An app is removed"    the first sample app whose page opens is no longer one of the person's apps
+//       "It can be checked now" Home can check the app it could not: it is one of the network's own pages
+//       "The show is over"     the show of the page that asked is over, on the channel it came on
 // Noted on the page (`data-shows`), for whoever counts: the frames the mount made and has not taken away; the origin
 // each word of a load was posted for; how many hellos were handed over as said by another origin.
 //
@@ -37,9 +41,10 @@
 //   #show-two       two pages have shown: the one in front, sixteen that open; the one at the back, one, which was
 //                   open before that page went to the back; every owner's page silent
 import { ASK_AGAIN_MS } from "./arrive";
-import type { Knows, RowRead, ShowCame, ShowFrame } from "./show-rows";
+import type { RowRead, ShowCame, ShowFrame } from "./show-rows";
 import { mountShowRows } from "./show-rows-mount";
 import { WORD_BYTES, wordOf } from "./slot";
+import type { Known } from "./what-goes";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
 type Mark = (account: string, label: string, cls?: string) => Node;
@@ -79,15 +84,26 @@ const PRESSES: [id: string, label: string][] = [
     ["mock-show-tall", `Page says ${SAID_TALL} tall`],
     ["mock-show-other", "Other page in front"],
     ["mock-show-elsewhere", "Hello from elsewhere"],
+    ["mock-show-removed", "An app is removed"],
+    ["mock-show-checked", "It can be checked now"],
+    ["mock-show-over", "The show is over"],
 ];
-/** THE STRIP OF EACH STATE: a state with one page that asked has the first six presses; the others are in the states they are for. */
+/**
+ * THE STRIP OF EACH STATE: a state with one page that asked has the first six presses; the others are in the states
+ * they are for. "mixed" has the last three and none of the six: a phone's strip has two lines.
+ */
 const ONE_PAGE = ["mock-show-again", "mock-show-later", "mock-show-hello", "mock-show-wait", "mock-show-nothing", "mock-show-goes"];
-const STRIP: Record<string, string[]> = { one: ONE_PAGE, three: ONE_PAGE, mixed: ONE_PAGE, loading: [...ONE_PAGE, "mock-show-elsewhere"], sixteen: [...ONE_PAGE, "mock-show-tall"], two: ["mock-show-hello", "mock-show-tall", "mock-show-other"] };
+const STRIP: Record<string, string[]> = {
+    one: ONE_PAGE,
+    three: ONE_PAGE,
+    mixed: ["mock-show-removed", "mock-show-checked", "mock-show-over"],
+    loading: [...ONE_PAGE, "mock-show-elsewhere"],
+    sixteen: [...ONE_PAGE, "mock-show-tall"],
+    two: ["mock-show-hello", "mock-show-tall", "mock-show-other"],
+};
 const originOf = (app: string) => `https://${app}.mock.example`;
 /** An origin that is no sample app's. */
 const ELSEWHERE = "https://elsewhere.mock.example";
-/** What Home knows of an owner, in the sample: it may frame the two whose pages open; of one a question is still open; it may frame no other. */
-const knowsOf = (cast: Cast | undefined, app: string): Knows => (app === cast?.first || app === cast?.second ? "may" : app === cast?.unchecked ? "not-known" : "may-not");
 
 /** The stand-in for a page that asked: a sample app's own page under `heading`, in its own colours, with a press of its own. */
 const asking = (heading: string): string => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark">
@@ -160,6 +176,20 @@ let up: { cast: Cast; silent: boolean; tall: boolean } | undefined;
 let told: { posted: string[]; elsewhere: number } = { posted: [], elsewhere: 0 };
 /** The strip's press was made: the next hello of a frame is handed over as said by `ELSEWHERE`. */
 let fromElsewhere = false;
+/** What the strip's presses changed of what Home knows, in the state that is up: the first app whose page opens was removed; the app Home could not check was checked. */
+let changed = { removed: false, checked: false };
+/**
+ * WHAT HOME KNOWS, in the sample (what-goes.ts `Known`): the person's apps are the two whose pages open, the first of
+ * them until it is removed; the accounts service has answered, and the account in use has no auth service of its
+ * own; no role is in use; of one app the chain has not said where its account stands, and once it is checked that
+ * app is one of the network's own pages; no other app is.
+ */
+const known = (): Known => ({
+    inDock: (app) => (app === up?.cast.first && !changed.removed) || app === up?.cast.second,
+    sessionAuth: { answer: undefined },
+    stack: { inUse: false, confirmed: false, auth: [] },
+    networksOwn: (app) => (app !== up?.cast.unchecked ? false : changed.checked ? true : undefined),
+});
 
 const note = () => {
     document.documentElement.dataset.shows = JSON.stringify({ frames: [...started.values()].map((made) => `${made.app} ${made.ticket}`), ...told });
@@ -181,6 +211,7 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
     waits.length = 0;
     told = { posted: [], elsewhere: 0 };
     fromElsewhere = false;
+    changed = { removed: false, checked: false };
     rows?.clear();
     delete document.body.dataset.mockShows;
     if (!state || !stage) return undefined;
@@ -194,7 +225,8 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
             el,
             mark: (app) => mark(app, NAMES[app] ?? app),
             name: (app) => NAMES[app] ?? "",
-            knows: (app) => knowsOf(up?.cast, app),
+            listRead: () => true,
+            known,
             now: () => clock,
             front: () => front,
             origin: originOf,
@@ -250,7 +282,8 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
     };
     const appOf = (page: number) => (page === PAGE ? cast.asker : cast.also);
     const named = (page: number) => ({ app: appOf(page), name: NAMES[appOf(page)] });
-    const show = (page: number, some: RowRead[]): ShowCame => ({ page, app: appOf(page), channel: `asker:${page}:main`, rows: some });
+    const channelOf = (page: number) => `asker:${page}:main`;
+    const show = (page: number, some: RowRead[]): ShowCame => ({ page, app: appOf(page), channel: channelOf(page), rows: some });
     const toFront = (page: number) => {
         front = page;
         for (const [n, frame] of askers) frame.classList.toggle("on", n === page);
@@ -297,6 +330,15 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
             fromElsewhere = started.size > 0;
             for (const frame of started.keys()) frame.contentWindow?.postMessage({ mock: "hello" }, "*");
         },
+        "mock-show-removed": () => {
+            changed.removed = true;
+            rows?.ruled();
+        },
+        "mock-show-checked": () => {
+            changed.checked = true;
+            rows?.ruled();
+        },
+        "mock-show-over": () => rows?.over(PAGE, channelOf(PAGE)),
     };
     const strip = document.getElementById("mock-foot");
     const before = strip?.querySelector(".grow") ?? null;

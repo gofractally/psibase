@@ -315,6 +315,17 @@ export const pictureOf = (state: ShowRows, page: number, name: (app: string) => 
     });
 };
 
+/**
+ * WHICH ELEMENT A DRAWN ROW IS, as a word: the same word, the same element. What is made once with a row's element is
+ * in it: the ticket its frame is started for, its owner (the owner's picture), and ITS KIND: a row that opens is a
+ * button, and one that opens nothing is none, so a row whose kind is another is made again. ITS TURN IS NOT IN IT: a
+ * row that opens is one element whether it is closed or open, its page waited for, shown or failed, so its frame
+ * stays in the element it was put into (a frame that is moved in the document loads again). A ROW WHOSE KIND IS
+ * ANOTHER HAS NO FRAME JUST THEN: only a row that opens has one; where it stops opening the rule has closed it
+ * (`ruledAgain`) or it is a new show's (`showCame`), and where it opens now its frame is yet to be made.
+ */
+export const elementOf = (row: RowPicture): string => `${row.ticket}:${row.app}:${row.at ? "opens" : "opens nothing"}`;
+
 /** What `showWaits` is handed. `S`: the store's answer about one app; `C`: the chain's about one account. */
 export type WaitDoings<S, C> = {
     /** Whether the account's own list is read since Home started as it (arrive.ts `waitsForList`). */
