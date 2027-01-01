@@ -176,9 +176,9 @@ namespace LocalService
    /// (`Authorization: Bearer padm.<token>`). The token is not kept: `id`
    /// is the SHA-256 of it, in hex. `session` is the id of the admin
    /// session it was issued to, or empty if the caller had none. `account`
-   /// is the chain account it was issued to, where the caller had no such
-   /// session and was an admin by its sign-in as that account: the token
-   /// is then good only while the account is an admin of the node.
+   /// is the chain account it was issued to, where the caller was an admin
+   /// by its sign-in as that account and by nothing else: the token is then
+   /// good only while the account is an admin of the node.
    struct AdminTokenRow
    {
       std::string                           id;
@@ -192,7 +192,7 @@ namespace LocalService
    PSIO_REFLECT_TYPENAME(AdminTokenTable)
 
    /// A chain login token for the account x-admin that an admin session
-   /// was given (GET /admin_login), so that it can be retired with the
+   /// was given (POST /admin_login), so that it can be retired with the
    /// session. `id` is the token's own id and `exp` its expiry in seconds
    /// since 1970, as r-transact gave them.
    struct AdminChainTokenRow

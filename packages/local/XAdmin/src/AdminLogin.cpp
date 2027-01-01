@@ -1348,21 +1348,19 @@ namespace LocalService::AdminLogin
          PSIO_REFLECT(TokenReply, token, expires)
       };
 
-      HttpReply issueToken(const HttpRequest&                                   req,
-                           const std::function<bool()>&                         authorized,
-                           const std::function<std::optional<AccountNumber>()>& signedInAccount)
+      HttpReply issueToken(const std::function<std::optional<AdminBy>()>& adminBy)
       {
          // As for any admin route: the reply says nothing about why
-         if (!authorized())
+         auto admin = adminBy();
+         if (!admin)
             return fail(HttpStatus::unauthorized, "Not authorized");
-         auto          session = liveSession(req);
-         auto          now     = nowUs();
-         auto          token   = randomBase64Url();
+         auto          now   = nowUs();
+         auto          token = randomBase64Url();
          AdminTokenRow row{.id      = hexOf(hashOf(token)),
-                           .session = session ? session->id : std::string{},
+                           .session = std::move(admin->session),
                            .expires = now + static_cast<std::int64_t>(tokenSeconds) * second,
                            .created = now,
-                           .account = session ? std::nullopt : signedInAccount()};
+                           .account = admin->account};
          auto          service  = XAdmin{};
          auto          tokens   = service.open<AdminTokenTable>();
          auto          sessions = service.open<AdminSessionTable>();
@@ -1924,14 +1922,22 @@ namespace LocalService::AdminLogin
       return state && inDevelopment(*state);
    }
 
-   bool authorizes(const HttpRequest& req)
+   std::optional<std::string> authorizingSession(const HttpRequest& req)
    {
       // The cookie belongs to the admin host: it means nothing elsewhere
-      if (!adminRootHost(req.host) || !hasSession(req))
-         return false;
+      if (!adminRootHost(req.host))
+         return {};
+      auto session = liveSession(req);
       // ... and only on a request of the admin page's own, whatever its
       // method (fromAdminPage).
-      return fromAdminPage(req);
+      if (!session || !fromAdminPage(req))
+         return {};
+      return std::move(session->id);
+   }
+
+   bool authorizes(const HttpRequest& req)
+   {
+      return authorizingSession(req).has_value();
    }
 
    bool cookieMayAct(const HttpRequest& req)
@@ -2008,10 +2014,9 @@ namespace LocalService::AdminLogin
       retire(retired);
    }
 
-   std::optional<HttpReply> serve(
-       const HttpRequest&                                   req,
-       const std::function<bool()>&                         authorized,
-       const std::function<std::optional<AccountNumber>()>& signedInAccount)
+   std::optional<HttpReply> serve(const HttpRequest&                             req,
+                                  const std::function<bool()>&                   authorized,
+                                  const std::function<std::optional<AdminBy>()>& adminBy)
    {
       auto rootHost = adminRootHost(req.host);
       if (!rootHost)
@@ -2044,7 +2049,7 @@ namespace LocalService::AdminLogin
       if (path == "/admin-login/finish")
          return signInFinish(req);
       if (path == "/admin-login/token")
-         return issueToken(req, authorized, signedInAccount);
+         return issueToken(adminBy);
       return signOut(req);
    }
    std::optional<VaultActor> vaultActor(const HttpRequest& req)

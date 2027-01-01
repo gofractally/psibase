@@ -638,41 +638,47 @@ namespace LocalService
                 !frozenByItsOwner(account);
       }
 
-      std::optional<AccountNumber> signedInAccount(const HttpRequest&          req,
-                                                   std::optional<std::int32_t> socket)
-      {
-         if (isAdminSocket(socket, !forwardedFor(req).empty()))
-            return {};
-         bool cookieRefused = false;
-         auto signedIn      = checkAuthChain(req, socket, cookieRefused);
-         if (auto account = std::get_if<Auth::Account>(&signedIn))
-            return account->value;
-         return {};
-      }
-
       struct Authenticator
       {
-         std::vector<HttpHeader> challenges;
-         bool                    hasUser = false;
-         bool                    operator()(Auth::Account&& account)
+         std::vector<HttpHeader>      challenges;
+         bool                         hasUser = false;
+         std::optional<AccountNumber> admin;
+         void                         operator()(Auth::Account&& account)
          {
             hasUser = true;
-            return isNodeAdmin(account.value);
+            if (isNodeAdmin(account.value))
+               admin = account.value;
          }
-         bool operator()(Auth::LocalUsername&& username)
-         {
-            hasUser = true;
-            return true;
-         }
-         bool operator()(Auth::Unauthenticated&& unauth)
+         void operator()(Auth::LocalUsername&& username) { hasUser = true; }
+         void operator()(Auth::Unauthenticated&& unauth)
          {
             for (auto& challenge : unauth.challenges)
             {
                challenges.push_back({"WWW-Authenticate", std::move(challenge)});
             }
-            return false;
          }
-         bool add(AuthResult&& result) { return std::visit(*this, std::move(result)); }
+         std::optional<AdminLogin::AdminBy> adminBy(const HttpRequest&          req,
+                                                    std::optional<std::int32_t> socket)
+         {
+            // The direct admin's session (see AdminLogin.cpp for its rule).
+            if (auto session = AdminLogin::authorizingSession(req))
+               return AdminLogin::AdminBy{.session = std::move(*session)};
+            if (isAdminSocket(socket, !forwardedFor(req).empty()))
+               return AdminLogin::AdminBy{};
+            HttpRequest subrequest{.host        = req.host,
+                                   .method      = req.method,
+                                   .target      = req.target,
+                                   .contentType = req.contentType,
+                                   .headers     = req.headers};
+            bool        cookieRefused = false;
+            std::visit(*this, checkAuthChain(subrequest, socket, cookieRefused));
+            if (admin)
+               return AdminLogin::AdminBy{.account = admin};
+            // Known, and not allowed: forbidden rather than asked to sign in
+            if (cookieRefused)
+               hasUser = true;
+            return {};
+         }
          std::optional<HttpReply> getError() &&
          {
             if (hasUser)
@@ -909,25 +915,8 @@ namespace LocalService
    std::optional<HttpReply> XAdmin::checkAuth(const HttpRequest&          req,
                                               std::optional<std::int32_t> socket)
    {
-      if (isAdminSocket(socket, !forwardedFor(req).empty()))
-         return {};
-
       Authenticator authenticator;
-      HttpRequest   subrequest{.host        = req.host,
-                               .method      = req.method,
-                               .target      = req.target,
-                               .contentType = req.contentType,
-                               .headers     = req.headers};
-
-      bool cookieRefused = false;
-      if (authenticator.add(checkAuthChain(subrequest, socket, cookieRefused)))
-         return std::nullopt;
-      // Known, and not allowed: forbidden rather than asked to sign in
-      if (cookieRefused)
-         authenticator.hasUser = true;
-      // Last, so that nothing above gives a different answer than before:
-      // the direct admin's session (see AdminLogin.cpp for its rule).
-      if (AdminLogin::authorizes(req))
+      if (authenticator.adminBy(req, socket))
          return std::nullopt;
       // And what the admin page presents to the other local services
       if (AdminLogin::tokenAuthorizes(req, isNodeAdmin))
@@ -984,7 +973,7 @@ namespace LocalService
          // Open to a visitor with no authority: this is how one is gained.
          return AdminLogin::serve(
              req, [&] { return !checkAuth(req, socket).has_value(); },
-             [&] { return signedInAccount(req, socket); });
+             [&] { return Authenticator{}.adminBy(req, socket); });
       }
       else if (target == "/vault" || target.starts_with("/vault/"))
       {

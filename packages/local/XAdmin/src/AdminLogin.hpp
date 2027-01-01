@@ -62,6 +62,8 @@ namespace LocalService::AdminLogin
    /// of where it is from are not.
    bool authorizes(const psibase::HttpRequest& req);
 
+   std::optional<std::string> authorizingSession(const psibase::HttpRequest& req);
+
    /// Whether a request whose authority is a cookie (which a browser adds
    /// by itself to what any page of this network asks) may act on it,
    /// whatever its method: on the admin host, the rule of `authorizes`
@@ -74,8 +76,7 @@ namespace LocalService::AdminLogin
    /// True if the request carries a live `Bearer padm.<token>` and may act
    /// on it: it is for a host of the node other than the admin host, and
    /// its Origin is the admin host's own origin. On the admin host a token
-   /// is nothing. A token that was given to a chain account is live only
-   /// while `isNodeAdmin` says that the account is an admin of the node.
+   /// is nothing.
    bool tokenAuthorizes(const psibase::HttpRequest&                        req,
                         const std::function<bool(psibase::AccountNumber)>& isNodeAdmin);
 
@@ -135,13 +136,15 @@ namespace LocalService::AdminLogin
    /// {"error": message}, never kept, readable by no other origin
    psibase::HttpReply refusal(psibase::HttpStatus status, std::string_view message);
 
+   struct AdminBy
+   {
+      std::string                           session;
+      std::optional<psibase::AccountNumber> account;
+   };
+
    /// The routes under /admin-login/. `authorized` says whether the request
-   /// passes x-admin's admin check; the state and the token routes ask it.
-   /// `signedInAccount` says which chain account the request is signed in
-   /// as, and nothing on the node's own connection: a token asked for with
-   /// no admin session is given to that account.
-   std::optional<psibase::HttpReply> serve(
-       const psibase::HttpRequest&                                   req,
-       const std::function<bool()>&                                  authorized,
-       const std::function<std::optional<psibase::AccountNumber>()>& signedInAccount);
+   /// passes x-admin's admin check; it is asked only by the state route.
+   std::optional<psibase::HttpReply> serve(const psibase::HttpRequest&  req,
+                                           const std::function<bool()>& authorized,
+                                           const std::function<std::optional<AdminBy>()>& adminBy);
 }  // namespace LocalService::AdminLogin

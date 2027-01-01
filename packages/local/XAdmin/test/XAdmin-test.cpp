@@ -996,6 +996,9 @@ TEST_CASE("x-admin login: the session is an admin's authority, from the admin ho
          HttpStatus::unauthorized);
    CHECK(f.send("GET", "/identity_gate", "", {remote, cookie(session)}, "x-http.psibase.io")
              .status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/identity_gate", "",
+                {remote, cookie(session), {"Sec-Fetch-Site", "same-origin"}}, "x-http.psibase.io")
+             .status == HttpStatus::unauthorized);
 
    // The local connection needs no cookie and no Origin, as before
    CHECK(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":false})").status ==
@@ -1549,7 +1552,7 @@ TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a cha
    CHECK(f.send("GET", "/config", "", {remote, asAlice}).status == HttpStatus::ok);
 }
 
-TEST_CASE("x-admin login: a token given to an appointed account lasts while it is appointed")
+TEST_CASE("x-admin login: a token ends with the session or the appointed account it was given to")
 {
    DefaultTestChain chain;
    Fixture          f(chain);
@@ -1566,16 +1569,29 @@ TEST_CASE("x-admin login: a token given to an appointed account lasts while it i
    const HttpHeader asAlice{"Authorization",
                             "Bearer " + chain.login(alice, SystemService::Accounts::service)};
 
-   auto givenToAlice      = f.token({remote, asAlice});
-   auto givenToTheSession = f.token({remote, asAlice, cookie(session)});
-   auto givenToTheNode    = f.token({asAlice});
+   const HttpHeader anotherHostsPage{"Sec-Fetch-Site", "same-site"};
+
+   auto givenToAlice               = f.token({remote, asAlice});
+   auto givenToAliceNotTheSession  = f.token({remote, asAlice, cookie(session), anotherHostsPage});
+   auto givenToTheSession          = f.token({remote, asAlice, cookie(session)});
+   auto givenToTheSessionAtTheNode = f.token({cookie(session)});
+   auto givenToTheNode             = f.token({asAlice});
    CHECK(f.peers(givenToAlice));
+   CHECK(f.peers(givenToAliceNotTheSession));
    CHECK(f.peers(givenToTheSession));
+   CHECK(f.peers(givenToTheSessionAtTheNode));
    CHECK(f.peers(givenToTheNode));
 
    REQUIRE(appoint(false) == HttpStatus::ok);
    CHECK(!f.peers(givenToAlice));
+   CHECK(!f.peers(givenToAliceNotTheSession));
    CHECK(f.peers(givenToTheSession));
+   CHECK(f.peers(givenToTheSessionAtTheNode));
+   CHECK(f.peers(givenToTheNode));
+
+   REQUIRE(f.post("/admin-login/out", "", {cookie(session)}).status == HttpStatus::noContent);
+   CHECK(!f.peers(givenToTheSession));
+   CHECK(!f.peers(givenToTheSessionAtTheNode));
    CHECK(f.peers(givenToTheNode));
 }
 
