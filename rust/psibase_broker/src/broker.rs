@@ -2017,6 +2017,10 @@ impl Broker {
             body: psio::to_pssz(&(self.user.clone(), app.to_string(), self.chain.clone())),
             ..Envelope::default()
         };
+        // The first message is an entry made for no request, WHATEVER
+        // CAUSED THE START. A plugin the host adds because a call of a
+        // chain that only reads addressed it is held by nothing here; in
+        // the entry that delivers that call it is held as the call is.
         self.hand(&address, login, Entry::default());
     }
 
@@ -11221,6 +11225,75 @@ mod tests {
                 (
                     Some(ERROR.to_string()),
                     Vec::<&str>::new(),
+                    may_only_read("outside", words)
+                ),
+                "{mark:?}"
+            );
+        }
+    }
+
+    /// At one entry of a plugin: the message that entered it, what the host
+    /// is handed of what the plugin sent there, and what the plugin is told
+    /// of the call it made there.
+    type AtAnEntry = (String, Vec<String>, Option<(String, String)>);
+
+    /// The host adds `notes`' plugin BECAUSE A CALL OF THE MARKED CHAIN
+    /// ADDRESSED IT ([`waits_for_a_plugin`]). The plugin makes the same
+    /// call of the table twice, naming no request: AT ITS FIRST MESSAGE
+    /// (numbered 5), which is carried before the host says that the plugin
+    /// is there, and IN THE ENTRY THAT DELIVERS THE REQUEST THAT STARTED IT
+    /// (numbered 6). What came of each, in that order.
+    fn started_for_a_read(mark: OnlyReads) -> (AtAnEntry, AtAnEntry) {
+        let (mut broker, _tokens) = waits_for_a_plugin(mark);
+        let notes = Fake::default();
+        let names = |calls: Vec<HostCall>| -> Vec<String> {
+            calls.into_iter().map(|call| call.method).collect()
+        };
+        // (Sent at the plugin's first entry: its first message's.)
+        notes.send_next(by_itself("outside", 5));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        let entered_by = notes.last().method;
+        let at_the_first_message = (entered_by, names(broker.pump()), heard(&notes, 5));
+        // (Sent at the plugin's next entry: the one that delivers the request.)
+        let before = notes.seen().len();
+        notes.send_next(by_itself("outside", 6));
+        broker.plugin_loaded("notes", true);
+        let handed = names(broker.pump());
+        let entered_by = notes
+            .seen()
+            .get(before)
+            .map_or(String::new(), |entered| entered.method.clone());
+        (at_the_first_message, (entered_by, handed, heard(&notes, 6)))
+    }
+
+    /// THE FIRST MESSAGE OF A PLUGIN THAT IS STARTED IS AN ENTRY MADE FOR NO
+    /// REQUEST, WHATEVER CAUSED THE START. A call of the marked chain
+    /// addressed a plugin that was not here, and the host added it for
+    /// that. The call of the table the plugin makes at its first message,
+    /// naming no request, is held by nothing: the host is handed it.
+    #[test]
+    fn at_its_first_message_a_plugin_that_a_read_started_is_held_by_nothing() {
+        for (mark, _) in MARKS {
+            assert_eq!(
+                started_for_a_read(mark).0,
+                (LOGIN.to_string(), vec!["outside".to_string()], None),
+                "{mark:?}"
+            );
+        }
+    }
+
+    /// AND IN THE ENTRY OF THE REQUEST THAT STARTED IT THE SAME CALL IS
+    /// REFUSED in the mark's words, and no host is handed it: that entry
+    /// carries what the request is held to, as for a plugin that was here
+    /// already.
+    #[test]
+    fn in_the_entry_of_the_request_that_started_it_a_plugin_is_held_as_that_request_is() {
+        for (mark, words) in MARKS {
+            assert_eq!(
+                started_for_a_read(mark).1,
+                (
+                    "open".to_string(),
+                    Vec::new(),
                     may_only_read("outside", words)
                 ),
                 "{mark:?}"
