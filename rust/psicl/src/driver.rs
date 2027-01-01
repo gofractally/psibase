@@ -1809,6 +1809,15 @@ impl Question {
     pub fn is_secret(&self) -> bool {
         matches!(self.kind, QuestionKind::Passphrase { .. })
     }
+    /// THE APP WHOSE PLUGIN'S CALL LED TO THE QUESTION: the app it is
+    /// asked for, but for a request to a host outside the network, which
+    /// another app's plugin may make for the view's app (`via`).
+    pub fn asker(&self) -> &str {
+        match &self.kind {
+            QuestionKind::Outside { via, .. } => via,
+            _ => &self.app,
+        }
+    }
 }
 
 pub enum Answer {
@@ -1930,6 +1939,18 @@ pub struct Unattended {
 /// in it. PER APP AND TERMINAL: with a most for the terminal alone, one
 /// app that fills it has every other app's presentation refused there.
 pub const MOST_QUEUED: usize = 64;
+
+/// THE MOST QUESTIONS ONE APP HAS WAITING AT ONE TERMINAL
+/// ([`Terminal::questions`]), the open one among them. Every question a
+/// person is asked goes through [`Driver::ask`], and a plugin asks as
+/// often as it likes while it serves a view's request: one delivery of a
+/// module is bounded in its bytes and not in how many calls it makes. ONE
+/// MORE IS NOT ASKED: what waited for its answer is refused as the host's
+/// own ([`Driver::not_asked`]), and nothing that waits is pushed out. It
+/// is a count of what waits now: a question that is answered makes room.
+/// PER APP AND TERMINAL, as the most of presentations is: the app is the
+/// one whose plugin's call led to the question ([`Question::asker`]).
+pub const MOST_ASKED: usize = 64;
 
 /// What is ONE terminal's in a driver: its screen (what its views drew),
 /// what its views asked the client for, the questions asked of the person
@@ -6284,17 +6305,61 @@ impl Driver {
 
     /// Asks the person at `seat`. Nobody's, or a terminal that has left:
     /// the question is refused as the host's own ([`no_terminal`]; nobody
-    /// said no), and no other terminal is asked in its place.
+    /// said no), and no other terminal is asked in its place. ONE MORE
+    /// THAN ITS APP MAY HAVE WAITING THERE ([`MOST_ASKED`]) is not asked
+    /// either ([`Driver::not_asked`]).
     pub(crate) fn ask(&mut self, seat: Option<SeatId>, question: Question) {
         let open = self.questions_open();
-        match seat.and_then(|seat| self.terminals.get_mut(&seat)) {
-            Some(terminal) => {
-                terminal.questions.push_back(question);
-                if !open {
-                    self.question_since = Some(self.now());
+        let Some(terminal) = seat.and_then(|seat| self.terminals.get_mut(&seat)) else {
+            return self.decide(seat, question, Answer::Gone);
+        };
+        let waiting = terminal.questions.iter();
+        let waiting = waiting.filter(|waits| waits.asker() == question.asker());
+        if waiting.count() >= MOST_ASKED {
+            return self.not_asked(question);
+        }
+        terminal.questions.push_back(question);
+        if !open {
+            self.question_since = Some(self.now());
+        }
+    }
+
+    /// ONE QUESTION MORE THAN ITS APP MAY HAVE WAITING AT THE TERMINAL
+    /// ([`MOST_ASKED`]): it is not asked, and what waited for its answer
+    /// is refused as THE HOST'S OWN (the kind `host`). Not as nobody's
+    /// ([`no_terminal`]): a terminal is there. And never as the person's
+    /// no (`declined`): nobody was asked. ONE SENTENCE for every kind of
+    /// question, which names the app as the terminal names it to a
+    /// person; after it the question's title, where the plugin's call is
+    /// told by one (an `ask`, an `outside`). A TRANSACTION WHOSE QUESTION
+    /// IT WAS (whether to sign it, or the passphrase of its key) is
+    /// forgotten whole: nothing is signed, and nothing is sent. A carry's
+    /// thread takes a yes or a no and no words: it is told that nobody
+    /// said yes.
+    fn not_asked(&mut self, question: Question) {
+        let app = psibase_client_plugin::apps::name_of(question.asker());
+        let sentence = format!(
+            "too many questions from {app} are waiting to be answered here; this one was not asked"
+        );
+        let titled = failure(kind::HOST, format!("{sentence}: {}", question.title));
+        let plain = failure(kind::HOST, &sentence);
+        match question.kind {
+            QuestionKind::Ask { call, .. } | QuestionKind::Outside { call, .. } => {
+                self.broker.host_fail(call, &titled)
+            }
+            QuestionKind::Sign { call } | QuestionKind::Passphrase { call } => {
+                self.waiting.remove(&call);
+                self.broker.host_fail(call, &plain);
+            }
+            QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. } => {
+                self.broker.host_fail(call, &plain)
+            }
+            QuestionKind::Background { waiting, .. } => {
+                for (call, _) in waiting {
+                    self.broker.host_fail(call, &plain);
                 }
             }
-            None => self.decide(seat, question, Answer::Gone),
+            QuestionKind::Across { id } => crate::across::answered(self, id, false),
         }
     }
 
@@ -9192,6 +9257,363 @@ pub(crate) mod tests {
         }
         let kept = [1, 2].map(|seat| kept_at(&driver, seat));
         assert_eq!(kept, [(0, 0), (0, 0)]);
+    }
+
+    // -----------------------------------------------------------------
+    // The most questions an app has waiting at a terminal
+
+    /// THE FIGURE, written here and not read from the client: a case that
+    /// read the client's own would hold for any figure.
+    const ASKED_MOST: u64 = 64;
+
+    /// What a call is refused with where its question is one more than
+    /// its app may have waiting at the terminal: the kind, and the one
+    /// sentence, which names the app as a person reads it.
+    fn too_many_from(app: &str) -> String {
+        format!("host: too many questions from {app} are waiting to be answered here; this one was not asked")
+    }
+
+    /// `app`'s plugin asks the person the question `title` while it
+    /// serves `serving`, as its request `number`.
+    fn a_plugin_asks(
+        driver: &mut Driver,
+        plugin: &Fake,
+        app: &str,
+        serving: u64,
+        number: u64,
+        title: &str,
+    ) {
+        let question = host::Question {
+            title: title.to_string(),
+            text: "buy it".to_string(),
+            choices: vec!["Yes".to_string(), "No".to_string()],
+        };
+        let serving = Some(serving);
+        asks_host(driver, plugin, app, serving, number, "ask", &(question,));
+    }
+
+    /// `app`'s plugin asks its most of questions while it serves
+    /// `serving`: `q1` to `q64`, as its requests 101 to 164.
+    fn asks_its_most(driver: &mut Driver, plugin: &Fake, app: &str, serving: u64) {
+        for number in 1..=ASKED_MOST {
+            let title = format!("q{number}");
+            a_plugin_asks(driver, plugin, app, serving, 100 + number, &title);
+        }
+    }
+
+    /// The questions that wait at `seat`, the open one first: each one's
+    /// title.
+    fn asked_at(driver: &Driver, seat: SeatId) -> Vec<String> {
+        let waiting = driver.term(seat).questions.iter();
+        waiting.map(|question| question.title.clone()).collect()
+    }
+
+    /// The titles `q<from>` to `q<to>`, in their order.
+    fn titles(from: u64, to: u64) -> Vec<String> {
+        (from..=to).map(|number| format!("q{number}")).collect()
+    }
+
+    /// ONE QUESTION MORE THAN AN APP MAY HAVE WAITING AT A TERMINAL IS NOT
+    /// ASKED, AND THE 64 STAY AS THEY ARE. Shop's plugin asks 65 questions
+    /// while it serves one request of terminal 1's view (a module's one
+    /// delivery is bounded in its bytes and not in how many calls it
+    /// makes). THE 65TH CALL IS REFUSED, as the host's own: in the one
+    /// sentence, which names the app, and the question's title after it.
+    /// It is not the refusal of nobody being there (a terminal is there),
+    /// and not the person's no (nobody was asked). THE 64 WAIT IN THEIR
+    /// ORDER, and none of their calls is answered.
+    ///
+    /// FAULTS CAUGHT: no most (the 65th is asked too); the oldest pushed
+    /// out for the newest; the refusal said as nobody's; said as the
+    /// person's no; the title left out.
+    #[test]
+    fn one_more_question_than_an_app_may_have_waiting_at_a_terminal_is_not_asked() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("asked-most");
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        a_plugin_asks(&mut driver, &plugin, "shop", serving, 165, "q65");
+        let wait = (101..=164).all(|number| plugin.replies(number).is_empty());
+        let why = refusal(&plugin, 165);
+        let refused = as_error(why.clone());
+        assert_eq!(
+            (asked_at(&driver, 1), wait, why, refused.is_no_terminal()),
+            (
+                titles(1, 64),
+                true,
+                format!("{}: q65", too_many_from("shop")),
+                false
+            )
+        );
+    }
+
+    /// AN APP AT ITS MOST OF QUESTIONS AT ONE TERMINAL SHUTS OUT NEITHER
+    /// ANOTHER APP THERE NOR ITSELF AT ANOTHER TERMINAL, AND THE SENTENCE
+    /// NAMES THE APP AS THE TERMINAL NAMES IT. Shop has its 64 waiting at
+    /// terminal 1. The plugin of `profiles` (a person reads "Profile")
+    /// asks while it serves terminal 1's view of it: asked there, behind
+    /// shop's. Shop's plugin asks for terminal 2's view: asked there.
+    /// Then `profiles` asks until it has its own 64 at terminal 1, and
+    /// once more: that one is refused, and the sentence says "Profile".
+    ///
+    /// FAULTS CAUGHT: a most for the terminal, whichever app asks (with
+    /// one app at it, another app's question is refused there); a most
+    /// for the app, whichever terminal; the app named by its account.
+    #[test]
+    fn an_app_at_its_most_of_questions_shuts_out_no_other_app_there_and_not_itself_elsewhere() {
+        let (mut driver, shop, one, two, _home) = two_terminals("asked-most-others");
+        let (profile, profiles) = (Fake::default(), Fake::default());
+        assert!(driver
+            .broker
+            .add_plugin("profiles", Box::new(profile.clone())));
+        driver.open_view(1, "profiles", Box::new(profiles.clone()));
+        driver.settle();
+        let here = the_view_asks(&mut driver, &shop, &one, 1);
+        asks_its_most(&mut driver, &shop, "shop", here);
+        // ANOTHER APP'S FIRST there, and the app's own first at another terminal.
+        let other = a_view_asks(&mut driver, &profile, &profiles, 1, "profiles", 8);
+        a_plugin_asks(&mut driver, &profile, "profiles", other, 201, "p1");
+        let there = the_view_asks(&mut driver, &shop, &two, 2);
+        a_plugin_asks(&mut driver, &shop, "shop", there, 300, "t1");
+        let mut behind = titles(1, 64);
+        behind.push("p1".to_string());
+        assert_eq!(
+            (asked_at(&driver, 1), asked_at(&driver, 2)),
+            (behind, vec!["t1".to_string()])
+        );
+        // THE OTHER APP AT ITS OWN MOST there: its one more is refused, by its name.
+        for number in 2..=ASKED_MOST + 1 {
+            let title = format!("p{number}");
+            a_plugin_asks(
+                &mut driver,
+                &profile,
+                "profiles",
+                other,
+                200 + number,
+                &title,
+            );
+        }
+        assert_eq!(
+            (asked_at(&driver, 1).len(), refusal(&profile, 265)),
+            (128, format!("{}: p65", too_many_from("Profile")))
+        );
+    }
+
+    /// IT IS A COUNT OF WHAT WAITS NOW: A QUESTION THAT IS ANSWERED MAKES
+    /// ROOM FOR ONE MORE. Shop has its 64 waiting at terminal 1. The
+    /// person answers the open one (`q1`), and shop's plugin asks again:
+    /// that question is asked, the last of 64.
+    ///
+    /// FAULT CAUGHT: a count of all the app ever asked there.
+    #[test]
+    fn a_question_that_is_answered_makes_room_for_one_more_of_its_app() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("asked-most-room");
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        driver.answer(1, Answer::Choice(0));
+        a_plugin_asks(&mut driver, &plugin, "shop", serving, 165, "q65");
+        assert_eq!(
+            (asked_at(&driver, 1), plugin.replies(165)),
+            (titles(2, 65), Vec::new())
+        );
+    }
+
+    /// What is left of a transaction, and what waits at terminal 1: how
+    /// often the node was asked for a head to sign against, how many
+    /// transactions wait for a word, a key or the head, how many are open
+    /// in the broker, and how many questions wait at the terminal.
+    fn left_of_it(driver: &Driver) -> (u64, usize, usize, usize) {
+        (
+            driver.heads_asked,
+            driver.waiting.len(),
+            driver.broker.open_transactions(),
+            asked_at(driver, 1).len(),
+        )
+    }
+
+    /// A TRANSACTION WHOSE "SIGN THIS TRANSACTION?" IS THE QUESTION THAT
+    /// IS NOT ASKED IS NOT SIGNED, AND NOTHING IS SENT. Mall's view at
+    /// terminal 1 asks mall's plugin, which asks shop's; shop's plugin has
+    /// its 64 questions waiting there and submits a transaction, which
+    /// crosses apps: the person would be asked to sign it. THE SUBMIT IS
+    /// REFUSED in the one sentence, and NOTHING IS LEFT OF THE
+    /// TRANSACTION: the node was not asked for a head, none waits for a
+    /// word or a key, none is open in the broker; the 64 questions wait
+    /// as before. (The key is open: a transaction that was approved here
+    /// would go to the head.)
+    ///
+    /// FAULTS CAUGHT: the transaction kept where its question is not
+    /// asked; the transaction taken as approved where nobody is asked.
+    #[tokio::test]
+    async fn a_transaction_whose_sign_question_is_not_asked_is_not_signed_and_nothing_is_sent() {
+        let (mut driver, plugin, _one, _two, home) = two_terminals("asked-most-sign");
+        let mall = a_mall(&mut driver);
+        alice_can_sign(&mut driver, &home);
+        let serving = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 11);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        the_plugin_submits(&mut driver, &plugin, serving, 51);
+        let end = Instant::now() + Duration::from_secs(60);
+        let open = |driver: &Driver, plugin: &Fake| {
+            plugin.replies(51).is_empty() && asked_at(driver, 1).len() == 64
+        };
+        while open(&driver, &plugin) && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            (refusal(&plugin, 51), left_of_it(&driver)),
+            (too_many_from("shop"), (0, 0, 0, 64))
+        );
+    }
+
+    /// THE SAME FOR THE PASSPHRASE OF ITS KEY, the other question a
+    /// transaction leads to. Shop's own view asks shop's plugin, which
+    /// has its 64 questions waiting at terminal 1 and submits an action
+    /// of its own service: nobody is asked whether to sign that, and the
+    /// key is locked, so the person would be asked its passphrase. THE
+    /// SUBMIT IS REFUSED in the one sentence, nothing is left of the
+    /// transaction, and the key is locked as before.
+    ///
+    /// FAULT CAUGHT: the transaction kept where the passphrase is not
+    /// asked for.
+    #[tokio::test]
+    async fn a_transaction_whose_passphrase_question_is_not_asked_is_not_signed_and_nothing_is_sent(
+    ) {
+        let (mut driver, plugin, one, _two, home) = two_terminals("asked-most-passphrase");
+        driver.broker.set_fuel_app("");
+        has_a_locked_key(&mut driver, &home);
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        the_plugin_submits(&mut driver, &plugin, serving, 51);
+        let locked = !driver.vault.is_unlocked(&driver.user);
+        assert_eq!(
+            (refusal(&plugin, 51), left_of_it(&driver), locked),
+            (too_many_from("shop"), (0, 0, 0, 64), true)
+        );
+    }
+
+    /// A QUESTION ABOUT A HOST OUTSIDE THE NETWORK COUNTS FOR THE APP
+    /// WHOSE PLUGIN ASKS TO CONTACT IT, and the sentence names that app.
+    /// Mall's view at terminal 1 asks mall's plugin, which asks shop's.
+    /// Shop's plugin has its 64 questions waiting there and asks to
+    /// contact a host that is not on the person's list: the question
+    /// would be "Allow mall, through shop, to contact example.com?". It
+    /// is one more of SHOP's (mall has none waiting): the call is
+    /// refused in the one sentence, with that title after it, and the 64
+    /// wait as before.
+    ///
+    /// FAULT CAUGHT: the question counted for the app whose view began
+    /// it (mall, which has none waiting: it is asked).
+    #[test]
+    fn a_question_about_an_outside_host_counts_for_the_app_whose_plugin_asks() {
+        let (mut driver, plugin, _one, _two, _home) = two_terminals("asked-most-outside");
+        let mall = a_mall(&mut driver);
+        let serving = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 11);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        let request = host::OutsideRequest {
+            method: "GET".into(),
+            path: "/".into(),
+            content_type: String::new(),
+            body: vec![],
+        };
+        let contact = ("example.com".to_string(), request);
+        let serving = Some(serving);
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            165,
+            "outside",
+            &contact,
+        );
+        let title = "Allow mall, through shop, to contact example.com?";
+        assert_eq!(
+            (refusal(&plugin, 165), asked_at(&driver, 1).len()),
+            (format!("{}: {title}", too_many_from("shop")), 64)
+        );
+    }
+
+    /// THE OTHER QUESTIONS OF AN APP AT ITS MOST ARE REFUSED IN THE ONE
+    /// SENTENCE ALONE: the chooser of files (which file, and where to
+    /// keep one), and whether the app may send transactions with nobody
+    /// asked (`host.background_ask`). Shop's own view at terminal 1 asks
+    /// shop's plugin, which has its 64 questions waiting there and asks
+    /// each of the three: each call is refused so, none as nobody's, and
+    /// the 64 wait as before.
+    ///
+    /// FAULTS CAUGHT: no most; the refusal said as nobody's.
+    #[test]
+    fn the_other_questions_of_an_app_at_its_most_are_refused_in_the_one_sentence_alone() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("asked-most-kinds");
+        driver.terminal(1).can_present = true;
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        let serving = Some(serving);
+        let (pick, save, send) = ((options(true),), ("x".to_string(),), (REASON.to_string(),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            165,
+            "pick_files",
+            &pick,
+        );
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            166,
+            "save_file",
+            &save,
+        );
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            167,
+            "background_ask",
+            &send,
+        );
+        let refused = [165, 166, 167].map(|number| refusal(&plugin, number));
+        let nobodys = refused.clone().map(|why| as_error(why).is_no_terminal());
+        assert_eq!(
+            (refused, nobodys, asked_at(&driver, 1).len()),
+            ([(); 3].map(|_| too_many_from("shop")), [false; 3], 64)
+        );
+    }
+
+    /// ONE QUESTION MORE THAN THE BRIDGE MAY HAVE WAITING AT A TERMINAL,
+    /// OF THOSE THE CLIENT ASKS BEFORE IT FINISHES A TRANSFER ON ANOTHER
+    /// NETWORK, IS NOT ASKED, AND ITS CARRY IS TOLD THAT NOBODY SAID YES.
+    /// Sixty-five carries each have the person at terminal 1 asked. The
+    /// first 64 questions wait, unanswered; the 65th carry has its answer
+    /// at once, and it is no.
+    ///
+    /// FAULTS CAUGHT: no most; the carry told yes where nobody was asked.
+    #[test]
+    fn one_more_question_of_the_bridges_carries_than_may_wait_is_answered_no() {
+        let (mut driver, _plugin, _one, _two, _home) = two_terminals("asked-most-carry");
+        let mut answers = Vec::new();
+        for number in 1..=ASKED_MOST + 1 {
+            let (answer, answered) = std::sync::mpsc::channel();
+            let lines = vec![format!("c{number}"), "as your account there?".to_string()];
+            let seat = 1;
+            crate::across::event(
+                &mut driver,
+                crate::across::Event::Ask {
+                    seat,
+                    lines,
+                    answer,
+                },
+            );
+            answers.push(answered);
+        }
+        let said: Vec<Option<bool>> = answers.iter().map(|said| said.try_recv().ok()).collect();
+        let mut expected = vec![None; 64];
+        expected.push(Some(false));
+        assert_eq!((said, asked_at(&driver, 1).len()), (expected, 64));
     }
 
     /// What a module makes of a refusal.
