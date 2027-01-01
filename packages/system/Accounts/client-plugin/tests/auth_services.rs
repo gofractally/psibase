@@ -52,8 +52,12 @@ fn pair() -> Value {
     let text = std::fs::read_to_string(file).unwrap_or_else(|_| panic!("{file}"));
     let whole: Value = serde_json::from_str(&text).expect("the vector is JSON");
     let cases = whole["cases"].as_array().expect("`cases`");
-    assert_eq!(cases.len(), 1, "the cases of the file");
-    cases[0]["prepared"].clone()
+    let name = "the auth service of two accounts and of a name that is no account's";
+    let case = cases
+        .iter()
+        .find(|case| case["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("{file} has no case named `{name}`"));
+    case["prepared"].clone()
 }
 
 fn member<'a>(of: &'a Value, name: &str) -> &'a str {
