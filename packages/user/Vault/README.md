@@ -1039,12 +1039,21 @@ The vault's pages ask their own host for these things, and nothing else:
    narrowed. If it is, and what is then answered is a refusal or a failure,
    the hand-off stops working until it is given another way to learn the
    account's present key, and the other three do what item 5 says of a read
-   that fails. An answer narrowed to "no such account" is to each of the
-   four a read that succeeded: the hand-off says that there is no account of
-   that name and hands over nothing, the vault's worker deletes the dock's
-   grant (`ui/src/enter/kept.ts` `vaultSecretKept`), and a sign-up's passkey
-   forgets the signing key kept beside a marked vault and starts that vault
-   again (`ui/src/passkey/page.ts` `mayStartAgain`). The hand-off does not
+   that fails. An answer narrowed to "no such account" is to the one
+   function that asks an answer and no failure: `readRecord` gives nothing
+   for the name and does not throw. The hand-off says that there is no
+   account of that name and hands over nothing. The vault's worker deletes
+   the dock's grant (`ui/src/enter/kept.ts` `vaultSecretKept`). A sign-up's
+   passkey forgets the signing key kept beside a marked vault and starts
+   that vault again (`ui/src/passkey/page.ts` `mayStartAgain`). What
+   `/grant.html` and the vault's own unlock do with that answer differs by
+   road, and is said with each in item 5. Not every road of those two stops
+   on it: `/grant.html` goes on with a vault without the mark and a key
+   that are kept here, and with such a vault that its own passkey opens;
+   and the vault's own unlock, at a locked vault without the mark whose
+   secret is held from its backup file, gives what is held to a passkey
+   that says the account. Each does there what it does where the record
+   could not be read. The hand-off does not
    become unsafe: if the read is refused or fails in any way (401, 403, a
    server error, the request not arriving, the service refusing the
    question, bytes that are no answer to it), the page says so in words,
@@ -1097,6 +1106,15 @@ The vault's pages ask their own host for these things, and nothing else:
    `refusedFirst`), and a sign-up's passkey asks only whether there is a
    record for the name (`mayStartAgain`).
 
+   "The node refused the read", here and below, is an answer of status 401
+   and no other: what the node answers a browser it does not know (item 2;
+   `ui/src/cli-login/chain-record.ts` `NotSignedIn`, `readEnded`). Any
+   other status that is not a success, a request that does not arrive, and
+   bytes that are no answer to the question are to the three a read that
+   could not be made. `/grant.html` and the vault's own unlock tell the two
+   apart. The vault's worker and a sign-up's passkey do not: a refusal is
+   to them a read that could not be made.
+
    - **`/grant.html`** (`ui/src/enter/page.ts` `ownCopy`), in the first step
      of every visit on the way into an app. A signing key kept here that is
      not the one the record names is forgotten, and the vault's secret is
@@ -1112,7 +1130,21 @@ The vault's pages ask their own host for these things, and nothing else:
      node refused the read, the page says so before a passkey is asked for.
      Where the record was read and names no such account, a kept key is not
      forgotten either, and a vault without the mark is used with it as they
-     are kept.
+     are kept. On the way by the passkey that answer says nothing of whose
+     the passkey is, and nothing of that is judged. The key numbers in the
+     address stand in for the record's, as where the record could not be
+     read; where the address does not carry both, the page stops there,
+     takes nothing of the passkey and says that no key controls the name.
+     With both, a vault kept here without the mark is opened by a passkey
+     that opens one of its wrappers, the signing key that passkey makes at
+     those numbers is kept, and the visit goes on (`ui/src/passkey/ops.ts`
+     `adopt`, told that nobody found the passkey to be the account's).
+     Nothing else is opened on that answer: a passkey that opens no wrapper
+     is given none, at an open vault and at a locked one; a vault that
+     carries the mark is not opened, whatever the passkey opens; and where
+     no vault is kept none is made, and what is held from a backup file
+     stays held. In each of these no key is kept, and the page says that no
+     key controls the name.
    - **`/passkey.html`** (`ui/src/passkey/page.ts`). The vault's own unlock
      reads it once in each try, before anything is asked of the person,
      where this browser keeps no vault of the account and holds nothing from
@@ -1126,7 +1158,24 @@ The vault's pages ask their own host for these things, and nothing else:
      that is open, that ends the opening with nothing taken. Where no vault
      is kept here, or the vault kept has no mark and is locked, one thing is
      still taken: a secret that is held from the vault's backup file, by a
-     passkey that says the account. And a sign-up's passkey reads it
+     passkey that says the account. Where that read is answered "no such
+     account", three of the four roads open nothing: at a vault that carries
+     the mark, at one that is open, and where no vault is kept here, nothing
+     is opened, made or taken and no wrapper is added, whatever what was
+     used says of itself; where no vault is kept, a secret held from the
+     vault's backup file stays held. The page says that no key controls the
+     name, and offers no other try. The fourth road takes that answer as it
+     takes a record that could not be read: at a vault that has no mark and
+     is locked, whose secret is held from its backup file, a passkey that
+     says the account takes what is held
+     (`ui/src/passkey/whose.ts` `mayTakeHeld`). What is held is
+     checked against the vault's record before a wrapper is added: where it
+     is that vault's, the passkey is given a wrapper beside the ones that
+     are there and the vault is opened (`ui/src/session.ts` `openWith`).
+     What does not say the account takes nothing there, what is held stays,
+     and the page says that no key controls the name; a secret key typed in
+     a passkey's place says no account at this unlock. And a sign-up's
+     passkey reads it
      (`mayStartAgain`) where a marked vault and a signing key of the name
      are kept here already: that vault is started again only if the record
      was read and there is no such account.
