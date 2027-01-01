@@ -3,7 +3,8 @@
 #   cmake -DPARAMS=<file> -P cargo-psibase-package.cmake
 #
 # <file> sets CARGO_PSIBASE, TESTER, MANIFEST, TARGET_DIR, PACKAGE, OUTPUT, STAMP,
-# DEPFILE, DEPFILE_TARGET, CRATES and DATA. Runs `cargo-psibase package`
+# DEPFILE, DEPFILE_TARGET, CRATES, DATA and WITHOUT_MACHINE_PATHS (a command to
+# run it through, or nothing). Runs `cargo-psibase package`
 # and copies the package it leaves in the target directory (PACKAGE) to
 # OUTPUT, if it differs. The copy is made here, in the same step, because
 # the target directory is not this step's alone: `cargo-psibase test`
@@ -23,7 +24,7 @@
 include(${PARAMS})
 
 execute_process(
-    COMMAND ${CARGO_PSIBASE} package --manifest-path ${MANIFEST} --target-dir ${TARGET_DIR} --psitest ${TESTER}
+    COMMAND ${WITHOUT_MACHINE_PATHS} ${CARGO_PSIBASE} package --manifest-path ${MANIFEST} --target-dir ${TARGET_DIR} --psitest ${TESTER}
     COMMAND_ERROR_IS_FATAL ANY
 )
 file(COPY_FILE ${PACKAGE} ${OUTPUT} ONLY_IF_DIFFERENT)

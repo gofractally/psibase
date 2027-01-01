@@ -543,6 +543,11 @@ endfunction()
 #   and the content of the package's data directories
 #   (cargo-psibase-package.cmake writes both for ninja after each run).
 #
+# A project that sets PSIBASE_WITHOUT_MACHINE_PATHS (the tree's top
+# CMakeLists.txt does) has it put before the command: the package's old
+# plugin, which `cargo-psibase package` builds with plain cargo, then names
+# no folder of the machine.
+#
 # A crate's manifest is also an input of the configure step: it decides
 # which crates the lists above are made from.
 #
@@ -633,6 +638,7 @@ set(DEPFILE [[${stamp}.d]])
 set(DEPFILE_TARGET [[${depfile-target}]])
 set(CRATES [[${crates}]])
 set(DATA [[${data}]])
+set(WITHOUT_MACHINE_PATHS [[${PSIBASE_WITHOUT_MACHINE_PATHS}]])
 ")
 
     # Build the package if needed. The step also copies it from the target

@@ -805,13 +805,23 @@ Safari or Firefox.
 
 `test/browser.mjs` is the page's test. It needs a running chain with the app
 deployed, Chromium, and the psibase checkout's `packages/user/Home/ui/e2e/lib.mjs`
-beside it. Its step for the home page's frame fails for an app that is not
-on the home page's list, and says so:
+beside it. Its two people are accounts it makes itself, the way step 5 makes
+one: from the command line with a public key (`psibase create -k`, over the
+node's socket), and each signs in on the sign-in page with the key file
+([`test/key-file.mjs`](test/key-file.mjs)). So it also needs the `psibase`
+command and the node's directory. In its step for the home page's frame the
+first person puts the app on their Home where it is not there yet (the home
+page's own field, **Add an app**: the account's name and **Add**) and opens
+it from the home screen; the step fails, and says so, where the home page
+still does not show the app. `tools/check-app todo` runs it as the app's
+walk, through `tests/walk.sh`, on a chain it boots itself. By hand, on the
+chain of step 1:
 
 ```sh
 mkdir /tmp/todo-e2e && cd /tmp/todo-e2e && npm init -y && npm install playwright-core
 cp $PSIBASE_SRC/packages/user/Home/ui/e2e/lib.mjs .
-cp /path/to/todo/test/browser.mjs .
+cp /path/to/todo/test/browser.mjs /path/to/todo/test/key-file.mjs .
 PSIBASE_HOST=mynet.localhost NODE_EXTRA_CA_CERTS=$HOME/.psibase-dev-ca/ca.pem \
+    PSIBASE=$PSIBASE_BUILD/rust/release/psibase CHAIN_DIR=/tmp/mynet \
     SHOTS=/tmp/todo-e2e/shots APP=todo node browser.mjs 8911
 ```
