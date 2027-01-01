@@ -14,8 +14,12 @@ import { Switch } from "@shared/shadcn/ui/switch";
 
 import { useConfig } from "../hooks/use-config";
 import { useProducerStanding } from "../hooks/use-producer-standing";
-import { useBillingService } from "../hooks/use-server-specs";
+import {
+    billingServiceQuery,
+    useBillingService,
+} from "../hooks/use-server-specs";
 import { wasCancelled } from "../lib/admin-login";
+import { whoBillsNow } from "../lib/billing";
 import { openSignup } from "../lib/open-signup";
 import { insteadOfBootstrap } from "../lib/producer-standing";
 import {
@@ -99,12 +103,16 @@ export const SignupSettingsContent = ({
 
     const set = (change: Partial<SignupConfig>) =>
         setDraft({ ...draft, ...change });
-    const run = async (what: () => Promise<void>, done: string) => {
+    // (`done`: the words for when it is done; a function where they follow from what `what` found.)
+    const run = async (
+        what: () => Promise<void>,
+        done: string | (() => string),
+    ) => {
         setBusy(true);
         setSaid("");
         try {
             await what();
-            setSaid(done);
+            setSaid(typeof done === "string" ? done : done());
             void client.invalidateQueries({ queryKey: signupConfigKey });
             void client.invalidateQueries({ queryKey: signupSecretsKey });
             void client.invalidateQueries({ queryKey: inviterKey });
@@ -248,10 +256,15 @@ export const SignupSettingsContent = ({
                                         busy || !nodeConfig?.producer || !contents
                                     }
                                     data-testid="signup-open-chain"
-                                    onClick={() =>
+                                    onClick={() => {
+                                        // WHO BILLS IS ASKED AT THIS CLICK (src/lib/billing.ts, `whoBillsNow`), through the
+                                        // page's one query of it: what is paid goes by that answer, which also takes the
+                                        // place of the one this tab was drawn from (`bills`).
+                                        let billing: string | null = null;
                                         void run(
-                                            () =>
-                                                openSignup({
+                                            async () => {
+                                                billing = await whoBillsNow(client, billingServiceQuery);
+                                                await openSignup(billing, {
                                                     producer:
                                                         nodeConfig!.producer,
                                                     fuel,
@@ -267,12 +280,14 @@ export const SignupSettingsContent = ({
                                                             "The passkey was not touched: nothing more was sent.",
                                                         );
                                                     throw e;
-                                                }),
-                                            bills === null
-                                                ? "The sign-up account is made."
-                                                : "The sign-up account is made and paid.",
-                                        )
-                                    }
+                                                });
+                                            },
+                                            () =>
+                                                billing === null
+                                                    ? "The sign-up account is made."
+                                                    : "The sign-up account is made and paid.",
+                                        );
+                                    }}
                                 >
                                     {inviter.ready ? "Pay the account" : "Open sign-up"}
                                 </Button>

@@ -12,6 +12,10 @@
 // ANSWER THAT DID NOT COME OR DOES NOT SAY (no such field, a name that is no
 // name) IS NEVER TAKEN FOR "NOBODY BILLS": it is an error, which names the
 // route.
+//
+// THE CLICK THAT OPENS SIGN-UP ASKS AFRESH (`whoBillsNow`): it pays into what
+// the chain names at that moment, not into what the tab read when it was drawn.
+import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
 import { sayError, u64, understood } from "./node-answers.ts";
@@ -25,6 +29,29 @@ const WhoBills = z.object({ billingService: z.string().min(1).nullable() });
 /** The account Transact names as billing; `null` where it names none. */
 export const whoBills = async (ask: Ask): Promise<string | null> =>
     understood("transact, billingService", WhoBills, await ask("{ billingService }", { service: "transact" })).billingService;
+
+/**
+ * The query of who bills, as a query client takes it: the key its answer is
+ * held under, and how it is asked. The page has one
+ * (src/hooks/use-server-specs.ts, `billingServiceQuery`).
+ */
+export interface WhoBillsQuery {
+    queryKey: readonly unknown[];
+    queryFn: () => Promise<string | null>;
+}
+
+/**
+ * WHO BILLS, ASKED NOW: what the click that opens sign-up acts on
+ * (src/configuration/signup-settings.tsx). A request goes out at this call
+ * (one of this query that is on its way already is waited for instead),
+ * whatever answer `client` holds for the query and however fresh it takes
+ * that answer to be, and the answer that comes replaces the held one, so the
+ * tab shows what the click acted on. It is asked once: a request that fails,
+ * or an answer that does not say, is the click's error, and the held answer
+ * is not acted on in its place.
+ */
+export const whoBillsNow = (client: Pick<QueryClient, "fetchQuery">, query: WhoBillsQuery): Promise<string | null> =>
+    client.fetchQuery({ ...query, staleTime: 0 });
 
 /** What the Node Specs tab says where nobody bills. */
 export const NO_BILLING_SERVICE = "This network has no billing service, so it states no specs for a node.";

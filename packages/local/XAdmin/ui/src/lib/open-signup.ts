@@ -15,7 +15,9 @@
 // WHO BILLS IS THE CHAIN'S TO SAY (src/lib/billing.ts): the fuel is paid
 // into what the account Transact names holds for the sign-up account. On a
 // network with no billing service the account is made with no fuel payment,
-// and that is all: there is no token to accept or to hand out.
+// and that is all: there is no token to accept or to hand out. The caller
+// hands in what the chain said, asked at the click; the chain is not asked
+// about it here.
 //
 // Nothing here needs the producers' own authority (`root`): an account may
 // make another of eight characters or more.
@@ -26,9 +28,8 @@ import { readSigningHead } from "@psibase/common-lib/tapos";
 import { transactions } from "wasm-transpiled";
 
 import { adminFetch } from "./admin-fetch";
-import { adminGraphql } from "./admin-graphql";
 import { type Passkeys, fromBase64Url, toBase64Url } from "./admin-login";
-import { signupPayments, whoBills } from "./billing";
+import { signupPayments } from "./billing";
 import { type BuilderHead, sendAsProducer, signingHead } from "./producer-send";
 import { pushToBlock } from "./push-to-block";
 import { type InviterInfo, signupAdmin } from "./signup-admin";
@@ -120,11 +121,15 @@ export const asProducer = async (how: AsProducer) => {
     return { send, producerKey };
 };
 
-export const openSignup = async (how: OpenSignup): Promise<void> => {
+/**
+ * `billing`: who bills, as the chain said at this click: the account, or
+ * `null` where it names none (src/lib/billing.ts, the caller's ask).
+ */
+export const openSignup = async (billing: string | null, how: OpenSignup): Promise<void> => {
     const signup = signupAdmin();
     const info: InviterInfo = await signup.inviter();
     if (!info.key) throw new Error(info.unavailable ?? "The node's vault gave no key for the sign-up account.");
-    const pays = signupPayments(await whoBills((query, options) => adminGraphql<unknown>(query, options)), info, how);
+    const pays = signupPayments(billing, info, how);
     const { send, producerKey } = await asProducer(how);
 
     if (!info.ready) {
