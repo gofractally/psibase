@@ -229,6 +229,11 @@ struct Ui {
     /// A TRANSFER JUST SENT, the same way, on the screen of what is on
     /// its way: by the chain it went to and its number.
     wanted_sent: Option<WantedSent>,
+    /// THE TRANSFER JUST SENT IS NOT AMONG THOSE LISTED: its number.
+    /// The read that began after the send did not show it. The screen
+    /// of what is on its way says so under its heading, for as long as
+    /// that screen is shown ([`enter`] ends it).
+    not_listed: Option<u64>,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
     holdings: Held,
@@ -262,6 +267,14 @@ struct WantedSent {
 /// its transfer: the first rows of the transfers given are listed, and
 /// it is not one of them.
 const KEPT_NOT_LISTED: &str = "Kept. It is not among the transfers listed here.";
+
+/// Its twin on the screen of what is on its way, where the read that
+/// began after a send does not show the transfer sent: the first rows
+/// of what this device sent are listed, and it is not one of them. By
+/// its number, which "Sent …" names too.
+fn sent_not_listed(seq: u64) -> String {
+    format!("Number {seq} is not among the transfers listed here.")
+}
 
 /// What is here for anybody, as the screen holds it: the wrapped tokens
 /// read so far, where they go on, and what is locked.
@@ -427,6 +440,7 @@ fn enter(mode: Mode) {
     with(|ui| {
         ui.mode = mode;
         ui.entered += 1;
+        ui.not_listed = None;
     });
     show_hint(true);
 }
@@ -821,6 +835,10 @@ fn redraw() {
                 Mode::Sent(selected) => {
                     lines.push(Line::styled("On its way", head));
                     said(&mut lines);
+                    // (And that the transfer just sent is not among those listed.)
+                    if let Some(seq) = ui.not_listed {
+                        note(&mut lines, &sent_not_listed(seq), Style::new().fg(Color::Green));
+                    }
                     if ui.sent.is_empty() {
                         lines.push(Line::styled(if ui.loaded { "  Nothing you sent from this device is on its way." } else { "  …" }, dim));
                     }
@@ -1132,7 +1150,8 @@ async fn load() -> Result<()> {
                 // screen of what is on its way: by what names it, by the
                 // read that shows it, only while nothing is marked there;
                 // and it is wanted until the first read that began after
-                // the send is in.
+                // the send is in. Where that read does not show it, that
+                // screen says so, as the first screen does of a link.
                 if let Some(wanted) = ui.wanted_sent.take() {
                     let shown = ui
                         .sent
@@ -1142,8 +1161,12 @@ async fn load() -> Result<()> {
                         Some(place) if matches!(ui.mode, Mode::Sent(NO_ROW)) => {
                             ui.mode = Mode::Sent(place)
                         }
+                        Some(_) => {}
                         None if !wanted.asked => ui.wanted_sent = Some(wanted),
-                        _ => {}
+                        None if matches!(ui.mode, Mode::Sent(_)) => {
+                            ui.not_listed = Some(wanted.seq)
+                        }
+                        None => {}
                     }
                 }
             });
@@ -1462,12 +1485,20 @@ impl ViewHandler for View {
                                 enter(Mode::Sent(NO_ROW));
                             }
                             reload().await;
+                            // WITH ITS NUMBER, which its row has too:
+                            // where the row is not the one marked, or
+                            // not among those listed, the number tells
+                            // the person which transfer this was.
                             let sent_words = format!(
-                                "Sent {} {} to {}.",
+                                "Sent {} {} to {}{}",
                                 fields[AMOUNT].trim(),
                                 // (The token that was sent, by its own label: never the text typed for it.)
                                 receipt.token_name,
-                                fields[TO].trim()
+                                fields[TO].trim(),
+                                match receipt.seq {
+                                    Some(seq) => format!(", as number {seq}."),
+                                    None => ". Its number could not be read yet.".to_string(),
+                                }
                             );
                             say(Ok(format!("{sent_words} Finishing it on {network}…")));
                             // THE CLIENT FINISHES IT ON THE OTHER NETWORK, where it can (the terminal client, as the

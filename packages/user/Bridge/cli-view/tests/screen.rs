@@ -930,7 +930,7 @@ fn send_is_a_form_with_the_days_and_one_press_and_then_shows_the_transfer_on_its
     // It is ON ITS WAY: that screen, the transfer selected, said plainly in green, with where it is finished.
     assert!(screen.starts_with("On its way"), "{screen}");
     assert_eq!(played.row_with("▸"), "▸ 10.00 cfe to bob number 0");
-    assert_eq!(played.green, "Sent 10 cfe to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/");
+    assert_eq!(played.green, "Sent 10 cfe to bob@chain-b.example, as number 0. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/");
     assert_eq!(played.red, "");
     assert!(
         played
@@ -964,7 +964,7 @@ fn what_is_said_of_a_send_names_the_token_by_the_plugins_label_not_by_what_was_t
         played.asked()[0],
         said("send_to", "Open-Gold|10|bob@chain-b.example|7")
     );
-    assert_eq!(played.green, "Sent 10 bridge.open-gold to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/");
+    assert_eq!(played.green, "Sent 10 bridge.open-gold to bob@chain-b.example, as number 0. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/");
 }
 
 #[test]
@@ -1019,7 +1019,7 @@ fn the_first_send_to_a_network_shows_it_and_sends_on_the_second_enter() {
     // THE TERMINAL CLIENT finished it on the other network: its own words are shown after what was sent.
     assert_eq!(
         played.green,
-        "Sent 10 cfe to bob@new.example. Arrived on new.example."
+        "Sent 10 cfe to bob@new.example, as number 0. Arrived on new.example."
     );
 }
 
@@ -1072,7 +1072,10 @@ fn link_shown(screen: &str) -> String {
 const SENT_KEYS: &str =
     "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
 const SENT_KEYS_NO_ROW: &str = "↑↓ a transfer   r read again   Esc back";
-const SENT_10: &str = "Sent 10 cfe to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/";
+/// What is said after a send, with the transfer's number.
+fn sent_10(seq: u64) -> String {
+    format!("Sent 10 cfe to bob@chain-b.example, as number {seq}. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/")
+}
 
 /// What the send form shows in one of its fields.
 #[track_caller]
@@ -1119,7 +1122,7 @@ fn after_a_send_the_mark_is_on_the_transfer_that_was_sent() {
     // IS MARKED, and no other transfer's details or link are shown as
     // if they were its own.
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
-    assert_eq!(played.green, SENT_10);
+    assert_eq!(played.green, sent_10(2));
     assert_eq!(marked(&played.screen), Vec::<String>::new());
     assert_eq!(link_shown(&played.screen), "");
     assert_eq!(played.hint, SENT_KEYS_NO_ROW);
@@ -1133,7 +1136,7 @@ fn after_a_send_the_mark_is_on_the_transfer_that_was_sent() {
         played.screen
     );
     assert_eq!(link_shown(&played.screen), link_of(&here(), 2));
-    assert_eq!(played.green, SENT_10);
+    assert_eq!(played.green, sent_10(2));
     assert_eq!(played.hint, SENT_KEYS);
 }
 
@@ -1161,7 +1164,8 @@ fn a_second_send_marks_the_second_transfer_not_the_first() {
 
 /// THE TRANSFER SENT IS NOT AMONG THOSE LISTED (the first twenty of
 /// what this device sent): nothing is marked. Not the first row, whose
-/// link would stand under "Sent …".
+/// link would stand under "Sent …". "Sent …" names its number, and the
+/// screen says that this number is not among those listed.
 #[test]
 fn a_send_whose_transfer_is_not_among_those_listed_marks_nothing() {
     let mut played = Played {
@@ -1169,10 +1173,12 @@ fn a_send_whose_transfer_is_not_among_those_listed_marks_nothing() {
         ..Default::default()
     }
     .open_at(120, 60);
+    const NOT_LISTED: &str = "Number 20 is not among the transfers listed here.";
     form_filled(&mut played);
     played.key("Enter");
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
-    assert_eq!(played.green, SENT_10);
+    assert_eq!(played.green, format!("{} {NOT_LISTED}", sent_10(20)));
+    assert_eq!(sent_rows(&played.screen).len(), 20);
     assert_eq!(marked(&played.screen), Vec::<String>::new());
     assert_eq!(link_shown(&played.screen), "");
     assert_eq!(played.hint, SENT_KEYS_NO_ROW);
@@ -1180,44 +1186,62 @@ fn a_send_whose_transfer_is_not_among_those_listed_marks_nothing() {
     played.asked();
     played.key("t");
     assert_eq!(played.asked(), Vec::<(String, String)>::new());
-    // A later read that shows it (transfers before it are no longer
-    // kept here) marks nothing either.
-    played.sent.drain(..5);
+    // Everything is read again: the same twenty. Nothing is marked, and
+    // it is still said.
     played.key("r");
     assert_eq!(marked(&played.screen), Vec::<String>::new());
+    assert_eq!(played.green, format!("{} {NOT_LISTED}", sent_10(20)));
     // ↓ marks the first row, for everyone to see, and its link is shown.
+    // The screen still says that number 20 is not listed: the details
+    // are not taken for those of the transfer just sent.
     played.key("Down");
-    assert_eq!(marked(&played.screen), ["▸ 10.00 cfe to bob number 5"]);
-    assert_eq!(link_shown(&played.screen), link_of(&here(), 5));
+    assert_eq!(marked(&played.screen), ["▸ 10.00 cfe to bob number 0"]);
+    assert_eq!(link_shown(&played.screen), link_of(&here(), 0));
     assert_eq!(played.hint, SENT_KEYS);
+    assert!(played.green.ends_with(NOT_LISTED), "{}", played.green);
+    // The screen left and opened again says nothing of it.
+    played.key("Esc");
+    played.key("o");
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert!(!played.screen.contains(NOT_LISTED), "{}", played.screen);
 }
 
-/// A READ THAT WAS OUT WHEN THE TRANSFER WAS SENT, and does not show it,
-/// leaves it wanted: the read that began after the send marks it.
+/// A READ THAT WAS OUT WHEN THE TRANSFER WAS SENT holds a list older than
+/// the send. It does not show the transfer, and leaves it wanted: the
+/// read that began after the send marks it.
 #[test]
 fn a_read_that_was_out_when_a_transfer_was_sent_leaves_it_wanted() {
     let mut played = Played {
-        sent: (0..20).map(|seq| progress(seq, state::SENT)).collect(),
-        announce: true,
+        sent: vec![progress(0, state::SENT), progress(1, state::SENT)],
         ..Default::default()
     }
     .open_at(120, 60);
     form_filled(&mut played);
-    let out = played.loads + 1;
-    played.hold_load = Some(out);
+    // Something changed elsewhere, and everything is read again: the
+    // answer to what was sent is held back. This read began before the
+    // send.
+    played.hold = Some("sent");
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    let out = played.loads;
+    // Enter sends. That read is still out: nothing is marked.
     played.key("Enter");
-    // The read that was out comes, and the one that began after the
-    // send is held back in its turn. The first does not show the
-    // transfer (it is the twenty-first): nothing is marked.
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    // IT COMES, with the list as it was before the send, and the read
+    // that began after the send is held back in its turn. Nothing is
+    // marked, and nothing is said of a transfer not listed: this read
+    // cannot tell.
     played.let_go_until(out + 1);
     assert_eq!(played.loads, out + 1);
+    assert_eq!(sent_rows(&played.screen).len(), 2);
     assert_eq!(marked(&played.screen), Vec::<String>::new());
-    // Meanwhile transfers before it are no longer kept here. The read
-    // that began after the send shows the one sent, and marks it.
-    played.sent.drain(..5);
+    assert_eq!(played.green, sent_10(2));
+    // THE READ THAT BEGAN AFTER THE SEND shows it, and marks it.
     played.let_go();
-    assert_eq!(marked(&played.screen), ["▸ 10.00 cfe to bob number 20"]);
-    assert_eq!(link_shown(&played.screen), link_of(&here(), 20));
+    assert_eq!(marked(&played.screen), ["▸ 10.00 cfe to bob number 2"]);
+    assert_eq!(link_shown(&played.screen), link_of(&here(), 2));
+    assert_eq!(played.green, sent_10(2));
 }
 
 /// KEYS IN FLIGHT on that screen: a row the person marks before the read
@@ -1346,6 +1370,13 @@ fn a_send_without_a_number_marks_no_transfer() {
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
     assert_eq!(marked(&played.screen), Vec::<String>::new());
     assert_eq!(link_shown(&played.screen), "");
+    assert!(
+        played
+            .green
+            .starts_with("Sent 10 cfe to bob@chain-b.example. Its number could not be read yet. "),
+        "{}",
+        played.green
+    );
     // (The client is not asked to finish a transfer with no number.)
     assert_eq!(
         played.asked(),
@@ -4510,7 +4541,7 @@ fn a_send_form_left_while_the_send_is_out_is_not_put_back_and_opens_no_screen() 
     // the client is asked to finish it, as ever.
     played.let_go();
     on_the_menu(&played);
-    assert_eq!(played.green, "Sent 10 cfe to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/");
+    assert_eq!(played.green, "Sent 10 cfe to bob@chain-b.example, as number 0. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/");
     assert_eq!(
         played.asked(),
         [
