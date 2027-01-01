@@ -633,12 +633,7 @@ mod tests {
 
     /// `POST /pql` of this service, with the content type `posted_as`,
     /// as `token` (none: as nobody).
-    fn pql_door(
-        chain: &psibase::Chain,
-        request: &[u8],
-        posted_as: &str,
-        token: &str,
-    ) -> HttpReply {
+    fn pql_door(chain: &psibase::Chain, request: &[u8], posted_as: &str, token: &str) -> HttpReply {
         chain
             .post_auth(
                 Wrapper::SERVICE,
@@ -700,10 +695,7 @@ mod tests {
             trace.error_text()
         );
         psio::from_pssz(&trace.action_traces[0].raw_retval).unwrap_or_else(|error| {
-            panic!(
-                "{}: what the node's compiler answered: {error}",
-                case.query
-            )
+            panic!("{}: what the node's compiler answered: {error}", case.query)
         })
     }
 
@@ -764,7 +756,10 @@ mod tests {
             "The content id of the network's profile document",
             "Where the network's logo is served on this service's own site",
         ] {
-            assert!(text.contains(said), "the schema's text lacks: {said}\n{text}");
+            assert!(
+                text.contains(said),
+                "the schema's text lacks: {said}\n{text}"
+            );
         }
 
         if writing() {
@@ -846,7 +841,10 @@ mod tests {
             }
         }
         let mut differs = |what: &str, got: String| {
-            differ.push(format!("{name}: {what}: {got}; the file: {}", expected.json))
+            differ.push(format!(
+                "{name}: {what}: {got}; the file: {}",
+                expected.json
+            ))
         };
         for (what, reply) in asked {
             let json = json_of(reply);
@@ -856,7 +854,10 @@ mod tests {
         }
 
         let compiled = node_compiles(chain, schema_bytes, case);
-        assert!(!compiled.no_schema, "{name}: the node's compiler read no schema");
+        assert!(
+            !compiled.no_schema,
+            "{name}: the node's compiler read no schema"
+        );
         if psio::graphql::is_introspection(&case.query) {
             // A question about the schema: answered from the schema, by
             // the node's compiler and by psio's, and nothing is posted.
@@ -870,7 +871,10 @@ mod tests {
                 );
             }
             let own = psio::graphql::introspect(&schema, &case.query, &none);
-            if serde_json::from_str::<serde_json::Value>(&own).ok().as_ref() != Some(&expected.json)
+            if serde_json::from_str::<serde_json::Value>(&own)
+                .ok()
+                .as_ref()
+                != Some(&expected.json)
             {
                 differs("psio's answer from the schema", own);
             }
@@ -893,9 +897,8 @@ mod tests {
             };
         }
         // The same request from the other compiler of the tree.
-        let query =
-            psio::graphql::Query::new(&schema, &case.query, None, &none, Some(&handlers))
-                .unwrap_or_else(|error| panic!("{name}: psio's compiler: {error}"));
+        let query = psio::graphql::Query::new(&schema, &case.query, None, &none, Some(&handlers))
+            .unwrap_or_else(|error| panic!("{name}: psio's compiler: {error}"));
         let own = psio::graphql::service::request(&query)
             .unwrap_or_else(|error| panic!("{name}: psio's request: {error}"));
         if own != compiled.request {
@@ -923,7 +926,9 @@ mod tests {
         }
         match query.response_json_as(&schema, Some(&handlers), &reply.body, true) {
             Ok(read) => {
-                if serde_json::from_str::<serde_json::Value>(&read).ok().as_ref()
+                if serde_json::from_str::<serde_json::Value>(&read)
+                    .ok()
+                    .as_ref()
                     != Some(&expected.json)
                 {
                     differs("the answer of /pql, read", read);
@@ -1057,7 +1062,10 @@ mod tests {
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         let held = held();
-        assert!(!held.refused.is_empty(), "{HELD_QUERIES} has no text in `refused`");
+        assert!(
+            !held.refused.is_empty(),
+            "{HELD_QUERIES} has no text in `refused`"
+        );
         for text in &held.refused {
             let body = || body_as(&text.query, &text.posted_as);
             let direct = chain.post(Wrapper::SERVICE, "/graphql", body())?;
@@ -1255,7 +1263,10 @@ mod tests {
 
         let schema = schema_door(&chain, &guest);
         assert_eq!(schema.status, 200, "the schema, to a guest");
-        assert!(schema.body == file, "a guest is answered the schema of the file");
+        assert!(
+            schema.body == file,
+            "a guest is answered the schema of the file"
+        );
         // The host that asks is a page of another origin (the supervisor's).
         assert_eq!(
             allowed_origins(&schema),
