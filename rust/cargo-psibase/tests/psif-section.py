@@ -12,8 +12,11 @@ library has not changed, and this run is to read what this CARGO_PSIBASE makes.
     where it has them, and no other; they are its last sections;
   - the contents of each are one frame (the magic of
     external/psio/conformance/wasm-section-frame.bin, the size, the bytes);
-  - no frame, and none of the bytes framed, is anywhere else in the module, so
-    in no data segment;
+  - neither the magic of a frame nor the first 64 bytes a frame holds are
+    anywhere before the sections, nor in the memory the module's data segments
+    make (each segment at its place, zeros between: the packer leaves a
+    segment's zeros out, so a copy in memory is not one run of bytes in the
+    file);
   - `PSIF extract` gives each section's contents (-o x.psif, --table -o
     x.psif, --query -o x.pqls, and all of them with -o directory/), and says
     of a part the module does not have that it carries none;
@@ -115,6 +118,38 @@ def sections(module):
     return out
 
 
+def memory(found):
+    """What the module's data segments put in memory, each at its place, with zeros between
+    them (the packer leaves the zeros of a segment out and splits it there); then each
+    segment that has no place."""
+    image = bytearray()
+    unplaced = []
+    for kind, _, _, body in found:
+        if kind != 11:
+            continue
+        count, at = leb(body, 0)
+        for _ in range(count):
+            flag, at = leb(body, at)
+            place = None
+            if flag == 2:
+                _, at = leb(body, at)
+            if flag in (0, 2):
+                if body[at] != 0x41:
+                    raise Wrong('a data segment is not placed by a constant')
+                place, at = leb(body, at + 1)
+                if body[at] != 0x0b:
+                    raise Wrong('a data segment is not placed by a constant')
+                at += 1
+            size, at = leb(body, at)
+            if place is None:
+                unplaced.append(body[at:at + size])
+            else:
+                image.extend(bytes(max(0, place + size - len(image))))
+                image[place:place + size] = body[at:at + size]
+            at += size
+    return [bytes(image)] + unplaced
+
+
 def carried(module, magic):
     """The contents of each interface section of a module, by name."""
     found = sections(module)
@@ -125,10 +160,10 @@ def carried(module, magic):
     last = found[-len(customs):]
     if [name for _, name, _, _ in last] != customs:
         raise Wrong('its custom sections %s are not its last sections' % customs)
-    rest = module[:last[0][2]]
-    if rest.count(magic):
-        raise Wrong('the magic of a frame is %d times in the module before its custom '
-                    'sections: in a data segment, or elsewhere' % rest.count(magic))
+    rest = [module[:last[0][2]]] + memory(found)
+    if any(magic in part for part in rest):
+        raise Wrong('the magic of a frame is in the module before its custom sections, or in '
+                    'the memory its data segments make')
     parts = {}
     for _, name, _, contents in last:
         said = int.from_bytes(contents[16:20], 'little')
@@ -137,9 +172,9 @@ def carried(module, magic):
         if said != len(contents) - 20:
             raise Wrong('the frame of %s says %d bytes follow and the section has %d'
                         % (name, said, len(contents) - 20))
-        if rest.count(contents[20:84]):
-            raise Wrong('the bytes framed in %s are also before the custom sections: in a '
-                        'data segment, or elsewhere' % name)
+        if any(contents[20:84] in part for part in rest):
+            raise Wrong('the bytes framed in %s are also before the custom sections, or in '
+                        'the memory the data segments make' % name)
         parts[name] = contents
     return parts
 
