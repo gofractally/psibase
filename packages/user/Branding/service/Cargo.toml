@@ -32,3 +32,6 @@ branding-pkg = { path = "..", version = "0.29.0" }
 merkle-pkg = { path = "../../Merkle", version = "0.29.0" }
 ipfs-pkg = { path = "../../Ipfs", version = "0.29.0" }
 serde_json.workspace = true
+# A guest's sign-in is a signature over the node's own words: the tests
+# make one, to ask as a guest.
+k256 = { version = "0.13", default-features = false, features = ["ecdsa"] }

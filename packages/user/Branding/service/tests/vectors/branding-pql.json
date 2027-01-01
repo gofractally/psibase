@@ -1,0 +1,202 @@
+{
+  "about": "gofractally/psibase#3695: every text the tree sends to the branding service's queries",
+  "rule": [
+    "One case for each distinct text, and for each way it is posted, that anything in the tree",
+    "sends to the branding service's /graphql. The service's own test posts each of them to",
+    "/graphql on a test chain and compares the whole answer with `json`, first on the chain as",
+    "it boots (`unset`: no name, no logo and no profile were ever set) and then on the same",
+    "chain after `chain` was set (`set`).",
+    "`as` is the content type: application/graphql, the body is the text; application/json, the",
+    "body is an object whose member `query` is the text.",
+    "`gated` is the status of the answer on a chain whose node makes visitors sign in (x-http's",
+    "identity gate on): to a guest's token, and to no token at all.",
+    "`query`, `as`, `json` and `gated` are written by hand and are what the service answered",
+    "before it answered prepared queries: the test never writes them."
+  ],
+  "chain": {
+    "name": "namednet",
+    "logo": "89504e470d0a1a0a",
+    "profile": "{\"name\":\"Named Net\",\"description\":\"A network a test named\"}"
+  },
+  "cases": [
+    {
+      "shape": "The browser host's own question for the network's name, and a sign-in e2e script.",
+      "query": "{ networkName }",
+      "as": "application/graphql",
+      "unset": {
+        "json": {
+          "data": {
+            "networkName": "psibase"
+          }
+        }
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkName": "namednet"
+          }
+        }
+      }
+    },
+    {
+      "shape": "The default page of an account that has no site, through its own host.",
+      "query": "{ networkName }",
+      "as": "application/json",
+      "unset": {
+        "json": {
+          "data": {
+            "networkName": "psibase"
+          }
+        }
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkName": "namednet"
+          }
+        }
+      }
+    },
+    {
+      "shape": "The legacy supervisor as it starts, the Branding plugin, and a Relay live script.",
+      "query": "query { networkName }",
+      "as": "application/graphql",
+      "unset": {
+        "json": {
+          "data": {
+            "networkName": "psibase"
+          }
+        }
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkName": "namednet"
+          }
+        }
+      }
+    },
+    {
+      "shape": "The sign-in page, asking if a guest's session still stands: it reads the status.",
+      "query": "{ __typename }",
+      "as": "application/graphql",
+      "unset": {
+        "json": {
+          "data": {
+            "__typename": "Query"
+          }
+        }
+      },
+      "set": {
+        "json": {
+          "data": {
+            "__typename": "Query"
+          }
+        }
+      },
+      "gated": {
+        "guest": 200,
+        "nobody": 401
+      }
+    },
+    {
+      "shape": "Every page that shows the network's logo, before it asks for the picture.",
+      "query": "{ logo }",
+      "as": "application/graphql",
+      "unset": {
+        "json": {
+          "data": {
+            "logo": ""
+          }
+        }
+      },
+      "set": {
+        "json": {
+          "data": {
+            "logo": "/network_logo"
+          }
+        }
+      }
+    },
+    {
+      "shape": "The dock, for the profile document of the network, for who is signed in.",
+      "query": "{ networkProfile }",
+      "as": "application/graphql",
+      "unset": {
+        "json": {
+          "data": {
+            "networkProfile": null
+          }
+        }
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkProfile": "bafkreifytrxnf3ziyhfsi7ornghtlsz3td7n5xytdmv5kxjqd2ya6dvv3a"
+          }
+        }
+      }
+    },
+    {
+      "shape": "The service's own test of the logo.",
+      "query": "{ networkName logo }",
+      "as": "application/graphql",
+      "unset": {
+        "json": {
+          "data": {
+            "networkName": "psibase",
+            "logo": ""
+          }
+        }
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkName": "namednet",
+            "logo": "/network_logo"
+          }
+        }
+      }
+    },
+    {
+      "shape": "The service's own test of the profile.",
+      "query": "query { networkProfile }",
+      "as": "application/graphql",
+      "unset": {
+        "json": {
+          "data": {
+            "networkProfile": null
+          }
+        }
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkProfile": "bafkreifytrxnf3ziyhfsi7ornghtlsz3td7n5xytdmv5kxjqd2ya6dvv3a"
+          }
+        }
+      }
+    },
+    {
+      "shape": "A Relay live script that sets a network's brand, by curl.",
+      "query": "query { networkName networkProfile }",
+      "as": "application/graphql",
+      "unset": {
+        "json": {
+          "data": {
+            "networkName": "psibase",
+            "networkProfile": null
+          }
+        }
+      },
+      "set": {
+        "json": {
+          "data": {
+            "networkName": "namednet",
+            "networkProfile": "bafkreifytrxnf3ziyhfsi7ornghtlsz3td7n5xytdmv5kxjqd2ya6dvv3a"
+          }
+        }
+      }
+    }
+  ]
+}

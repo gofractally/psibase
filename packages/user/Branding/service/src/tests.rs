@@ -425,4 +425,286 @@ mod tests {
             .contains("Only the 'branding' account"));
         Ok(())
     }
+
+    // ---- what is sent to this service's queries, held in a file ----------
+    //
+    // `../tests/vectors/branding-pql.json` has one case for each text that
+    // anything in the tree sends to this service's `/graphql`, and for each
+    // way it is posted, with the whole answer on a chain where nothing was
+    // set and on the same chain once a name, a logo and a profile are set.
+    // The file says of itself what each member is (`rule`).
+
+    /// The file, where it is in the source tree.
+    const HELD_QUERIES: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/vectors/branding-pql.json"
+    );
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Held {
+        about: String,
+        rule: Vec<String>,
+        chain: HeldChain,
+        cases: Vec<HeldCase>,
+    }
+
+    /// What is set on the chain before the `set` half of each case.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HeldChain {
+        /// The network's name (`setNetworkName`).
+        name: String,
+        /// The picture stored as `/network_logo` of this service's site,
+        /// as the plugin's `set_logo` stores one: its bytes, in hex.
+        logo: String,
+        /// The profile document, as JSON text (`setProfileJson`).
+        profile: String,
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HeldCase {
+        /// Who sends the text.
+        shape: String,
+        /// The text, byte for byte as it is sent.
+        query: String,
+        /// The content type it is posted with.
+        #[serde(rename = "as")]
+        posted_as: String,
+        unset: HeldAnswer,
+        set: HeldAnswer,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gated: Option<HeldStatus>,
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HeldAnswer {
+        /// The whole answer of `/graphql`.
+        json: serde_json::Value,
+    }
+
+    /// The status of the answer of `/graphql` on a node that makes
+    /// visitors sign in: to a guest's token, and to no token.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HeldStatus {
+        guest: u16,
+        nobody: u16,
+    }
+
+    fn held() -> Held {
+        let text = std::fs::read_to_string(HELD_QUERIES)
+            .unwrap_or_else(|error| panic!("{HELD_QUERIES}: {error}"));
+        serde_json::from_str(&text).unwrap_or_else(|error| panic!("{HELD_QUERIES}: {error}"))
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        assert!(text.len() % 2 == 0, "hex of whole bytes: {text}");
+        (0..text.len() / 2)
+            .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// The case's text as its sender posts it.
+    fn body_of(case: &HeldCase) -> HttpBody {
+        match case.posted_as.as_str() {
+            "application/graphql" => HttpBody::graphql(&case.query),
+            "application/json" => {
+                HttpBody::json(&serde_json::json!({ "query": case.query }).to_string())
+            }
+            other => panic!("{}: posted as {other}", case.query),
+        }
+    }
+
+    /// The case's text posted to `/graphql` as `token` (none: as nobody):
+    /// the status, and the body where it is JSON.
+    fn posted(chain: &psibase::Chain, case: &HeldCase, token: &str) -> (u16, serde_json::Value) {
+        let reply = chain
+            .post_auth(Wrapper::SERVICE, "/graphql", body_of(case), token)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.query));
+        let body = serde_json::from_slice(&reply.body).unwrap_or(serde_json::Value::Null);
+        (reply.status, body)
+    }
+
+    /// Sets what the file's `chain` says: the name, the logo, the profile.
+    fn set_the_three(chain: &psibase::Chain, to: &HeldChain) -> Result<(), psibase::Error> {
+        use psibase::services::sites::Wrapper as Sites;
+        Wrapper::push_from(chain, Wrapper::SERVICE)
+            .setNetworkName(to.name.clone())
+            .get()?;
+        Sites::push_from(chain, Wrapper::SERVICE)
+            .storeSys(
+                "/network_logo".to_string().into(),
+                "image/png".into(),
+                None,
+                unhex(&to.logo),
+            )
+            .get()?;
+        Wrapper::push_from(chain, Wrapper::SERVICE)
+            .setProfileJson(to.profile.clone())
+            .get()?;
+        chain.finish_block();
+        chain.start_block();
+        Ok(())
+    }
+
+    /// EVERY TEXT THAT IS SENT TO THIS SERVICE'S `/graphql` IS ANSWERED AS
+    /// THE FILE SAYS: the whole answer, with no name, no logo and no
+    /// profile set and with all three set. Every case is asked before
+    /// anything is judged, and all that differ are said together.
+    ///
+    /// Faults it catches: a field renamed, retyped or gone; a field that
+    /// answers a null where it answered a value, or a value where it
+    /// answered a null; a text that is refused; a way of posting (the
+    /// text as the body, or in a JSON object) that is no longer read.
+    #[psibase::test_case(packages("Branding", "Merkle", "Ipfs"))]
+    fn every_text_sent_to_the_queries_is_answered_as_the_file_says(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let held = held();
+        assert!(!held.cases.is_empty(), "{HELD_QUERIES} has no case");
+        let mut differ = Vec::new();
+        let mut ask_all = |chain: &psibase::Chain, which: &str| {
+            for case in &held.cases {
+                let expected = if which == "unset" {
+                    &case.unset
+                } else {
+                    &case.set
+                };
+                let (status, json) = posted(chain, case, "");
+                if (status, &json) != (200, &expected.json) {
+                    differ.push(format!(
+                        "{} as {} ({which}): status {status}, {json}; the file: {}",
+                        case.query, case.posted_as, expected.json
+                    ));
+                }
+            }
+        };
+        ask_all(&chain, "unset");
+        set_the_three(&chain, &held.chain)?;
+        ask_all(&chain, "set");
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+        Ok(())
+    }
+
+    /// A guest for tests: somebody signed in with a key and no account.
+    /// The token of the session the node gives for a proof of the key
+    /// (`POST /guest-login` of `transact`: the key, a time within two
+    /// minutes, and the key's signature of the node's words for a sign-in
+    /// at that time).
+    fn guest_token(chain: &psibase::Chain) -> String {
+        use k256::ecdsa::signature::Signer;
+        let key = k256::ecdsa::SigningKey::from_slice(&[0x5a; 32]).unwrap();
+        // The public key as a DER SubjectPublicKeyInfo: an EC key on
+        // secp256k1, its point uncompressed.
+        let point = key.verifying_key().to_encoded_point(false);
+        let spki = [
+            &[
+                0x30, 0x56, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+                0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a, 0x03, 0x42, 0x00,
+            ][..],
+            point.as_bytes(),
+        ]
+        .concat();
+        let exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 60;
+        // (The tester's requests are for hosts under psibase.io.)
+        let proof: k256::ecdsa::Signature =
+            key.sign(format!("psibase guest login\npsibase.io\n{exp}").as_bytes());
+        let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+        let reply = chain
+            .post(
+                account!("transact"),
+                "/guest-login",
+                HttpBody::json(
+                    &serde_json::json!({
+                        "key": hex(&spki), "exp": exp, "sig": hex(&proof.to_bytes()),
+                    })
+                    .to_string(),
+                ),
+            )
+            .unwrap();
+        assert_eq!(
+            reply.status,
+            200,
+            "the guest's sign-in: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        let said: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        said["access_token"]
+            .as_str()
+            .expect("the guest's token")
+            .to_string()
+    }
+
+    /// From here on this chain's node makes visitors sign in, as a node
+    /// people reach does (x-http's identity gate; a chain in the tester
+    /// has it off until it is set).
+    fn visitors_must_sign_in(chain: &psibase::Chain) {
+        // Only a test node's own connection may say so: its vault is
+        // unlocked as a test node's is.
+        chain.unlock_vault();
+        let reply = chain
+            .http(&HttpRequest {
+                host: "x-http.psibase.io".into(),
+                method: "PUT".into(),
+                target: "/identity_gate".into(),
+                contentType: "application/json".into(),
+                body: br#"{"required":true}"#.to_vec().into(),
+                headers: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(
+            reply.status,
+            200,
+            "the gate was not set: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+    }
+
+    /// A GUEST'S SESSION IS TOLD TO STAND BY THE STATUS OF A QUESTION TO
+    /// THIS SERVICE. The sign-in page posts `{ __typename }` to
+    /// `/graphql` here with a guest's token and reads nothing but the
+    /// status: 401 means the session is over. On a node that makes
+    /// visitors sign in, the status is the file's: one for a guest's
+    /// token, another for no token. (And the gate is what tells them
+    /// apart: the same guest is refused a path of this host that a
+    /// sign-in does not need.)
+    ///
+    /// Faults it catches: the question answered 401 to a guest (every
+    /// guest would be signed out by the page); the question answered 200
+    /// to nobody (a session that is over would be taken to stand).
+    #[psibase::test_case(packages("Branding"))]
+    fn a_guests_session_is_told_to_stand_by_the_status_of_a_question(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let held = held();
+        let gated: Vec<&HeldCase> = held.cases.iter().filter(|c| c.gated.is_some()).collect();
+        assert!(!gated.is_empty(), "{HELD_QUERIES} has no case with `gated`");
+        visitors_must_sign_in(&chain);
+        let guest = guest_token(&chain);
+        for case in gated {
+            let expected = case.gated.as_ref().unwrap();
+            assert_eq!(
+                (posted(&chain, case, &guest).0, posted(&chain, case, "").0),
+                (expected.guest, expected.nobody),
+                "{}: the status to a guest's token, and to no token",
+                case.query
+            );
+        }
+        // The gate is on, and refuses this guest what a sign-in does not need.
+        let other = chain.post_auth(
+            Wrapper::SERVICE,
+            "/not-for-a-guest",
+            HttpBody::graphql("{ __typename }"),
+            &guest,
+        )?;
+        assert_eq!(other.status, 401, "a path a guest is refused");
+        Ok(())
+    }
 }
