@@ -14,6 +14,7 @@ import { Switch } from "@shared/shadcn/ui/switch";
 
 import { useConfig } from "../hooks/use-config";
 import { useProducerStanding } from "../hooks/use-producer-standing";
+import { useBillingService } from "../hooks/use-server-specs";
 import { wasCancelled } from "../lib/admin-login";
 import { openSignup } from "../lib/open-signup";
 import { insteadOfBootstrap } from "../lib/producer-standing";
@@ -70,6 +71,8 @@ export const SignupSettingsContent = ({
     // (After the producer's account is handed over, the node's vault no longer signs for it: no button then.)
     const { producer, standing: producerStanding } = useProducerStanding();
     const instead = insteadOfBootstrap(producerStanding, producer);
+    // (`null`: the chain names no billing service. The account is then made with no fuel payment, and is given nothing.)
+    const { data: bills } = useBillingService();
     const { data: contents } = useQuery({
         queryKey: vaultContentsKey,
         queryFn: () => vault.contents(),
@@ -189,7 +192,9 @@ export const SignupSettingsContent = ({
                         all.
                     </p>
                 )}
-                {inviter?.key && inviter.token != null && (
+                {inviter?.key &&
+                    (inviter.token != null ||
+                        (bills === null && !inviter.ready)) && (
                     <div
                         className="grid gap-2 rounded-md border p-3"
                         data-testid="signup-open-on-chain"
@@ -210,11 +215,11 @@ export const SignupSettingsContent = ({
                                 {nodeConfig?.producer
                                     ? ` (${nodeConfig.producer})`
                                     : ""}
-                                , which pays. The node&apos;s vault signs for
-                                that account after you touch your passkey:
-                                once to make the account and give it fuel,
-                                once to pay it.
+                                {bills === null
+                                    ? ". The node's vault signs for that account after you touch your passkey, once. This network has no billing service: the account is given no fuel and nothing to hand out."
+                                    : ", which pays. The node's vault signs for that account after you touch your passkey: once to make the account and give it fuel, once to pay it."}
                             </p>
+                            {bills !== null && (
                             <div className="grid grid-cols-2 gap-2">
                                 <div className="grid gap-1">
                                     <Label htmlFor="signup-fund-fuel">Fuel</Label>
@@ -240,6 +245,7 @@ export const SignupSettingsContent = ({
                                     />
                                 </div>
                             </div>
+                            )}
                             <div>
                                 <Button
                                     type="button"
@@ -268,7 +274,9 @@ export const SignupSettingsContent = ({
                                                         );
                                                     throw e;
                                                 }),
-                                            "The sign-up account is made and paid.",
+                                            bills === null
+                                                ? "The sign-up account is made."
+                                                : "The sign-up account is made and paid.",
                                         )
                                     }
                                 >

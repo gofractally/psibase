@@ -12,6 +12,11 @@
 // in a block (src/lib/producer-send.ts: the order). No key is in the page,
 // and no id of a checker is kept from one transaction to the next.
 //
+// WHO BILLS IS THE CHAIN'S TO SAY (src/lib/billing.ts): the fuel is paid
+// into what the account Transact names holds for the sign-up account. On a
+// network with no billing service the account is made with no fuel payment,
+// and that is all: there is no token to accept or to hand out.
+//
 // Nothing here needs the producers' own authority (`root`): an account may
 // make another of eight characters or more.
 //
@@ -21,11 +26,12 @@ import { readSigningHead } from "@psibase/common-lib/tapos";
 import { transactions } from "wasm-transpiled";
 
 import { adminFetch } from "./admin-fetch";
+import { adminGraphql } from "./admin-graphql";
 import { type Passkeys, fromBase64Url, toBase64Url } from "./admin-login";
+import { signupPayments, whoBills } from "./billing";
 import { type BuilderHead, sendAsProducer, signingHead } from "./producer-send";
 import { pushToBlock } from "./push-to-block";
 import { type InviterInfo, signupAdmin } from "./signup-admin";
-import { amountUnits } from "./signup-amounts";
 import { vaultAdmin } from "./vault-admin";
 import { accountKeyPem } from "./vault-key";
 
@@ -35,7 +41,7 @@ export const PRODUCER_ACCOUNT_KEY = "node.account.producer";
 export interface OpenSignup {
     /** The producer's account: the node's configured producer name. */
     producer: string;
-    /** What the sign-up account is given as fuel, and to hand out, as decimals of the network's token. */
+    /** What the sign-up account is given as fuel, and to hand out, as decimals of the network's token (not used where the network has no billing service). */
     fuel: string;
     balance: string;
     passkeys: Passkeys;
@@ -118,20 +124,21 @@ export const openSignup = async (how: OpenSignup): Promise<void> => {
     const signup = signupAdmin();
     const info: InviterInfo = await signup.inviter();
     if (!info.key) throw new Error(info.unavailable ?? "The node's vault gave no key for the sign-up account.");
-    if (info.token == null || info.precision == null)
-        throw new Error("This network bills in no token yet: there is nothing to give the sign-up account.");
-    const token = info.token;
-    const fuel = amountUnits(how.fuel, info.precision);
-    const balance = amountUnits(how.balance, info.precision);
+    const pays = signupPayments(await whoBills((query, options) => adminGraphql<unknown>(query, options)), info, how);
     const { send, producerKey } = await asProducer(how);
 
     if (!info.ready) {
         if (info.exists)
             throw new Error(`The account ${info.account} exists with another key: this node cannot sign as it. Choose another name for the sign-up account.`);
         await send(`Making the account ${info.account}`, (at, checker) =>
-            transactions.makeSignupAccount(how.producer, producerKey, checker, info.account, info.key, token, fuel, at),
+            transactions.makeSignupAccount(how.producer, producerKey, checker, info.account, info.key, pays?.fuel, at),
         );
     }
+    if (!pays) {
+        how.progress("Done.");
+        return;
+    }
+    const { token, balance } = pays;
     how.progress(`${info.account} accepts the network's token.`);
     for (let i = 0; ; i += 1) {
         try {

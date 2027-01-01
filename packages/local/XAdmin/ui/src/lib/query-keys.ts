@@ -14,6 +14,7 @@ export const queryKeys = {
     producers: ["producers"] as const,
     statuses: ["statuses"] as const,
     adminAccounts: ["adminAccounts"] as const,
+    billingService: ["billingService"] as const,
     setAdminAccount: ["setAdminAccount"] as const,
 
     // the node's keys

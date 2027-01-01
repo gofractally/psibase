@@ -9,6 +9,7 @@ import {
 import { useLocation } from "react-router-dom";
 
 import { PageHeading } from "@/components/page-heading";
+import { NO_BILLING_SERVICE } from "@/lib/billing";
 import { tabNamed } from "@/lib/boot-end";
 
 import { Button } from "@shared/shadcn/ui/button";
@@ -68,7 +69,9 @@ const getHumanFriendlyNumber = (
 
 const NodeSpecsContent = () => {
     const chainReady = useChainReady();
-    const { data: serverSpecs, isLoading: isLoadingSpecs } = useServerSpecs();
+    const { data: answered, isLoading: isLoadingSpecs } = useServerSpecs();
+    // (Where the network has no billing service there are no figures: one sentence says so.)
+    const serverSpecs = answered && answered.billing !== null ? answered : undefined;
     const ramBytes = serverSpecs?.recommendedMinMemoryBytes;
 
     return (
@@ -85,6 +88,13 @@ const NodeSpecsContent = () => {
                         <Skeleton className="h-6 w-32" />
                         <Skeleton className="h-6 w-32" />
                     </div>
+                ) : answered?.billing === null ? (
+                    <p
+                        className="text-muted-foreground text-sm"
+                        data-testid="node-specs-no-billing"
+                    >
+                        {NO_BILLING_SERVICE}
+                    </p>
                 ) : (
                     <>
                         <div className="flex items-center justify-between">
