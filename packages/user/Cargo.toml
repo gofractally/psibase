@@ -69,7 +69,6 @@ members = [
     "Registry",
     "Registry/service",
     "Registry/query",
-    "Registry/plugin",
     "EventWire",
     "ClientPicture",
     "ClientStateAudit",

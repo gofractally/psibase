@@ -3764,22 +3764,6 @@ dependencies = [
  "psibase-user-workspace-hack",
  "r-registry",
  "registry",
- "registry-plugin",
-]
-
-[[package]]
-name = "registry-plugin"
-version = "0.29.0"
-dependencies = [
- "chrono",
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "registry",
- "registry-pkg",
- "serde",
- "serde_json",
- "wit-bindgen-rt",
 ]
 
 [[package]]
