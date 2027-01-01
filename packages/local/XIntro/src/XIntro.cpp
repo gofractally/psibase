@@ -4,6 +4,8 @@
 #include <chrono>
 #include <psibase/WebSocket.hpp>
 #include <psibase/dispatch.hpp>
+#include <psibase/nativeTables.hpp>
+#include <services/local/XAdmin.hpp>
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/system/Accounts.hpp>
@@ -106,6 +108,80 @@ namespace
    {
       say(socket, IntroMessage{.result = IntroResult{id, static_cast<std::uint8_t>(status)}});
    }
+   constexpr std::uint8_t openStream = 240, writeStream = 241, closeStream = 242, streamData = 243,
+                          streamEnd = 244;
+   bool                   enabled(AccountNumber service)
+   {
+      auto row = XIntro{}.open<IntroPolicyTable>().get({});
+      return row && std::ranges::contains(row->services, service) &&
+             Native::subjective(KvMode::read).open<CodeTable>().get(service).has_value();
+   }
+
+   bool dispatchStream(const IntroStream&       stream,
+                       AccountNumber            user,
+                       std::uint8_t             kind,
+                       const std::vector<char>& data)
+   {
+      // A local service can publish to its own handles during its callback.
+      auto guard  = XIntro{}.recurse();
+      auto result = call(XIntro::service, stream.service, MethodNumber{"uiStream"},
+                         psio::to_pssz(std::tuple(stream.handle, user, stream.app, kind, data)));
+      return psio::validate_pssz<bool>(result).ok() && psio::from_pssz<bool>(result);
+   }
+
+   IntroStatus routeStream(const IntroSocketRow& owner, const IntroSend& msg)
+   {
+      if (!msg.instance || !*msg.instance || !msg.app.value || msg.kind > closeStream ||
+          (msg.kind == closeStream && !msg.data.empty()))
+         return IntroStatus::invalid;
+      auto                       streams = XIntro{}.open<IntroStreamTable>();
+      auto                       index   = streams.getIndex<1>();
+      auto                       key     = std::tuple(owner.socket, *msg.instance);
+      std::optional<IntroStream> selected;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         selected.reset();
+         if (enabled(msg.to))
+         {
+            auto existing = index.get(key);
+            if (msg.kind == openStream)
+            {
+               std::size_t n = 0;
+               for (auto stream : index.subindex(owner.socket))
+                  ++n;
+               if (!existing && n < maxIntroApps)
+               {
+                  auto handle = randomInstance();
+                  if (!streams.get(handle))
+                  {
+                     selected = IntroStream{handle,        owner.socket, owner.instance,
+                                            *msg.instance, msg.app,      msg.to};
+                     streams.put(*selected);
+                  }
+               }
+            }
+            else if (existing && existing->connection == owner.instance &&
+                     existing->service == msg.to && existing->app == msg.app)
+            {
+               selected = existing;
+               if (msg.kind == closeStream)
+                  streams.remove(*existing);
+            }
+         }
+      }
+      if (!selected)
+         return IntroStatus::invalid;
+      if (dispatchStream(*selected, owner.account, msg.kind, msg.data))
+         return IntroStatus::accepted;
+      if (msg.kind == openStream)
+      {
+         PSIBASE_SUBJECTIVE_TX
+         {
+            streams.erase(selected->handle);
+         }
+      }
+      return IntroStatus::invalid;
+   }
 }  // namespace
 
 auto XIntro::serveSys(const HttpRequest& request, std::optional<std::int32_t> socket)
@@ -117,6 +193,52 @@ auto XIntro::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
    if (request.method == "OPTIONS" && (path == "/ticket" || path == "/socket"))
       return HttpReply{.headers = allowCors()};
 
+   if (path == "/streams")
+   {
+      if (request.method != "PUT")
+         return HttpReply::methodNotAllowed(request);
+      if (request.getHeader("origin"))
+         return text(HttpStatus::forbidden, "operator only");
+      if (auto reply = to<XAdmin>().checkAuth(request, socket))
+         return reply;
+      if (request.contentType != "application/json" || request.body.size() > 512)
+         return text(HttpStatus::badRequest, "bad policy");
+      auto policy = psio::from_ijson<IntroPolicy>(request.body);
+      check(policy.services.size() <= 16, "too many services");
+      std::vector<std::pair<IntroStream, AccountNumber>> removed;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         removed.clear();
+         auto code = Native::subjective(KvMode::read).open<CodeTable>();
+         for (auto a : policy.services)
+            check(a != service && code.get(a).has_value(), "installed local service required");
+         auto streams = open<IntroStreamTable>();
+         auto sockets = open<IntroSocketTable>();
+         for (auto item : streams.getIndex<0>())
+         {
+            if (!std::ranges::contains(policy.services, item.service))
+            {
+               auto socket = sockets.get(item.socket);
+               removed.emplace_back(item, socket && socket->instance == item.connection
+                                              ? socket->account
+                                              : AccountNumber{});
+            }
+         }
+         for (const auto& entry : removed)
+            streams.remove(entry.first);
+         open<IntroPolicyTable>().put(policy);
+      }
+      for (const auto& [item, account] : removed)
+      {
+         if (!account.value)
+            continue;
+         say(item.socket, IntroMessage{.delivery = IntroDelivery{
+                                           item.service, item.app, streamEnd, {}, item.channel}});
+         if (Native::subjective(KvMode::read).open<CodeTable>().get(item.service))
+            dispatchStream(item, account, closeStream, {});
+      }
+      return HttpReply{.status = HttpStatus::ok};
+   }
    if (path == "/ticket")
    {
       if (request.method != "POST")
@@ -235,7 +357,7 @@ void XIntro::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data, 
    }
    auto request = psio::from_pssz<IntroRequest>(psio::trusted{packed});
    auto id      = request.send ? request.send->id : 0;
-   if (!allowed)
+   if (!allowed && !(request.send && request.send->kind == closeStream && !request.present))
       return answer(socket, id, IntroStatus::rate);
 
    if (request.present)
@@ -266,6 +388,8 @@ void XIntro::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data, 
          return answer(socket, id, IntroStatus::frozen);
       if (send.data.size() > maxIntroBlob)
          return answer(socket, id, IntroStatus::tooLarge);
+      if (send.kind >= openStream)
+         return answer(socket, id, routeStream(*row, send));
       // The label is one for both ends, and the sender holds it here: what
       // is sent as (A, app) goes to (B, app), and B's answer has a way back.
       if (!std::ranges::contains(row->apps, send.app))
@@ -292,9 +416,9 @@ void XIntro::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data, 
          return answer(socket, id, IntroStatus::noInstance);
       if (!targets.empty())
       {
-         auto message = psio::to_pssz(IntroMessage{
-             .delivery = IntroDelivery{row->account, send.app, send.kind, std::move(send.data),
-                                       row->instance}});
+         auto message = psio::to_pssz(
+             IntroMessage{.delivery = IntroDelivery{row->account, send.app, send.kind,
+                                                    std::move(send.data), row->instance}});
          // Passed on and forgotten. A socket that is closing takes nothing:
          // the sender is told the same either way.
          for (auto target : targets)
@@ -304,19 +428,57 @@ void XIntro::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data, 
    answer(socket, id, IntroStatus::accepted);
 }
 
+void XIntro::publish(std::vector<std::uint64_t> handles, std::vector<char> data)
+{
+   check(handles.size() <= 512 && data.size() <= 65536, "stream publish too large");
+   auto service = getSender();
+   auto sockets = open<IntroSocketTable>();
+   auto streams = open<IntroStreamTable>();
+   // Handle ownership plus the connection nonce prevent delivery to a
+   // recycled socket. The wire data has no authority to choose the app.
+   PSIBASE_SUBJECTIVE_TX
+   {
+      if (enabled(service))
+      {
+         for (auto id : handles)
+         {
+            auto stream = streams.get(id);
+            if (!stream || stream->service != service)
+               continue;
+            auto socket = sockets.get(stream->socket);
+            if (!socket || socket->instance != stream->connection)
+               continue;
+            auto message = psio::to_pssz(
+                IntroMessage{.delivery = IntroDelivery{service, stream->app, streamData, data,
+                                                       stream->channel}});
+            psibase::socketSend(stream->socket, message, WebSocketFlags::binary);
+         }
+      }
+   }
+}
+
 void XIntro::close(std::int32_t socket)
 {
    check(getSender() == XHttp::service, "Wrong sender");
-   auto sockets = open<IntroSocketTable>();
-   auto present = open<IntroPresentTable>();
-   auto rates   = open<IntroRateTable>();
-   auto now     = nowMs();
+   auto                     sockets = open<IntroSocketTable>();
+   auto                     present = open<IntroPresentTable>();
+   auto                     rates   = open<IntroRateTable>();
+   auto                     now     = nowMs();
+   std::vector<IntroStream> closing;
+   AccountNumber            account;
    PSIBASE_SUBJECTIVE_TX
    {
+      closing.clear();
       if (auto row = sockets.get(socket))
       {
          for (auto app : row->apps)
             present.erase(std::tuple(row->account, app, socket));
+         account      = row->account;
+         auto streams = open<IntroStreamTable>();
+         for (auto stream : streams.getIndex<1>().subindex(socket))
+            closing.push_back(stream);
+         for (auto& stream : closing)
+            streams.remove(stream);
          sockets.remove(*row);
       }
       // An allowance that is whole again says nothing: forgotten.
@@ -326,6 +488,17 @@ void XIntro::close(std::int32_t socket)
             whole.push_back(std::move(rate));
       for (const auto& rate : whole)
          rates.remove(rate);
+   }
+   for (auto& stream : closing)
+   {
+      bool installed = false;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         installed =
+             Native::subjective(KvMode::read).open<CodeTable>().get(stream.service).has_value();
+      }
+      if (installed)
+         dispatchStream(stream, account, closeStream, {});
    }
 }
 

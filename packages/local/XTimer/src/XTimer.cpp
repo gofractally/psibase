@@ -90,10 +90,15 @@ void XTimer::runOne()
       }
    }
    if (row)
+   {
+      // The fired timer has been removed. Its callback can schedule the
+      // next interval or cancel another timer, including through a callee.
+      auto allowTimerChanges = recurse();
       call(Action{.sender  = XTimer::service,
                   .service = row->service,
                   .method  = row->method,
                   .rawData = psio::to_pssz(std::tuple(row->id))});
+   }
 }
 
 PSIBASE_DISPATCH(XTimer)
