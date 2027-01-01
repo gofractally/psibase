@@ -8,13 +8,14 @@ edition.workspace = true
 description = "The `psibase` command-line tool"
 license.workspace = true
 
-# The program's source is the `psibase` package's src/main.rs, where it has
-# always been. It is a package of its own for what it links: the loader of
-# signer modules (psibase_signer, a wasm engine), which the `psibase`
-# library, linked by the node and by every service, must not depend on.
+# A package of its own for what it links: the loader of signer modules
+# (psibase_signer, a wasm engine), which the `psibase` library, linked by
+# the node and by every service, must not depend on. Its source is in this
+# folder and not in the library's: every file of the library's folder is
+# an input of each package that links the library.
 [[bin]]
 name = "psibase"
-path = "../psibase/src/main.rs"
+path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
