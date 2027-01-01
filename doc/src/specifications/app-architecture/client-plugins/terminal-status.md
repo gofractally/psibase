@@ -363,8 +363,12 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   transaction, a question, a file); a subscription for which the node is still asked
   something first, and one that was sent and has no answer yet, while its socket stands or
   is being made (the socket says when its pause before the next connection is over; one
-  that rests closed for the sign-in counts only while a sign-in is being made); and a
-  request that waits in the broker for a plugin or for a person's decision. NOT waited
+  that rests closed for the sign-in counts only while a sign-in is being made); a
+  request that waits in the broker for a plugin or for a person's decision; and what the
+  modules and the host still have to carry between them where a run of turns ended at its
+  most ((13) above): a plugin that asks the host one thing after another, each answered
+  at once, has no call open then, and its command is not ended in the middle of that (the
+  command looks only where nothing was left to carry). NOT waited
   for: a subscription that is held, and one that was answered. An answer that is there is
   given, whatever is held. `wait <event>` keeps its own limit and words.
   A stream a plugin lets go of is cancelled at the node (`cancel`).

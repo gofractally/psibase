@@ -5889,6 +5889,13 @@ impl Driver {
     /// subscription's first answer. The look is made again after each
     /// step of the driver: every answer, refusal and end is one.
     ///
+    /// THE LOOK IS FOR A DRIVER WHOSE LAST BURST LEFT NO WORK
+    /// ([`Driver::settle`]), and its caller makes it only then
+    /// (`crate::reflect`). What a burst left at its most is on its way
+    /// too, and is in none of the lists read here: a plugin that asks the
+    /// host one thing after another, each answered at once, has no call
+    /// open between two bursts.
+    ///
     /// WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE THE COMMAND
     /// RAN is said after that ([`Driver::known`]): that one of its own was
     /// applied, that one a plugin sent of its own accord was, that an
