@@ -1725,6 +1725,42 @@ fn a_row_marked_before_the_read_that_shows_a_new_link_keeps_the_mark() {
 }
 
 #[test]
+fn a_row_taken_before_the_read_that_shows_a_new_link_leaves_nothing_marked() {
+    let mut played = Played {
+        deposits: deposits_of(2),
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        found: Some(waiting(9, state::READY)),
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    played.key("l");
+    played.keys(&link_of(&there(), 9));
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    played.asked();
+    // Before the read comes, the person marks the second deposit and
+    // takes it.
+    played.key("row:1");
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", "2")]);
+    // The read shows the new transfer, and the deposit no longer.
+    // NOTHING IS MARKED: the mark of a row that went away does not pass
+    // to the link's transfer either, and Enter again receives nothing.
+    played.let_go();
+    assert_eq!(listed(&played.screen, TAKE), ["#1"]);
+    assert_eq!(given(&played.screen), ["4", "5", "9"]);
+    assert_eq!(
+        marked(&played.screen),
+        Vec::<String>::new(),
+        "{}",
+        played.screen
+    );
+    played.key("Enter");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+}
+
+#[test]
 fn a_link_shown_to_somebody_signed_out_meanwhile_is_marked_where_it_stands() {
     let mut played = Played {
         deposits: deposits_of(2),
