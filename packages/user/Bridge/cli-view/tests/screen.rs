@@ -1711,20 +1711,16 @@ fn a_row_marked_before_the_read_that_shows_a_new_link_keeps_the_mark() {
     played.hold_load = Some(played.loads + 1);
     played.key("Enter");
     assert_eq!(marked(&played.screen), Vec::<String>::new());
-    // Before the read comes, the person marks a row: the second deposit.
-    played.key("row:1");
-    assert_eq!(
-        marked(&played.screen),
-        ["▸ 1.00 #2 Enter take into balance"]
-    );
-    // The read shows the new transfer. The mark stays where the person
-    // put it; it does not jump to the transfer.
+    // Before the read comes, the person marks a row. (No row went away,
+    // so no place is known: ↑ marks the screen's last row, which is the
+    // second transfer listed.)
+    played.key("Up");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 5");
+    // The read shows the new transfer, under that one. The mark stays
+    // where the person put it; it does not jump to the new transfer.
     played.let_go();
     assert_eq!(given(&played.screen), ["4", "5", "9"]);
-    assert_eq!(
-        marked(&played.screen),
-        ["▸ 1.00 #2 Enter take into balance"]
-    );
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 5");
 }
 
 #[test]
