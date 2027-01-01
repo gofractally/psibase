@@ -1519,6 +1519,92 @@ fn in_the_entry_of_a_call_that_shows_a_call_that_names_no_request_only_reads() {
     );
 }
 
+/// EACH HOST CALL OF THE PLUGIN LIBRARY, MADE IN A CALL THAT SHOWS, which
+/// is entered by its ticket, with the names taken from the library's own
+/// type; and one by a name that is written nowhere. The owning plugin is
+/// told that the call may only read, in the words of a call that shows,
+/// for exactly the thirty-seven written out here and for the name that
+/// is written nowhere, and for no other.
+#[test]
+fn in_a_call_that_shows_each_host_call_of_the_library_is_refused_or_not_as_written() {
+    const REFUSED: [&str; 37] = [
+        "submit",
+        "submit_with",
+        "submit_under",
+        "tx_open",
+        "tx_callers",
+        "tx_add",
+        "tx_add_allowed",
+        "tx_prove",
+        "tx_submit",
+        "tx_drop",
+        "app_decap",
+        "app_sign",
+        "app_publish",
+        "sealed_run",
+        "sealed_run_shared",
+        "vault_status",
+        "vault_xpub",
+        "vault_sign",
+        "vault_names",
+        "vault_ticket",
+        "key_answer",
+        "outside",
+        "present",
+        "ask",
+        "background_ask",
+        "show",
+        "pick_files",
+        "file_info",
+        "read_file",
+        "save_file",
+        "write_file",
+        "finish_file",
+        "dismiss",
+        "dismiss_to",
+        "wake_at",
+        "app_seal",
+        "app_open",
+    ];
+    const WRITTEN_NOWHERE: &str = "a_call_written_nowhere";
+    let mut shown = a_show_was_taken();
+    let (_, serving) = shown.enters(shown.ticket(0));
+    let mut builder = psio::pssz::schema_ir::SchemaBuilder::new();
+    builder
+        .insert_interface::<pcp::host::api::Tag>()
+        .expect("the host's interface");
+    let mut names: Vec<String> = builder
+        .finish()
+        .interfaces
+        .into_iter()
+        .flat_map(|interface| interface.funcs)
+        .map(|func| func.name)
+        .collect();
+    names.push(WRITTEN_NOWHERE.to_string());
+    for (at, name) in names.iter().enumerate() {
+        shown
+            .tokens
+            .send_next(host_call(name, 100 + at as u64, Vec::new(), serving));
+    }
+    poke(&mut shown.at.broker, "tokens");
+    let mut told: Vec<&str> = names
+        .iter()
+        .enumerate()
+        .filter(|(at, name)| {
+            shown.tokens.heard(100 + *at as u64)
+                == failed(&format!(
+                    "host: {name}: this call may only read: it shows a stored action, and nothing is done from it"
+                ))
+        })
+        .map(|(_, name)| name.as_str())
+        .collect();
+    let mut written: Vec<&str> = REFUSED.to_vec();
+    written.push(WRITTEN_NOWHERE);
+    told.sort();
+    written.sort();
+    assert_eq!((serving != 0, told), (true, written));
+}
+
 /// WHEN THE CALL IS OVER, NO STORED ACTION IS ANSWERED IN IT. Which one a
 /// plugin is answered is read from the record of the view's call alone,
 /// while that call is open, and no word of a host ends it: the page lets

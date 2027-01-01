@@ -21,7 +21,9 @@
 //! step out.
 //!
 //! There are two marks, and the table says for each call under which it
-//! is refused ([`refused`]). Its cases are with the broker's, where the
+//! is refused ([`refused`]): three written lists, with each host call of
+//! the plugin library in exactly one of them. A CALL NO LIST NAMES IS
+//! REFUSED under both marks. Its cases are with the broker's, where the
 //! look-up is: each call of the table is made there under each mark.
 //!
 //! SHOWING STORED ACTIONS. An app's plugin hands the host a list of stored
@@ -72,9 +74,9 @@ impl OnlyReads {
 /// WHAT IS REFUSED UNDER EITHER MARK.
 ///   - a transaction, every call of one (nothing is signed, and none is
 ///     opened, added to, proved for or dropped);
-///   - the person's keys: a secret opened, a signature, a key queued to be
-///     published, a sealed module run, the vault's own keys and phrases,
-///     and the vault's answer to an ask;
+///   - a use of the person's private keys: a secret opened, a signature, a
+///     key queued to be published, a sealed module run, the vault's own
+///     keys and phrases, and the vault's answer to an ask;
 ///   - a host outside the network;
 ///   - anybody shown or asked anything: a view put before the person, a
 ///     question, the question whether an app may send in the background,
@@ -124,14 +126,74 @@ const UNDER_EITHER: [&str; 32] = [
 /// as it was before this table.)
 const UNDER_A_SHOW: [&str; 5] = ["dismiss", "dismiss_to", "wake_at", "app_seal", "app_open"];
 
-/// Whether the host call `method` is refused to a module in a chain whose
-/// root is marked `mark`. What is not refused: a read (`query`, `read`,
-/// `read_at`, `subscribe`), the module's tables and events, a call to
-/// another plugin, the app's public keys, the names of accounts, which
-/// code checks a key, a pause, whether sending in the background is
-/// switched on, and the making and the opening of an ask.
+/// WHAT IS NOT REFUSED UNDER EITHER MARK, written out as the other two
+/// lists are: a read (`query`, `read`, `read_at`, `subscribe`), a pause,
+/// which stored action the call shows, the module's own tables, the app's
+/// public keys, the making and the opening of an ask, whether sending in
+/// the background is switched on, the names of accounts, and which code
+/// checks a key.
+///
+/// The last name of the list is no call of the plugin library's
+/// interface: its RUNTIME says it of itself, with no request named, when
+/// the module's state changed, and the broker tells the landing page's
+/// plugin. Off this list a change that a read caused would be told to
+/// nobody.
+///
+/// (A call to another plugin and an event for the app's own views are not
+/// host calls, and are not looked up here.)
+const NOT_REFUSED: [&str; 18] = [
+    "query",
+    "read",
+    "read_at",
+    "subscribe",
+    "sleep",
+    "shown",
+    "table_get",
+    "table_scan",
+    "table_apply",
+    "app_pub",
+    "app_xpub",
+    "key_ask",
+    "key_answer_open",
+    "background",
+    "account_names",
+    "account_of",
+    "key_checkers",
+    psibase_client_plugin::card::CHANGED,
+];
+
+/// Which of the three lists a host call's name is written in.
+enum Written {
+    UnderEither,
+    UnderAShow,
+    NotRefused,
+}
+
+/// The list `method` is written in. None: no list has the name.
+fn written(method: &str) -> Option<Written> {
+    if UNDER_EITHER.contains(&method) {
+        Some(Written::UnderEither)
+    } else if UNDER_A_SHOW.contains(&method) {
+        Some(Written::UnderAShow)
+    } else if NOT_REFUSED.contains(&method) {
+        Some(Written::NotRefused)
+    } else {
+        None
+    }
+}
+
+/// Whether the host call `method` is refused to a module that is held to
+/// `mark`. Refused: every name NOT WRITTEN in [`NOT_REFUSED`] (and, under
+/// the dock's own read, not one of the five of [`UNDER_A_SHOW`]). A NAME
+/// NO LIST HAS IS REFUSED: a host call that is new to the plugin library,
+/// or that a module makes by a name of its own, is refused under either
+/// mark until it is written into a list here.
 pub fn refused(mark: OnlyReads, method: &str) -> bool {
-    UNDER_EITHER.contains(&method) || (mark == OnlyReads::Show && UNDER_A_SHOW.contains(&method))
+    match written(method) {
+        Some(Written::NotRefused) => false,
+        Some(Written::UnderAShow) => mark == OnlyReads::Show,
+        Some(Written::UnderEither) | None => true,
+    }
 }
 
 /// THE MOST STORED ACTIONS SHOWN AT ONCE, at every place together, counted
@@ -281,5 +343,68 @@ impl Tickets {
     /// nobody waits for any more, never open.
     pub(crate) fn keep_handed(&mut self, still_open: impl Fn(u64) -> bool) {
         self.handed.retain(|call, _| still_open(*call));
+    }
+}
+
+/// For the cases here and the broker's: the host calls a plugin built on
+/// the plugin library can make, by name, taken from the library's own
+/// TYPE, as the broker takes the host's interface for a host that asks
+/// for it. So a call that is added to the library is made in those cases
+/// with no edit.
+#[cfg(test)]
+pub(crate) fn the_librarys_host_calls() -> Vec<String> {
+    let mut builder = psio::pssz::schema_ir::SchemaBuilder::new();
+    builder
+        .insert_interface::<psibase_client_plugin::host::api::Tag>()
+        .expect("the host's interface");
+    builder
+        .finish()
+        .interfaces
+        .into_iter()
+        .flat_map(|interface| interface.funcs)
+        .map(|func| func.name)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The three lists.
+    fn lists() -> [&'static [&'static str]; 3] {
+        [&UNDER_EITHER, &UNDER_A_SHOW, &NOT_REFUSED]
+    }
+
+    /// EVERY HOST CALL OF THE PLUGIN LIBRARY IS WRITTEN IN EXACTLY ONE
+    /// LIST. Each call that is in none, or in more than one, with the
+    /// number of lists that have it: there is none such.
+    #[test]
+    fn each_host_call_of_the_plugin_library_is_written_in_exactly_one_list() {
+        let not_in_one: Vec<(String, usize)> = the_librarys_host_calls()
+            .into_iter()
+            .map(|name| {
+                let count = lists()
+                    .iter()
+                    .filter(|list| list.contains(&name.as_str()))
+                    .count();
+                (name, count)
+            })
+            .filter(|(_, count)| *count != 1)
+            .collect();
+        assert_eq!(not_in_one, Vec::new());
+    }
+
+    /// AND THE LISTS NAME NOTHING ELSE, but the one thing the library's
+    /// runtime says of itself: a name that is written here and is no call
+    /// of the library's would be let through, or refused, for nobody.
+    #[test]
+    fn the_lists_name_no_call_the_plugin_library_does_not_have_but_the_runtimes_own() {
+        let calls = the_librarys_host_calls();
+        let others: Vec<&str> = lists()
+            .iter()
+            .flat_map(|list| list.iter().copied())
+            .filter(|name| !calls.iter().any(|call| call == name))
+            .collect();
+        assert_eq!(others, vec!["card_changed"]);
     }
 }

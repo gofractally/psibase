@@ -1535,8 +1535,9 @@ impl Broker {
     /// [`Broker::request_as`], FOR A REQUEST WHOSE CHAIN ONLY READS, and
     /// `mark` says why. Every host call a module makes in that chain is
     /// held to the one table of [`crate::show::refused`] before any host
-    /// is handed it, whichever plugin makes it: one the table names is
-    /// refused to the module in the mark's words, after the call's name.
+    /// is handed it, whichever plugin makes it: one the table does not
+    /// let through, and one by a name the table does not have, is refused
+    /// to the module in the mark's words, after the call's name.
     ///
     /// WHICH CALLS ARE IN THE CHAIN is the broker's own record, kept BY
     /// VALUE with every request and every entry from when each is made
@@ -10376,8 +10377,9 @@ mod tests {
     }
 
     /// `module` makes each host call of `names` for the request `serving`,
-    /// with nothing in it, under the numbers 100 and on. What the host is
-    /// handed, and what the module is answered to each.
+    /// with nothing in it (a table call: with arguments that read), under
+    /// the numbers 100 and on. What the host is handed, and what the
+    /// module is answered to each.
     fn each_asked(
         broker: &mut Broker,
         module: &Fake,
@@ -10388,6 +10390,11 @@ mod tests {
         for (at, name) in names.iter().enumerate() {
             let body = match *name {
                 "table_get" => a_get(),
+                "table_scan" => psio::to_pssz(&args::table_scan {
+                    table: "t".to_string(),
+                    page: psibase_client_plugin::page::ScanPage::first(1),
+                }),
+                "table_apply" => psio::to_pssz(&args::table_apply { writes: Vec::new() }),
                 _ => Vec::new(),
             };
             module.send_next(host_request(name, 100 + at as u64, body, serving));
@@ -10530,30 +10537,34 @@ mod tests {
         }
     }
 
-    /// WHAT A CHAIN THAT ONLY READS IS NOT REFUSED, under each mark.
-    /// A read, a table of the module's own, a pause, whether sending in
-    /// the background is switched on, the names of accounts and which code
-    /// checks a key are handed to the host; the app's public keys and the
-    /// making and the opening of an ask are the broker's to look at as
-    /// they are in any chain, and none is answered that it may only read.
-    /// Under the dock's own read that holds for the five calls a show is
-    /// refused too, and two of them are handed to the host as they came.
+    /// WHAT A CHAIN THAT ONLY READS IS NOT REFUSED, under each mark: the
+    /// seventeen calls of the plugin library that the table lets through,
+    /// written out. A read, a table of the module's own, a pause, whether
+    /// sending in the background is switched on, the names of accounts
+    /// and which code checks a key are handed to the host; the app's
+    /// public keys, the making and the opening of an ask and which stored
+    /// action a call shows are the broker's to look at as they are in any
+    /// chain, and none is answered that it may only read. Under the
+    /// dock's own read that holds for the five calls a show is refused
+    /// too, and two of them are handed to the host as they came.
     #[test]
-    fn a_chain_that_only_reads_is_not_refused_what_the_table_does_not_name() {
-        const HANDED: [&str; 10] = [
+    fn a_chain_that_only_reads_is_not_refused_what_the_table_lets_through() {
+        const HANDED: [&str; 12] = [
             "query",
             "read",
             "read_at",
             "subscribe",
             "table_get",
+            "table_scan",
+            "table_apply",
             "sleep",
             "background",
             "account_names",
             "account_of",
             "key_checkers",
         ];
-        const BY_THE_BROKERS_OWN_RULES: [&str; 4] =
-            ["app_pub", "app_xpub", "key_ask", "key_answer_open"];
+        const BY_THE_BROKERS_OWN_RULES: [&str; 5] =
+            ["app_pub", "app_xpub", "key_ask", "key_answer_open", "shown"];
         for (mark, _) in MARKS {
             let mut at = a_marked_chain(mark);
             let mut names: Vec<&str> = HANDED
@@ -10571,6 +10582,110 @@ mod tests {
             assert_eq!(
                 (told_to_only_read(&names, &answers), of(&handed, &handed_on)),
                 (Vec::<&str>::new(), handed_on.clone()),
+                "{mark:?}"
+            );
+        }
+    }
+
+    /// EACH HOST CALL OF THE PLUGIN LIBRARY, MADE UNDER EACH MARK, with
+    /// the names taken from the library's own type: those that are told
+    /// that the call may only read are exactly the ones written out here
+    /// as refused under that mark, and no other. (A call that is new to
+    /// the library is made here with no edit, and is told so too until
+    /// the table lets it through.)
+    #[test]
+    fn each_host_call_of_the_plugin_library_is_refused_under_a_mark_or_not_as_written() {
+        for (mark, _) in MARKS {
+            let mut at = a_marked_chain(mark);
+            let calls = crate::show::the_librarys_host_calls();
+            let names: Vec<&str> = calls.iter().map(String::as_str).collect();
+            let (_, answers) = each_asked(&mut at.broker, &at.tokens, "tokens", &names, at.serving);
+            let mut told = told_to_only_read(&names, &answers);
+            let mut written = refused_under(mark);
+            told.sort();
+            written.sort();
+            assert_eq!(told, written, "{mark:?}");
+        }
+    }
+
+    /// A HOST CALL BY A NAME THE TABLE DOES NOT HAVE IS REFUSED, under
+    /// each mark: the plugin is answered the mark's words after the name,
+    /// no host is handed the call, and it is counted. The same call for
+    /// the request nobody marked is handed to the host as it came.
+    #[test]
+    fn a_host_call_by_a_name_the_table_does_not_have_is_refused_under_each_mark() {
+        const NAME: &str = "a_call_written_nowhere";
+        for (mark, words) in MARKS {
+            let mut at = a_marked_chain(mark);
+            let before = at.broker.counters.refused;
+            at.tokens
+                .send_next(host_request(NAME, 5, vec![], at.serving));
+            let marked = poke(&mut at.broker, "tokens");
+            let counted = at.broker.counters.refused - before;
+            at.tokens
+                .send_next(host_request(NAME, 6, vec![], at.serving_plain));
+            let plain = poke(&mut at.broker, "tokens");
+            assert_eq!(
+                (
+                    methods(&marked),
+                    heard(&at.tokens, 5),
+                    counted,
+                    methods(&plain),
+                    heard(&at.tokens, 6)
+                ),
+                (
+                    Vec::<&str>::new(),
+                    may_only_read(NAME, words),
+                    1,
+                    vec![NAME],
+                    None
+                ),
+                "{mark:?}"
+            );
+        }
+    }
+
+    /// WHAT THE PLUGIN LIBRARY'S RUNTIME SAYS OF ITSELF IS LET THROUGH.
+    /// In the entry that delivers a marked request the plugin's runtime
+    /// says that its state changed (`card_changed`, with no request
+    /// named, as the library sends it), and the plugin makes a call the
+    /// table refuses. Under each mark the landing page's plugin is told of
+    /// the change, as it is in any entry; the other call is refused in the
+    /// mark's words, and it alone is counted.
+    #[test]
+    fn a_changed_state_said_in_a_chain_that_only_reads_is_told_to_the_landing_pages_plugin() {
+        for (mark, words) in MARKS {
+            let (mut broker, tokens, _symbol) = two_plugins();
+            let home = Fake::default();
+            broker.add_plugin("home", Box::new(home.clone()));
+            broker.pump();
+            let before = broker.counters.refused;
+            enter(
+                &mut broker,
+                &tokens,
+                Some(mark),
+                vec![by_itself("card_changed", 0), by_itself("outside", 5)],
+            );
+            let calls = broker.pump();
+            let told: Vec<(String, u64)> = home
+                .seen()
+                .iter()
+                .filter(|e| e.method == "card_changed")
+                .map(|e| (e.from.clone(), e.request))
+                .collect();
+            assert_eq!(
+                (
+                    told,
+                    methods(&calls),
+                    heard(&tokens, 5),
+                    broker.counters.refused - before
+                ),
+                (
+                    vec![("tokens".to_string(), 0)],
+                    Vec::<&str>::new(),
+                    may_only_read("outside", words),
+                    1
+                ),
                 "{mark:?}"
             );
         }

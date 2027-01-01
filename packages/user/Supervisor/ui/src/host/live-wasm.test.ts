@@ -1129,6 +1129,15 @@ describe.skipIf(!built)("a show of stored actions through the real supervisor.wa
             expect([apart(shows.broker, after, shows.now, 1n), apart(plain.broker, after, plain.now)]).toEqual([told(onlyShows("tx_open")), told("answered")]);
         });
 
+    it("A HOST CALL BY A NAME THAT IS WRITTEN NOWHERE (no call of the plugin library's), made by the plugin inside a call that shows, is refused in the words of a call that shows, and the host is handed none; made in a call of the page under no ticket, the same call is handed to the host", async () => {
+        const [shows, plain] = [await taken(), await taken()];
+        const args = JSON.stringify({ call: "a_call_written_nowhere" });
+        const under = shows.broker.callTicket("board", "tries", args, undefined, 1n, shows.now);
+        const free = plain.broker.call("board", "tries", args, plain.now);
+        const names = (out: Outcome) => out.hostCalls.map((call) => call.method);
+        expect([answers(under), names(under), answers(free), names(free)]).toEqual([[["ok", onlyShows("a_call_written_nowhere")]], [], [], ["a_call_written_nowhere"]]);
+    });
+
     it("the call that shows carries byte values beside its JSON as a call with byte values does: the bytes given come back turned, as bytes", async () => {
         const { broker, now } = await taken();
         const marker = "0123456789ABCDEF0123456789ABCDEF";
@@ -1342,6 +1351,18 @@ describe.skipIf(!built)("a call the dock marked as a read, through the real supe
             const told = (words: string) => (first ? ["started", [words]] : [words]);
             expect([await ran(true), await ran()]).toEqual([told(refused("tx_open")), told("answered")]);
         });
+
+    it("A HOST CALL BY A NAME THAT IS WRITTEN NOWHERE (no call of the plugin library's): inside a call the dock marked the plugin is answered the mark's words and this host is handed none; with a press behind the call it is handed to this host, which answers, as ever, that it has no such method", async () => {
+        const h = await docked();
+        const name = "a_call_written_nowhere";
+        const read = await h.marked(name);
+        const press = [await h.pressed(name), h.handed.filter((one) => one === name)];
+        expect([read, press]).toEqual([
+            [refused(name), []],
+            [`host: host has no method \`${name}\``, [name]],
+        ]);
+        h.host.end();
+    });
 
     it("THE SIX CALLS OF THE PERSON'S OWN FILES, which this host does not have: inside a call the dock marked each is answered the mark's words and this host is handed none; with a press behind the call each is handed to this host and answered, as ever, that there is no such method", async () => {
         const h = await docked();
