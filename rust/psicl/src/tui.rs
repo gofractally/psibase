@@ -701,10 +701,16 @@ impl App {
 
     /// ONE BURST OF THE DRIVER'S, CARRIED BY THIS TERMINAL
     /// ([`Driver::settle`]), and whether it carried anything is kept for
-    /// the loop that steps for this terminal ([`App::carried`]). Every
-    /// burst this terminal carries goes through here: the one its turn
+    /// the loop that steps for this terminal ([`App::carried`]). THE
+    /// BURSTS OF THIS TERMINAL'S TURN GO THROUGH HERE: the one the turn
     /// begins with, and the ones inside it (a presentation ended, a view
-    /// told to present or started again).
+    /// told to present or started again). TWO THAT THIS TERMINAL BRINGS
+    /// ABOUT ARE NOT AMONG THEM: the one after a question its person
+    /// answered ([`Driver::answer`]) and the one at its leaving
+    /// ([`Driver::detach`]) are the driver's own, as is the one its
+    /// step begins with, and set no mark. (A presentation such a one
+    /// queues for a terminal is seen by what is queued:
+    /// [`App::presentation_queued`].)
     fn carry(&mut self, driver: &mut Driver) {
         self.carried |= driver.burst().carried;
     }
@@ -737,20 +743,18 @@ impl App {
     /// then counts as that: [`App::undecided`]). BOTH LOOPS THAT STEP
     /// FOR A TERMINAL ASK THIS (the terminal's own, [`App::step`], and
     /// the broker process's, for each terminal attached:
-    /// `crate::brokerd`), and give the driver's next step no time to
-    /// wait where it is so: every terminal then has a turn in which it
-    /// acts on what such a burst brought. Without it that lies until
-    /// something else comes: the burst carried it to its end, so the
-    /// driver's step finds nothing to carry and waits. A PRESENTATION
-    /// THAT A TURN LEFT QUEUED IS SUCH A THING ([`App::settle`] takes
-    /// what is queued when it comes to them, and no more): the burst
-    /// that queued it was one the turn carried, so the next turn comes
-    /// as soon as the step is over and takes it, and what is already
-    /// there for the loop (a key) is taken between two such turns as
-    /// between any two. ONE SUCH STEP: the turn after it says anew
-    /// whether it carried anything, and where it did not the next step
-    /// waits as long as its caller said. The driver is told nothing of
-    /// it, and keeps nothing.
+    /// `crate::brokerd`), as they ask [`App::presentation_queued`], and
+    /// give the driver's next step no time to wait where it is so:
+    /// every terminal then has a turn in which it acts on what such a
+    /// burst brought. Without it that lies until something else comes:
+    /// the burst carried it to its end, so the driver's step finds
+    /// nothing to carry and waits. WHAT THE MARK HOLDS: what the bursts
+    /// of a terminal's own turn brought, for this terminal and for one
+    /// whose turn was before. Of a burst that no turn carried it says
+    /// nothing. ONE SUCH STEP: the turn after it says anew whether it
+    /// carried anything, and where it did not the next step waits as
+    /// long as its caller said. The driver is told nothing of it, and
+    /// keeps nothing.
     pub fn carried(&self) -> bool {
         self.carried
     }
@@ -871,8 +875,7 @@ impl App {
         // app's to explain and to take.
         // WHAT IS QUEUED NOW IS TAKEN, AND NO MORE: one that is queued
         // while these are shown stays queued for this terminal's next
-        // turn, which comes at once (the burst that queued it was one
-        // this turn carried: [`App::carried`]). So
+        // turn, which comes at once ([`App::presentation_queued`]). So
         // for one queued after a view here was told to present, and so
         // for one queued while a view is brought to the front: the
         // settle made there takes none (`taking`). (Taken until none is
@@ -1040,6 +1043,28 @@ impl App {
         false
     }
 
+    /// A PRESENTATION IS QUEUED FOR THIS TERMINAL, WHOEVER QUEUED IT:
+    /// the terminal's next turn takes it ([`App::settle`] takes what is
+    /// queued when it comes to them, and no more). BOTH LOOPS THAT STEP
+    /// FOR A TERMINAL ASK THIS beside the terminal's mark
+    /// ([`App::carried`]), and give the driver's next step no time to
+    /// wait where it is so: the terminal's own ([`App::step`]) and the
+    /// broker process's, for each terminal attached (`crate::brokerd`).
+    /// The turn then comes as soon as the step is over, and what is
+    /// already there for the loop (a key) is taken between two such
+    /// turns as between any two. WHAT THIS HOLDS THAT THE MARK DOES
+    /// NOT: a presentation queued by a burst that no turn of a terminal
+    /// carried. The driver's step queues one in the burst it begins
+    /// with; where that burst ends at its most with work left, the step
+    /// gives the thread up once, and its loop may take something else
+    /// that is ready then and make a pass in which no terminal has a
+    /// turn. No mark is set by that, and the step after it finds
+    /// nothing to carry. The driver is told nothing of this, and keeps
+    /// nothing.
+    pub fn presentation_queued(&self, driver: &Driver) -> bool {
+        !driver.term(self.seat).presentations.is_empty()
+    }
+
     /// One step of a session that has the driver to itself.
     pub async fn step(&mut self, driver: &mut Driver, limit: Duration) -> bool {
         // (What a transaction found when it reached the key, in the step
@@ -1049,14 +1074,16 @@ impl App {
         }
         // (As long as the caller says: the driver's step ends by itself
         // when a time somebody set is reached, with a question open too.
-        // And for no time where a burst this terminal carried since its
-        // last turn began carried something: the turn below acts on
-        // what that brought, and takes a presentation that turn left
-        // queued, which is something that happened whatever the
-        // driver's step says. The mark is read and not taken: it stands
-        // until that turn begins, also where this step is given up
-        // while it waits.)
-        let due = self.carried();
+        // And for no time on either of two words of this terminal's.
+        // A PRESENTATION IS QUEUED FOR IT, whoever queued it
+        // ([`App::presentation_queued`]): the turn below takes it,
+        // which is something that happened whatever the driver's step
+        // says. A BURST IT CARRIED SINCE ITS LAST TURN BEGAN CARRIED
+        // SOMETHING ([`App::carried`]): the turn below acts on what
+        // that brought. The mark is read and not taken: it stands until
+        // that turn begins, also where this step is given up while it
+        // waits.)
+        let due = self.presentation_queued(driver) || self.carried();
         let wait = if due { Duration::ZERO } else { limit };
         let handled = driver.step(wait).await;
         self.after(driver).await || handled || due
@@ -3996,9 +4023,11 @@ mod tests {
     /// A VIEW WHOSE PLUGIN PRESENTS A NEW REQUEST EACH TIME THE VIEW IS
     /// TOLD TO PRESENT IS TOLD ONCE A TURN OF ITS TERMINAL, AND THE NEXT
     /// TURN COMES WITH NOTHING WAITED FOR. The turn in which the first
-    /// presentation is shown leaves the second queued: the burst that
-    /// queued it was one that turn carried ([`App::carried`], which both
-    /// loops that step for a terminal ask), and the terminal's own step,
+    /// presentation is shown leaves the second queued. The terminal says
+    /// so twice over: by what is queued for it
+    /// ([`App::presentation_queued`]), and by its mark, since the burst
+    /// that queued it was one that turn carried ([`App::carried`]); both
+    /// loops that step for a terminal ask both. The terminal's own step,
     /// given no limit, comes back, has shown the second and says that
     /// something happened. BETWEEN TWO
     /// TURNS A KEY IS TAKEN: the home key ends the presentation that is
@@ -4012,7 +4041,8 @@ mod tests {
     /// FAULTS CAUGHT: the presentations taken until none is queued (the
     /// view is told to its own end in the first turn); the terminal's
     /// step keeping its caller's limit after a turn that left one
-    /// queued (it does not come back); the step saying only what the
+    /// queued, asking neither what is queued nor its mark (it does not
+    /// come back); the step saying only what the
     /// driver's step and the sign-in screen brought (`false` for a turn
     /// that showed a presentation); the home key not ending the
     /// presentation that is shown; the home key ending only that one
@@ -4229,6 +4259,64 @@ mod tests {
         assert_eq!(
             (at_rest, carried, app.carried()),
             (false, (true, format!("{ASKS}: done 1")), false)
+        );
+    }
+
+    /// A PRESENTATION THAT IS QUEUED FOR A TERMINAL BRINGS ITS TURN,
+    /// WHOEVER QUEUED IT ([`App::presentation_queued`]). At rest the
+    /// terminal's turn carries nothing: its mark is not set, and nothing
+    /// is queued for it. THE APP'S VIEW ASKS FOR A DECISION IN A BURST OF
+    /// THE DRIVER'S OWN, which no turn of a terminal carries (so it is
+    /// where the driver's step, having queued one, is given up for
+    /// something else its loop waited on): the presentation is queued,
+    /// and the terminal's mark says nothing of it. THE TERMINAL'S OWN
+    /// STEP, given no limit, comes back, has shown the presentation and
+    /// says that something happened. Then nothing is queued and no mark
+    /// is set (the played view does nothing when it is told to present):
+    /// A STEP LASTS AS LONG AS ITS CALLER SAID, and says that nothing
+    /// happened.
+    ///
+    /// (The driver looks at its modules on no clock here, so that nothing
+    /// but the terminal ends the wait; the bound is for the fault alone.)
+    ///
+    /// FAULTS CAUGHT: the terminal's step asking its mark alone (it
+    /// keeps its caller's limit and does not come back: the presentation
+    /// is shown only when something else comes); that step saying only
+    /// what the driver's step and the sign-in screen brought (`false`
+    /// for the turn that showed the presentation); the terminal saying
+    /// that one is queued where none is (no step waits again).
+    #[tokio::test]
+    async fn a_presentation_queued_by_no_turn_of_a_terminal_is_shown_by_its_next_step() {
+        let view = Fake::default();
+        let played = Box::new(view.clone());
+        let plugin = presents_and_refuses(Default::default());
+        let (mut driver, _home, mut app) =
+            at_a_view_and_its_plugin("tui-queued-by-no-turn", played, plugin);
+        crate::driver::tests::checks_its_modules_on_no_clock(&mut driver);
+        // AT REST: a turn that carries nothing.
+        app.after(&mut driver).await;
+        let at_rest = (app.carried(), one_is_queued(&app, &driver), shown(&app));
+        // A BURST OF THE DRIVER'S OWN queues one: no terminal has a turn.
+        asks_for(&mut driver, &view, 1, "r1", 1);
+        let queued = (app.carried(), one_is_queued(&app, &driver), shown(&app));
+        // THE TERMINAL'S OWN STEP, with no limit.
+        let first = steps(&mut app, &mut driver).await;
+        assert_eq!(
+            (at_rest, queued, first, shown(&app)),
+            (
+                (false, false, None),
+                (false, true, None),
+                Some(true),
+                Some(r1())
+            )
+        );
+        // NOTHING IS QUEUED NOW AND NO MARK IS SET: a step lasts as long as its caller said.
+        let after = (app.carried(), one_is_queued(&app, &driver));
+        let (began, limit) = (Instant::now(), Duration::from_millis(400));
+        let second = app.step(&mut driver, limit).await;
+        assert_eq!(
+            (after, second, began.elapsed() >= limit),
+            ((false, false), false, true)
         );
     }
 

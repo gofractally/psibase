@@ -727,22 +727,29 @@ async fn serve_on(
     'serve: loop {
         // HOW LONG THE DRIVER'S STEP MAY LAST when nothing comes. With a
         // terminal attached: as long as nothing comes (the step ends by
-        // itself at the times somebody set); and NO TIME where a burst
-        // one of them carried since its last turn began carried
-        // something (`tui::App::carried`): what it brought can lie for a
-        // terminal whose turn was before that one's, and after the step
-        // every terminal has its turn. SO TOO FOR A PRESENTATION THAT A
-        // TERMINAL'S LAST TURN LEFT QUEUED: the burst that queued it was
-        // one that turn carried, so its next turn comes at once and
-        // takes it, every other terminal has its turn with it, and a
-        // record that is already there (a key) is taken between two
-        // such turns as between any two. ONE SUCH STEP: each turn says
-        // it anew, and after turns that carried nothing the step waits
-        // again. AND NO TIME after a pass in which a terminal's session
-        // ended (`ended`). With none: until the grace is over, which
-        // ends this process. The loop has NO CLOCK OF ITS OWN: while
-        // nothing happens it does not turn.
-        let due = seats.values().any(|seat| seat.app.carried()) || ended;
+        // itself at the times somebody set); and NO TIME on either of
+        // two words of a terminal's. A PRESENTATION IS QUEUED FOR ONE
+        // OF THEM, whoever queued it (`tui::App::presentation_queued`):
+        // its turn below takes that one, every other terminal has its
+        // turn with it, and a record that is already there (a key) is
+        // taken between two such turns as between any two. That holds
+        // one queued by a burst no terminal's turn carried: the step's
+        // own, where the step was given up for a connection or a record
+        // and the pass after it had no terminal's turn in it. A BURST
+        // ONE OF THEM CARRIED SINCE ITS LAST TURN BEGAN CARRIED
+        // SOMETHING (`tui::App::carried`): what it brought can lie for
+        // a terminal whose turn was before that one's, and after the
+        // step every terminal has its turn. ONE SUCH STEP: each turn
+        // says both anew, and after turns that carried nothing and left
+        // nothing queued the step waits again. AND NO TIME after a pass
+        // in which a terminal's session ended (`ended`). With none:
+        // until the grace is over, which ends this process. The loop
+        // has NO CLOCK OF ITS OWN: while nothing happens it does not
+        // turn.
+        let due = seats
+            .values()
+            .any(|seat| seat.app.presentation_queued(&driver) || seat.app.carried());
+        let due = due || ended;
         let limit = match seats.is_empty() {
             false if due => Duration::ZERO,
             false => crate::driver::NO_LIMIT,
@@ -2669,9 +2676,9 @@ mod tests {
     /// seen is waited for as it happens.
     ///
     /// FAULT CAUGHT: the loop giving the driver's step its whole time
-    /// after a terminal's turn that carried something, here the turn
-    /// that left a presentation queued (the second stays queued until
-    /// something else comes, and no third is made).
+    /// after a terminal's turn that left a presentation queued, asking
+    /// neither what is queued nor the terminal's mark (the second stays
+    /// queued until something else comes, and no third is made).
     #[tokio::test]
     async fn a_presentation_queued_while_a_terminal_of_the_broker_process_takes_one_is_taken_with_no_record_of_the_terminals(
     ) {
