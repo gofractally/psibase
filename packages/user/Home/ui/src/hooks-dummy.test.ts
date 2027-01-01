@@ -18,6 +18,7 @@ const WATCHED: [Watched, (hooks: HomeHooks & BackgroundHooks) => Watch<unknown>]
     ["app", (h) => h.app("chat")],
     ["settingsFile", (h) => h.settingsFile],
     ["provider", (h) => h.provider("dave4")],
+    ["profile", (h) => h.profile("alice1")],
     ["backgroundList", (h) => h.backgroundList],
     ["signedList", (h) => h.signedList],
 ];
@@ -39,6 +40,7 @@ describe("the dummy's sample: one person's dock", () => {
         expect(got(hooks.app("nosuch1"))[0].data).toBeNull();
         expect(got(hooks.settingsFile)[0].data).toBeNull();
         expect([got(hooks.provider("dave4"))[0].data, got(hooks.provider("bob22"))[0].data]).toEqual(["https://other.example", ""]);
+        expect([got(hooks.profile("alice1"))[0].data, got(hooks.profile("bob22"))[0].data]).toEqual([{ displayName: "Alice", picture: "", pictureBlock: 0 }, null]);
     });
     it("the store's list is the listing by category and by the start of a name, whatever the capitals", () => {
         const { hooks } = hooksDummy();
@@ -56,7 +58,7 @@ describe("the dummy's sample: one person's dock", () => {
     });
     it("its people have names as free accounts have them: four characters or more, with a digit", () => {
         const { data } = hooksDummy();
-        const people = [data.account, ...Object.keys(data.providers), ...Object.keys(data.roles), ...data.changedKeys.keys.map((key) => key.account), ...Object.values(data.roles).flatMap((rows) => rows.map((row) => row.account)), ...data.myHosts];
+        const people = [data.account, ...Object.keys(data.providers), ...Object.keys(data.profiles), ...Object.keys(data.roles), ...data.changedKeys.keys.map((key) => key.account), ...Object.values(data.roles).flatMap((rows) => rows.map((row) => row.account)), ...data.myHosts];
         expect(people.filter((name) => !/^(?=.*\d)[a-z][a-z0-9-]{3,17}$/.test(name))).toEqual([]);
     });
 });

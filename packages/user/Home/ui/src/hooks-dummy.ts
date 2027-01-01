@@ -19,13 +19,13 @@
 // above). The test's or the mock's hand puts it to say otherwise: that it does not take the word or has not come up
 // (`eraseTakes`), a failure, or nothing yet (`eraseSays`: an erasing that runs).
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, ErasedSaid, HomeHooks, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, ErasedSaid, HomeHooks, Profile, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "backgroundList" | "signedList";
+export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "profile" | "backgroundList" | "signedList";
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts";
 /** What the person does. */
@@ -69,6 +69,8 @@ const sample = () => ({
     roles: { alice1: [role("bakery5", "approve", { waiting: 2 }), role("choir7", "propose"), role("street-news3", "view", { public: true })] } as Record<string, Role[]>,
     /** Where an account is reached, if not here. */
     providers: { dave4: "https://other.example" } as Record<string, string>,
+    /** What an account shows of itself in Profile. The person has given a name and no picture (a picture's path would be asked of a node, and the sample has none). */
+    profiles: { alice1: { displayName: "Alice", picture: "", pictureBlock: 0 } } as Record<string, Profile>,
     /** Who registered each host's domain, and the hosts the person lists as their own. */
     claimants: { "files.example": ["files4"] } as Record<string, string[]>,
     myHosts: ["files4"],
@@ -227,6 +229,7 @@ export const hooksDummy = () => {
         categories: () => once("categories", () => [...data.categories]),
         settingsFile: watch("settingsFile", () => data.settingsFile),
         provider: (account) => watch("provider", () => data.providers[account] ?? ""),
+        profile: (account) => watch("profile", () => (data.profiles[account] ? { ...data.profiles[account] } : null)),
         claimants: (domain) => once("claimants", () => [...(data.claimants[domain] ?? [])]),
         myHosts: () => once("myHosts", () => [...data.myHosts]),
         adoptKey: (key) => settle("adoptKey", key),
