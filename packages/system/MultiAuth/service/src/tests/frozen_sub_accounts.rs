@@ -1,9 +1,10 @@
 use super::frozen_address::request;
+use super::frozen_sign_in::{account_of, admins, appoints, reads_the_nodes_counts};
 use super::owner::{as_owner, holders_of, module_of, owner_key};
 use super::owner_change::{alice_and_her_owner, each_once, told, Told};
 use super::owner_freeze::{
     by_its_code, decider_of, freeze, frozen, given_code, hold, is_frozen, open_account_takes_owner,
-    row_of, NOT_THE_ACCOUNT,
+    row_of, signs_in, NOT_THE_ACCOUNT,
 };
 use super::*;
 use psibase::services::accounts::{NewAccountMode, OWNER_FROZEN};
@@ -1208,5 +1209,48 @@ fn removing_all_code_leaves_a_flagged_row_as_set_code_with_no_code_leaves_it(
     assert_eq!(row_with_code(), with_code);
     ok(push(&chain, vec![removes_all_code(ALICE)], &[&a]));
     assert_eq!(row(), as_set_code_leaves_it);
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_sub_account_of_a_frozen_account_signs_in_and_is_no_admin_of_the_node(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, _, c, _], owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    chain.unlock_vault();
+    for (primary, its_key, sub) in [(ALICE, &a, ALICES), (CAROL, &c, CAROLS)] {
+        assert_eq!(appoints(&chain, primary, true, None), 200);
+        let of_the_primary = signs_in(&chain, primary, &[its_key]).unwrap();
+        assert_eq!(appoints(&chain, sub, true, Some(&of_the_primary)), 200);
+    }
+    let appoints_dave_and_reads_counts = |token: &str| {
+        let appointed = appoints(&chain, DAVE, true, Some(token));
+        let listed = admins(&chain).contains(&DAVE.to_string());
+        assert_eq!(appoints(&chain, DAVE, false, None), 200);
+        (appointed, listed, reads_the_nodes_counts(&chain, token))
+    };
+    const AS_AN_ADMIN: (u16, bool, u16) = (200, true, 200);
+    const AS_NO_ADMIN: (u16, bool, u16) = (403, false, 403);
+    let of_alices = signs_in(&chain, ALICES, &[&alices]).unwrap();
+    let of_carols = signs_in(&chain, CAROLS, &[&carols]).unwrap();
+    assert_eq!(appoints_dave_and_reads_counts(&of_alices), AS_AN_ADMIN);
+    assert_eq!(appoints_dave_and_reads_counts(&of_carols), AS_AN_ADMIN);
+
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    assert!(is_frozen(&chain, ALICES));
+    assert!(admins(&chain).contains(&ALICES.to_string()));
+
+    let of_alices_after = signs_in(&chain, ALICES, &[&alices]).unwrap();
+    for token in [&of_alices, &of_alices_after] {
+        assert_eq!(appoints_dave_and_reads_counts(token), AS_NO_ADMIN);
+        assert_eq!(
+            account_of(&chain, token),
+            format!(r#"{{"account":"{ALICES}"}}"#)
+        );
+    }
+    let of_carols_after = signs_in(&chain, CAROLS, &[&carols]).unwrap();
+    for token in [&of_carols, &of_carols_after] {
+        assert_eq!(appoints_dave_and_reads_counts(token), AS_AN_ADMIN);
+    }
     Ok(())
 }
