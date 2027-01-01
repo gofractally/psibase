@@ -933,6 +933,15 @@ describe("the line under the published keys for a press that failed (pressFailed
         const { KeyRowsChanged } = await import("./carry");
         expect([pressFailedWords(false, new Error("x".repeat(250)), "chat"), pressFailedWords(true, new KeyRowsChanged("y".repeat(250)), "chat")]).toEqual([`Not removed: ${"x".repeat(187)}`, "y".repeat(200)]);
     });
+    /**
+     * The frame's sentence for a press that did not say what its row showed (the Supervisor's host/publish-roots.ts),
+     * as an answer carries it under a code that is a plain failure here.
+     */
+    const NOT_SAID = "host: nothing was done, because this page did not say what the list showed when the button was pressed. Load this page again.";
+    it.each(PRESSES)("THE FRAME'S SENTENCE FOR A PRESS THAT DID NOT SAY WHAT THE LIST SHOWED (after %s): the line is its lead-in and that sentence WHOLE, to its last word", async (_press, again, lead) => {
+        const { pressFailedWords } = await import("./arrive");
+        expect(pressFailedWords(again, new Error(NOT_SAID), "chat")).toBe(`${lead}: ${NOT_SAID}`);
+    });
 });
 
 describe("the line under the published keys once a read of the rows is answered (lineOnceRead)", () => {

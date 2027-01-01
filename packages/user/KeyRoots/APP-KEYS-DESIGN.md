@@ -747,12 +747,17 @@ publications. It is in memory only: nothing is lost with it, because each entry 
   look at the chain's rows, and at this device's mark where there is no row, BEFORE it writes a mark, asks the
   vault or sends anything; what it then does goes by that same look. A row shown with a key is removed only
   while the chain has a row for the app; a hold is lifted only while there is no row and the hold is there.
-  In every other state, and for a press that says nothing of what its row showed, NOTHING IS DONE and the
+  In every other state NOTHING IS DONE and the
   press fails in one sentence, "The list changed; look again.", told to the dock under a code of its own
   (`changed`). Home shows that sentence as it is, with no words of its own before it, and reads the list once
   more. (The line Home shows under the rows for a press that failed goes at the next press and when the rows
   are read again; that one look of Home's own leaves it.) The account's own row is not compared: its one
   button removes a key that is not this device's or removes nothing. The older roots' row has no button.
+  A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED (Home's dock says it with every press; a page that says
+  none is another build's) is not done either, whichever row it names. The list did not change and looking
+  again shows the same, so it fails in a sentence of its own, before anything is read: "nothing was done,
+  because this page did not say what the list showed when the button was pressed. Load this page again." The
+  dock is told it as any other failure, and Home shows it after "Not removed: " or "Not changed: ".
   WHOSE KEY THE ROW WAS SHOWN AS HOLDING is said too (`other`: a key that is not this device's) and compared the
   same way, and the press is refused in that sentence only where looking again shows something else. A row
   shown as another passkey's key is removed, and not held, only while it holds one. Where no mark says so any

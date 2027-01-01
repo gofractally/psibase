@@ -239,7 +239,7 @@ const beforeSending = async <T>(door: () => Promise<T>): Promise<T> => {
  */
 const unlifted = (e: unknown) => console.debug("client host: a published key was removed, and this device's mark of it could not be taken away:", e);
 /**
- * THE PRESSED ROW IS NOT IN THE STATE ITS PRESS SAYS IT SHOWED, or the press says nothing of what it showed: NOTHING
+ * THE PRESSED ROW IS NOT IN THE STATE ITS PRESS SAYS IT SHOWED: NOTHING
  * IS DONE (no mark written, nothing sent, the vault not asked), and the press fails in this one sentence. The person
  * reads it as it is: it has no kind word before it, and the dock's panel puts none there (the dock knows this
  * failure by the answer's code, `keyRowsFailed`, never by these words).
@@ -298,10 +298,12 @@ export const keyRowsFailed = (e: unknown): { code: "changed" | "not-known" | "ho
  * THE PRESS IS DONE ONLY WHILE THE APP'S ROW IS IN THE STATE IT SHOWED (`row.shown`): the list the person pressed in
  * can be older than the chain (another device published the row again, or removed it), and the same button would
  * then do the other thing. A row shown with a key (`shown` not 0) is removed only while the chain has a row for the
- * app; a hold is lifted (`shown` 0) only while the chain has no row and this device holds. IN EVERY OTHER STATE, and
- * for A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED, nothing is done and it throws `ListChanged`. That is
+ * app; a hold is lifted (`shown` 0) only while the chain has no row and this device holds. IN EVERY OTHER STATE
+ * nothing is done and it throws `ListChanged`. That is
  * settled by ONE look at the rows, and at the app's mark, BEFORE a hold is written, anything is signed or anything
  * is sent; and what is then done goes by that same look.
+ * A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED is not done either, whatever the state is: before anything is
+ * read it fails in a sentence of its own, a plain failure (the list did not change: it is no `ListChanged`).
  * WHOSE KEY THE ROW WAS SHOWN AS HOLDING (`row.other`) IS COMPARED AS WELL. A row shown as another passkey's key is
  * removed (and not held) only while it holds one: where no mark says so any more the press is refused; where the
  * mark is stale (the row holds this device's key) THE MARK IS TAKEN AWAY and the press is refused; where it cannot
@@ -345,9 +347,13 @@ export const keyRowsAsked = async (account: string, row: PressedRow | undefined,
     // does not fail for it, and the rows answered show the account's own row only where the list could be read by then.
     /** WHOSE KEY A ROW HOLDS COULD NOT BE TOLD AT THE PRESS (the vault or the chain did not say), on a row shown as holding another passkey's key: nothing is removed, and this is the one sentence for it. */
     const untold = () => new Error(failure("host", "whether that key is this device's could not be told just now: nothing was removed"));
-    // A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED is refused, whichever row it names and whatever the state is:
-    // there is one convention, and no second road for a page that says none.
-    if (pressed && pressed.shown === undefined) throw new ListChanged();
+    // A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED is not done, whichever row it names and whatever the state is:
+    // there is one convention, and no second road for a page that says none (Home's dock says it with every press;
+    // a page that says none is another build's). Nothing is read before this.
+    // IT FAILS IN A SENTENCE OF ITS OWN, A PLAIN FAILURE, and not as `ListChanged`: the list did not change, and
+    // looking again shows the same. The dock's panel puts its few words before the sentence as before any failure,
+    // and the sentence passes the panel's cut whole after them.
+    if (pressed && pressed.shown === undefined) throw new Error(failure("host", "nothing was done, because this page did not say what the list showed when the button was pressed. Load this page again."));
     if (pressed?.app === ACCOUNT_ROW) {
         // THE ACCOUNT'S OWN ROW goes only where it holds a key this device's passkey does not make, and it is there.
         // NO HOLD: the person removed a WRONG key. The mark is taken away, so that the host reads the row again

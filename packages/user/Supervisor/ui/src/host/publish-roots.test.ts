@@ -692,11 +692,13 @@ describe("a press on an app's row is done only while the row is as the press say
         ["a removed app that this device holds", "chat", { rows: GONE }, true],
         ["the account's own row, which holds another passkey's key", "", { rows: ROWS, accountRow: true, others: [""] }, false],
     ];
-    it.each(NOTHING_SHOWN)("A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED (%s): REFUSED in the same sentence before anything is read; nothing is written, the vault is not asked and nothing is sent", async (_which, app, world, holds) => {
+    /** WHAT THE DOCK IS TOLD of a press that says nothing of what its row showed, whole: a plain failure's code, and the sentence of its own. */
+    const UNSAID = { code: "unavailable", message: "host: nothing was done, because this page did not say what the list showed when the button was pressed. Load this page again." };
+    it.each(NOTHING_SHOWN)("A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED (%s): it fails IN A SENTENCE OF ITS OWN, under the code of any other failure and not as a list that changed, before anything is read; nothing is written, the vault is not asked and nothing is sent", async (_which, app, world, holds) => {
         const h = made(world);
         if (holds) h.held.add("chat");
         const before = [[...h.held], [...h.others], h.hasAccountRow()];
-        expect([await press(h, on(app)), asked(h), h.pushed.length, [[...h.held], [...h.others], h.hasAccountRow()]]).toEqual([CHANGED, [], 0, before]);
+        expect([await press(h, on(app)), asked(h), h.pushed.length, [[...h.held], [...h.others], h.hasAccountRow()]]).toEqual([UNSAID, [], 0, before]);
     });
 
     it("THE ACCOUNT'S OWN ROW IS NOT COMPARED: its press is its one Remove (removeAccount), whatever number the press says the row showed", async () => {

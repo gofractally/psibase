@@ -332,8 +332,9 @@ export type ClientPluginRequest = {
      * `shown`, with a press: WHAT THE PRESSED ROW SHOWED, the row's own `kind` as the panel was given it (0: no row,
      * held; any other: a row with a key). THE FRAME COMPARES IT with what the chain and this device's mark say at the
      * press, before it changes or sends anything: an app's row shown with a key is removed only while the chain has a
-     * row for the app, and a hold is lifted only while there is no row and the hold is there. In every other state,
-     * and for a press that says none, NOTHING IS DONE and the answer fails under the code `changed`.
+     * row for the app, and a hold is lifted only while there is no row and the hold is there. In every other state
+     * NOTHING IS DONE and the answer fails under the code `changed`. A press that says none is not done either: its
+     * answer fails as any other failure does, in a sentence of its own.
      * `other`, with a press: THE ROW WAS SHOWN AS HOLDING A KEY THAT IS NOT THIS DEVICE'S (the row's own `other`).
      * Compared the same way: a row shown so is removed as another passkey's key only while it holds one, and a row
      * shown as this device's own is not removed where the list would now show it as another's.
@@ -418,7 +419,7 @@ export type ClientPluginPayload =
     | { kind: "intro-ticket"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
     /** The answer to `key-rows`: the account's published keys, an app each (`kind` 1: a plain key; 2: an extended one), or why they could not be read or the row removed. */
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
-    /** (`changed`: a press was refused because its row is not as the press says it showed, or it says none: nothing was done, and `message` is the sentence for the person as it is.) */
+    /** (`changed`: a press was refused because its row is not as the press says it showed: nothing was done, and `message` is the sentence for the person as it is.) */
     /** (`not-known`: a Remove left for the node, and whether it applied is not known: it may still. `message` is the frame's own failure, not a sentence for the person.) */
     /** (`hold-stands`: a Remove failed with nothing left for the node, and the frame could not take back the hold it had written for it: the key is as it was, and the app is kept from publishing it on this device. `message` is what the Remove failed with.) */
     | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode | "changed" | "not-known" | "hold-stands"; message: string }
