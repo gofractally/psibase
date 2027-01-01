@@ -14,9 +14,10 @@
 // says what the action does. HOME NEVER LISTS, NAMES OR DESCRIBES AN ACTION: every word of a row is one of the fixed
 // sentences below (`ROW_WORDS`), filled with an account's name and the name its listing gives.
 //
-// A FRAME ONLY BY HOME'S ONE RULE FOR FRAMING (main.ts `mayShow`: arrive.ts `mayFrame`). The owning app's page is
-// entered as the account like any page under the dock, so a stored action is no way around "only an app the person
-// has added is framed": a row whose owner Home may not frame opens nothing, and says so.
+// A FRAME ONLY BY HOME'S ONE RULE FOR FRAMING (arrive.ts `framing`, by what main.ts knows: `knowsOf`; it says "may"
+// exactly where `mayFrame` says yes). The owning app's page is entered as the account like any page under the dock,
+// so a stored action is no way around "only an app the person has added is framed": a row whose owner Home may not
+// frame opens nothing, and says so.
 //
 // ONE OPEN AT A TIME, AND BY THE PERSON'S PRESS. A press on a closed row opens it and closes every other row of the
 // page; a press on the open row closes it. A LIST OF ONE IS OPEN FROM THE START, with no press, only where the page
@@ -30,8 +31,9 @@
 import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { Show } from "../../../../shared-ui/lib/show-record.ts";
-import { ASK_AGAIN_MS, type AskedOf, namedApp, nextAsking, waitsForList } from "./arrive";
+import { ASK_AGAIN_MS, type AskedOf, type Framing, namedApp, nextAsking, waitsForList } from "./arrive";
 import { type Slot, askPage, posts, slotAsked, slotHello, slotLoaded } from "./slot";
+import { type Known, frameGoes, framingOf } from "./what-goes";
 
 /**
  * THE MOST ROWS HOME DRAWS FOR ONE PAGE: the most stored actions the broker holds open for the shows of one asking
@@ -78,13 +80,15 @@ export const ROW_WORDS = {
 } as const;
 
 /**
- * WHAT HOME KNOWS OF AN OWNER NOW. "may": it may frame a page of it. "may-not": it may not, and nothing is left to
- * ask. "not-known": it may not as things are, and the account's list is not read yet or a question about the app is
- * still open (the store's, then the chain's: arrive.ts `nextAsking`). NOT KNOWN IS NOT "MAY": no frame is made.
+ * WHAT HOME KNOWS OF AN OWNER NOW: THE LIST'S WAIT, AND THEN THE TREE'S ONE THREE-STATE RULE FOR FRAMING (arrive.ts
+ * `framing`, by what main.ts knows: what-goes.ts `Known`, `framingOf`). "may": it may frame a page of it. "may-not":
+ * every reason to frame it is known not to hold. "not-known": none is known to hold, and one is not known: the
+ * account's list is not read (nothing is concluded from this device's copy: arrive.ts `waitsForList`), the accounts
+ * service has not answered for the account in use, the frame has not confirmed the stack in use, or the chain has not
+ * said where the app's account stands. NOT KNOWN IS NOT "MAY": no frame is made.
  */
-export type Knows = "may" | "may-not" | "not-known";
-export const knowsOf = (app: string, now: { listRead: boolean; mayShow: (app: string) => boolean; said: AskedOf }): Knows =>
-    waitsForList(app, now.listRead) ? "not-known" : now.mayShow(app) ? "may" : nextAsking(app, now.said) ? "not-known" : "may-not";
+export type Knows = Framing;
+export const knowsOf = (app: string, now: { listRead: boolean; known: Known }): Knows => (waitsForList(app, now.listRead) ? "not-known" : framingOf(app, now.known));
 
 /** One stored action as the record says it: its ticket; its owner's account name, "" where the number spells none; whether the owner says what a stored action is. */
 export type RowRead = { ticket: bigint; app: string; says: boolean };
@@ -200,19 +204,25 @@ export const pageGone = (state: ShowRows, page: number): ShowRows => ({ ...state
 export const allGone = (state: ShowRows): ShowRows => ({ ...noRows(), loads: state.loads });
 
 /**
- * WHAT HOME MAY FRAME CHANGED (the account's list was read again; an answer about an app was kept): EACH ROW IS WHAT
- * IT IS NOW. An open row that no longer opens is closed; one that opens now is closed until it is pressed.
+ * WHAT HOME MAY FRAME CHANGED (the account's list was read again; an answer was kept; the stack in use is confirmed,
+ * or is being confirmed again). `now`: what Home knows now, as `knowsOf` is handed it.
+ * AN OPEN ROW IS CLOSED, AND ITS FRAME TAKEN, EXACTLY WHERE A LOADED FRAME OF ITS OWNER GOES (what-goes.ts
+ * `frameGoes`: the one rule for when a loaded frame is taken away), and is what Home knows of its owner from then
+ * on. Otherwise it is left as it is, its load and its page the same: also where its owner is not known just now, as
+ * a service of the stack that is being confirmed again.
+ * A ROW THAT IS NOT OPEN IS WHAT HOME KNOWS OF ITS OWNER NOW (`knowsOf`); one that opens now is closed until it is
+ * pressed.
  */
-export const ruledAgain = (state: ShowRows, knows: (app: string) => Knows): ShowRows => ({
-    ...state,
-    pages: state.pages.map((shown) => ({
-        ...shown,
-        rows: shown.rows.map((row): Row => {
-            const is = isOf(row, knows);
-            return is === "opens" && row.is === "opens" ? row : { ...closed(row), is };
-        }),
-    })),
-});
+export const ruledAgain = (state: ShowRows, now: { listRead: boolean; known: Known }): ShowRows => {
+    const knows = (app: string) => knowsOf(app, now);
+    return {
+        ...state,
+        pages: state.pages.map((shown) => ({
+            ...shown,
+            rows: shown.rows.map((row): Row => (row.open && !frameGoes(row.app, now.known) ? row : { ...closed(row), is: isOf(row, knows) })),
+        })),
+    };
+};
 
 /** A frame there is: for which opening, under which page, whose page it is, the ticket, the path Home starts and the frame's title. */
 export type ShowFrame = { load: number; page: number; app: string; ticket: bigint; path: string; title: string };
@@ -309,10 +319,14 @@ export const pictureOf = (state: ShowRows, page: number, name: (app: string) => 
 export type WaitDoings<S, C> = {
     /** Whether the account's own list is read since Home started as it (arrive.ts `waitsForList`). */
     listRead(): boolean;
-    /** Whether Home may frame `app` NOW (main.ts `mayShow`). */
-    mayShow(app: string): boolean;
+    /** What Home knows NOW of the reasons a page may be framed by (main.ts `knownNow`). */
+    known(): Known;
     /** What the store and the chain have said of an app, as kept NOW (arrive.ts `nextAsking`). */
     said(): AskedOf;
+    /** THE STACK IN USE IS NOT CONFIRMED: `then` is called when the frame has confirmed it. The wait a page's arrival makes. */
+    whenStack(then: () => void): void;
+    /** THE ACCOUNTS SERVICE IS ASKED for the auth service of the account in use, and its answer kept: the one asking a page's arrival makes. True: it is answered; false: that account is no longer the one in use. */
+    askAuth(): Promise<boolean>;
     /** THE STORE IS ASKED whether it lists `app`. `{ answer }`, which may be "it does not"; undefined: it could not be asked. The one asking a page's would be, whoever else wants it. */
     askStore(app: string): Promise<{ answer: S } | undefined>;
     /** The store's answer is kept, as a page's asking keeps it. */
@@ -329,24 +343,28 @@ export type WaitDoings<S, C> = {
 };
 
 /**
- * THE WAIT BEFORE A SHOW IS DRAWN. Whether a row opens rests on what Home may frame, and for an app outside the
- * account's list that rests on two answers Home has only once somebody asked: the store's, whether it lists the app,
- * and the chain's, where its account stands. Drawn at once, such a row would say "is not one of your apps" of a page
- * of the network's own, by the order of what the person did before. So `take(show)`:
+ * THE WAIT BEFORE A SHOW IS DRAWN. Whether a row opens rests on what Home may frame, and Home has some of the
+ * answers that rests on only once somebody asked or waited for them. Drawn at once, a row would say "is not one of
+ * your apps" of the account's own sign-in page, or of a page of the network's own, by the order of what the person
+ * did before. So `take(show)` WAITS FOR WHAT THE RULE FOR FRAMING CALLS NOT KNOWN (`knowsOf`), AS A PAGE'S ARRIVAL
+ * DOES (main.ts `show`), for the DISTINCT owners of the rows that say and have a name:
  *
- *   - waits for the account's list to be read, as a frame does (`listRead()` says that it is);
- *   - then asks about each DISTINCT owner of a row that says and has a name, which Home may not frame now and about
- *     which a question is still open: the store, then the chain, the same two questions in the same order as for a
- *     page, each answer kept as for a page, and then what waited is settled;
+ *   - for the account's list to be read, as a frame does (`listRead()` says that it is);
+ *   - then, where an owner is not known: for the frame to confirm the stack in use (`whenStack`); then for the
+ *     accounts service's answer about the account in use (`askAuth`); then, about each owner that is still not
+ *     known, the store and then the chain, the same two questions in the same order as for a page, each answer kept
+ *     as for a page, and then what waited is settled;
  *   - and then has the show drawn. A SHOW WHOSE OWNERS ARE ALL KNOWN IS DRAWN AT THE EVENT, with no wait, and so is a
  *     show of nothing.
  *
  * WHILE IT WAITS nothing of the new show is drawn (`held`). A NEWER SHOW FOR THE PAGE, THE PAGE GONE, ITS SHOW OVER,
  * ANOTHER ACCOUNT: the waiting one draws nothing. An answer that comes for it is still kept (it is the network's
  * word about the account), except after `clear`: it is kept for nobody then.
+ * THE ACCOUNTS SERVICE ANSWERED FOR AN ACCOUNT THAT IS NO LONGER THE ONE IN USE: the show is not that account's, and
+ * draws nothing.
  * COULD NOT BE ASKED: nothing is kept and nothing concluded; the show is drawn by what is known, and the owner's row
- * says that Home could not check (`knowsOf`: its question is still open). Nothing asks again by itself: the page's
- * next show asks anew.
+ * says that Home could not check (`knowsOf`: it is still not known). Nothing asks again by itself: the page's next
+ * show asks anew.
  */
 export const showWaits = <S, C>(d: WaitDoings<S, C>) => {
     /** The show of each page that waits, the newest for the page. `forList`: it waits for the account's list to be read, and nobody is asked for it yet. */
@@ -385,10 +403,11 @@ export const showWaits = <S, C>(d: WaitDoings<S, C>) => {
         }
         return kept;
     };
-    /** The list is read: the show is drawn, at once where nothing is left to ask, else when its owners were asked about. */
+    /** The list is read: the show is drawn, at once where every owner is known, else when what is not known was waited and asked for. */
     const go = (show: ShowCame): void => {
-        const open = owners(show).filter((app) => !d.mayShow(app) && nextAsking(app, d.said()) !== undefined);
-        if (!open.length) {
+        /** The owners of which the rule for framing says "not known", as things are when this is asked. */
+        const open = () => owners(show).filter((app) => framingOf(app, d.known()) === "not-known");
+        if (!open().length) {
             waiting.delete(show.page);
             return d.draw(show);
         }
@@ -396,14 +415,32 @@ export const showWaits = <S, C>(d: WaitDoings<S, C>) => {
         if (waiting.get(show.page)?.show !== show) d.held(show);
         waiting.set(show.page, { show, forList: false });
         const mine = load;
-        void Promise.all(open.map((app) => ask(app, mine))).then((kept) => {
-            // (Nothing is settled for a load that is over: what was kept in it was kept before it ended.)
-            if (mine !== load) return;
-            if (kept.some((one) => one)) d.settle();
-            if (waiting.get(show.page)?.show !== show) return;
-            waiting.delete(show.page);
-            d.draw(show);
-        });
+        /** The show is still the one its page waits with, in this load of Home. */
+        const still = () => mine === load && waiting.get(show.page)?.show === show;
+        /** THE STORE, THEN THE CHAIN, about each owner that is still not known; then the show is drawn. */
+        const askOwners = (): void =>
+            void Promise.all(open().map((app) => ask(app, mine))).then((kept) => {
+                // (Nothing is settled for a load that is over: what was kept in it was kept before it ended.)
+                if (mine !== load) return;
+                if (kept.some((one) => one)) d.settle();
+                if (waiting.get(show.page)?.show !== show) return;
+                waiting.delete(show.page);
+                d.draw(show);
+            });
+        /** THE ACCOUNTS SERVICE, where its answer for the account in use is not kept; then the owners. */
+        const askAuth = (): void => {
+            if (d.known().sessionAuth) return askOwners();
+            void put(mine, async () => ({ answer: await d.askAuth() })).then((said) => {
+                if (!still()) return;
+                // (Answered, for an account that is no longer the one in use: the show is not that account's.)
+                if (said && !said.answer) return void waiting.delete(show.page);
+                askOwners();
+            });
+        };
+        // THE STACK IN USE, where the frame has not confirmed it: the show goes on at the confirmation.
+        const stack = d.known().stack;
+        if (stack.inUse && !stack.confirmed) return d.whenStack(() => void (still() && askAuth()));
+        askAuth();
     };
     return {
         /** A show comes for a page: the one that waited for the page waits no longer, and draws nothing. */

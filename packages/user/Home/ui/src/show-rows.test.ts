@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { fromHex } from "../../../../../external/psio/js/src/index";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { showOf } from "../../../../shared-ui/lib/show-record.ts";
-import { ASK_AGAIN_MS, type AskedOf, isNetworksOwn, mayFrame } from "./arrive";
+import { ASK_AGAIN_MS, type AskedOf, networksOwnKnown } from "./arrive";
 import { gridList } from "./grid";
 import { OWNED_AUTH, SHARED_AUTH, menuOffers } from "./roles-hooks";
 import {
@@ -39,6 +39,7 @@ import {
 } from "./show-rows";
 import { askPage, slotMade } from "./slot";
 import { STORE_APP } from "./store";
+import type { Known } from "./what-goes";
 
 // (`proposals` is an app that keeps other apps' actions for later: its page 1 is the one that asks. `accounts` and
 // `tokens` are apps Home may frame. `symbol` is an app that does not say what its stored actions are. `profiles` is
@@ -48,6 +49,28 @@ const knows =
     (may: string[], open: string[] = []) =>
     (app: string): Knows =>
         may.includes(app) ? "may" : open.includes(app) ? "not-known" : "may-not";
+/**
+ * WHAT HOME KNOWS AS MAIN.TS HANDS IT OVER (what-goes.ts `Known`), with the facts written out. With nothing said: the
+ * account's list is `accounts` and `tokens`; the accounts service answered that the account in use has no auth
+ * service of its own; no role is in use; the store has named no app, and the chain has answered for no account.
+ * `auth`: the accounts service's answer; "not-kept": it has not answered. `stack`: a role is in use: the services of
+ * its stack as the frame last confirmed them, and whether that confirmation stands. `lists`: the apps the store has
+ * named. `ours`, `others`: the accounts of which the chain said that the producers speak for them, or that they do
+ * not. `none`: names no account can have.
+ */
+type Facts = { dock?: string[]; auth?: { answer: string | undefined } | "not-kept"; stack?: { confirmed: boolean; auth: string[] }; lists?: string[]; ours?: string[]; others?: string[]; none?: string[] };
+const known = (facts: Facts = {}): Known => ({
+    inDock: (app) => (facts.dock ?? ["accounts", "tokens"]).includes(app),
+    sessionAuth: facts.auth === "not-kept" ? undefined : (facts.auth ?? { answer: undefined }),
+    stack: facts.stack ? { inUse: true, ...facts.stack } : { inUse: false, confirmed: false, auth: [] },
+    networksOwn: (app) =>
+        networksOwnKnown({
+            listed: !!facts.lists?.includes(app),
+            offered: menuOffers(app),
+            standing: facts.ours?.includes(app) ? { there: true, producers: true } : facts.others?.includes(app) ? { there: true, producers: false } : undefined,
+            account: !facts.none?.includes(app),
+        }),
+});
 const row = (ticket: number, app: string, says = true): RowRead => ({ ticket: BigInt(ticket), app, says });
 const show = (rows: RowRead[], over: Partial<ShowCame> = {}): ShowCame => ({ page: 1, app: "proposals", channel: "proposals:1:main", rows, ...over });
 /** Things as they are when a show is drawn: Home's clock says `at`, and the page that asked is in front. */
@@ -277,61 +300,84 @@ describe("THE OPEN ROW'S PAGE: it said hello, its wait ran out, it left (pageGre
     });
 });
 
-describe("WHAT HOME MAY FRAME CHANGED: each row is what it is now (ruledAgain)", () => {
+describe("WHAT HOME MAY FRAME CHANGED: an open row goes where a loaded frame of its owner goes, and any other row is what Home knows now (ruledAgain)", () => {
+    const again = (state: ShowRows, facts: Facts, listRead = true) => ruledAgain(state, { listRead, known: known(facts) });
+    /** One row, of `auth-sig`, open from the start, its page shown: Home may frame that app as the show comes. */
+    const shownOne = () => pageGreeted(showCame(noRows(), show([row(1, "auth-sig")]), now(T, { knows: knows(["auth-sig"]) })), 1);
+    const COULD_NOT = "Home could not check @auth-sig just now, so its page is not opened here.";
+
     it("the owner leaves the account's list while its row is open: the row is closed, no frame is there, and it says that the app is not one of the person's", () => {
-        const state = ruledAgain(rowPressed(two(), 1, 1n), knows(["tokens"]));
+        const state = again(rowPressed(two(), 1, 1n), { dock: ["tokens"], lists: ["accounts"] });
         expect([openOf(state), framed(state), lines(state)]).toEqual([[], [], ["Action 1 of 2 · @accounts is not one of your apps, so its page is not opened here.", 'Action 2 of 2 · @tokens ("Wallet")']]);
     });
 
     it("a row Home could not check, once the answer is kept: it opens, closed until it is pressed; or it is not one of the person's apps", () => {
         const state = showCame(noRows(), show([row(1, "shop")]), now(T));
-        const yes = ruledAgain(state, knows(["shop"]));
-        const no = ruledAgain(state, knows([]));
+        const yes = again(state, { ours: ["shop"] });
+        const no = again(state, { lists: ["shop"] });
         expect([lines(yes), openOf(yes), openOf(rowPressed(yes, 1, 1n)), lines(no)]).toEqual([["@shop"], [], [[1, "waiting"]], ["@shop is not one of your apps, so its page is not opened here."]]);
     });
 
     it("an open row that still opens stays open: the same load, its page as it was", () => {
         const before = pageGreeted(rowPressed(two(), 1, 2n), 1);
-        const state = ruledAgain(before, knows(["accounts", "tokens", "shop"]));
+        const state = again(before, {});
         expect([openOf(state), framesOf(state).map((frame) => frame.load)]).toEqual([[[2, "shown"]], [1]]);
+    });
+
+    it("AN OPEN ROW WHOSE OWNER IS A SERVICE OF THE STACK AS LAST CONFIRMED, WHILE THE STACK IS CONFIRMED AGAIN: not known, and it STAYS OPEN, the same load, its page as it was (a loaded frame waits for that confirmation, and for nothing else)", () => {
+        const state = again(shownOne(), { lists: ["auth-sig"], stack: { confirmed: false, auth: ["auth-sig"] } });
+        expect([openOf(state), framesOf(state).map((frame) => frame.load), lines(state)]).toEqual([[[1, "shown"]], [1], ["@auth-sig"]]);
+    });
+
+    it("NOT KNOWN ANY OTHER WAY, AN OPEN ROW IS CLOSED AND ITS FRAME TAKEN, and it says that Home could not check: the accounts service's answer is not kept; the stack is confirmed again and the owner was none of its services", () => {
+        const states = [again(shownOne(), { lists: ["auth-sig"], auth: "not-kept" }), again(shownOne(), { lists: ["auth-sig"], stack: { confirmed: false, auth: [OWNED_AUTH] } })];
+        expect(states.map((state) => [openOf(state), framed(state), lines(state)])).toEqual([
+            [[], [], [COULD_NOT]],
+            [[], [], [COULD_NOT]],
+        ]);
+    });
+
+    it("A ROW THAT IS NOT OPEN IS WHAT HOME KNOWS OF ITS OWNER NOW, a service of the stack that is confirmed again too: it says that Home could not check, and a press opens nothing. So too while the account's list is not read", () => {
+        const shut = rowPressed(shownOne(), 1, 1n);
+        const states = [again(shut, { lists: ["auth-sig"], stack: { confirmed: false, auth: ["auth-sig"] } }), again(shut, { dock: ["auth-sig"] }, false)];
+        expect(states.map((state) => [lines(state), openOf(rowPressed(state, 1, 1n))])).toEqual([
+            [[COULD_NOT], []],
+            [[COULD_NOT], []],
+        ]);
     });
 });
 
-describe("what Home knows of an owner now: it may frame it, it may not, or it is not known (knowsOf)", () => {
-    /** What the store and the chain have said: the store lists `lists`, was asked by name about `asked`; the chain answered for `stands`. */
-    const said = (of: { lists?: string[]; asked?: string[]; stands?: string[]; account?: boolean } = {}): AskedOf => ({
-        account: () => of.account ?? true,
-        storeNamed: (app) => (of.lists ?? []).includes(app),
-        storeAsked: (app) => (of.asked ?? []).includes(app),
-        storeAsking: () => false,
-        offered: () => false,
-        standing: (app) => ((of.stands ?? []).includes(app) ? { there: true, producers: false } : undefined),
-    });
-    const yes = () => true;
-    const no = () => false;
+describe("what Home knows of an owner now: the list's wait, and then the tree's one rule for framing with its third state (knowsOf)", () => {
+    const of = (app: string, facts: Facts = {}, listRead = true) => knowsOf(app, { listRead, known: known(facts) });
 
     it("WHILE THE ACCOUNT'S LIST IS NOT READ nothing is known of an app, though this device's copy has it: no frame is made from the copy. Home's own two wait for no list", () => {
-        expect([knowsOf("accounts", { listRead: false, mayShow: yes, said: said() }), knowsOf(STORE_APP, { listRead: false, mayShow: yes, said: said() })]).toEqual(["not-known", "may"]);
+        expect([of("accounts", {}, false), of(STORE_APP, {}, false)]).toEqual(["not-known", "may"]);
     });
 
     it("the list is read and Home may frame the app: it may", () => {
-        expect(knowsOf("accounts", { listRead: true, mayShow: yes, said: said() })).toBe("may");
+        expect(of("accounts")).toBe("may");
     });
 
-    it("Home may not frame it, and a question is still open (the store has not said; or it said that it does not list it, and the chain has not said where the account stands): NOT KNOWN, which is not \"may not\"", () => {
-        expect([knowsOf("shop", { listRead: true, mayShow: no, said: said() }), knowsOf("shop", { listRead: true, mayShow: no, said: said({ asked: ["shop"] }) })]).toEqual(["not-known", "not-known"]);
+    it("Home may not frame it as things are, and the chain has not said where its account stands: NOT KNOWN, which is not \"may not\"", () => {
+        expect(of("shop")).toBe("not-known");
     });
 
-    it("Home may not frame it, and nothing is left to ask (the store lists it; the chain has answered; the name can be no account's): it may not", () => {
-        expect([
-            knowsOf("shop", { listRead: true, mayShow: no, said: said({ lists: ["shop"] }) }),
-            knowsOf("shop", { listRead: true, mayShow: no, said: said({ asked: ["shop"], stands: ["shop"] }) }),
-            knowsOf("Not An App", { listRead: true, mayShow: no, said: said({ account: false }) }),
-        ]).toEqual(["may-not", "may-not", "may-not"]);
+    it("every reason is known not to hold (the store lists it; the chain has answered that the producers do not speak for its account; the name can be no account's): it may not", () => {
+        expect([of("shop", { lists: ["shop"] }), of("shop", { others: ["shop"] }), of("Not An App", { none: ["Not An App"] })]).toEqual(["may-not", "may-not", "may-not"]);
+    });
+
+    it("THE ACCOUNT'S OWN AUTH SERVICE BEFORE THE ACCOUNTS SERVICE HAS ANSWERED FOR THE ACCOUNT IN USE IS NOT KNOWN, though nothing is left to ask of the store or the chain; once it has answered, that app may be framed, and another may not", () => {
+        const facts = (auth: Facts["auth"]): Facts => ({ lists: ["auth-sig"], auth });
+        expect([of("auth-sig", facts("not-kept")), of("auth-sig", facts({ answer: "auth-sig" })), of("auth-sig", facts({ answer: "auth-any" }))]).toEqual(["not-known", "may", "may-not"]);
+    });
+
+    it("A STACK OF ROLES THE FRAME HAS NOT CONFIRMED, the same: nothing is known of an app Home may not frame otherwise; confirmed, a service of the stack may be framed and another app may not. With no role in use there is no stack to wait for", () => {
+        const facts = (confirmed: boolean): Facts => ({ lists: ["auth-sig", "polls"], stack: { confirmed, auth: ["auth-sig"] } });
+        expect([of("auth-sig", facts(false)), of("polls", facts(false)), of("auth-sig", facts(true)), of("polls", facts(true)), of("auth-sig", { lists: ["auth-sig"] })]).toEqual(["not-known", "not-known", "may", "may-not", "may-not"]);
     });
 });
 
-describe("THE WAIT BEFORE A SHOW IS DRAWN: the store, then the chain, and no row before (showWaits)", () => {
+describe("THE WAIT BEFORE A SHOW IS DRAWN: the stack's confirmation, the accounts service, the store, then the chain, and no row before (showWaits)", () => {
     type Standing = { there: boolean; producers: boolean };
     const deferred = <A>() => {
         let done!: (value: A) => void;
@@ -342,23 +388,57 @@ describe("THE WAIT BEFORE A SHOW IS DRAWN: the store, then the chain, and no row
     /** A show by the owners of its rows. */
     const tag = (came: ShowCame) => came.rows.map((one) => one.app).join(",") || "nothing";
     /**
-     * A Home that keeps what it is answered, frames by its own rule (the account's list is `accounts` and `tokens`),
-     * draws by this file's events, and says what it was asked to do, in order.
+     * A Home that keeps what it is answered, knows what main.ts would (the account's list is `accounts` and `tokens`),
+     * draws by this file's events, and says what it was asked to do, in order. `lists`: the apps the store has named
+     * from the start. `authIs`: the auth service of the account in use, as the accounts service says it (none: it has
+     * none); `unanswered`: it has not said so yet, and `auth` is what asking it comes to (with none: it answers).
+     * `stack`: a role is in use and the frame has not confirmed its stack: the stack's services, as it will.
      */
-    const home = (answers: { store?: (app: string) => Promise<{ answer: string | null } | undefined>; chain?: (app: string) => Promise<{ answer: Standing } | undefined>; listRead?: boolean } = {}) => {
+    const home = (
+        answers: {
+            store?: (app: string) => Promise<{ answer: string | null } | undefined>;
+            chain?: (app: string) => Promise<{ answer: Standing } | undefined>;
+            listRead?: boolean;
+            lists?: string[];
+            authIs?: string;
+            unanswered?: boolean;
+            auth?: () => Promise<boolean>;
+            stack?: string[];
+        } = {},
+    ) => {
         const did: string[] = [];
-        const storeLists = new Set<string>();
+        const storeLists = new Set<string>(answers.lists);
         const askedOf = new Set<string>();
         const standings = new Map<string, Standing>();
         let listRead = answers.listRead ?? true;
+        let authKept = !answers.unanswered;
+        let confirmed = false;
+        const confirms: (() => void)[] = [];
         let state = noRows();
-        const mayShow = (app: string) => mayFrame({ app, inDock: ["accounts", "tokens"].includes(app), stackAuth: [], networksOwn: isNetworksOwn({ listed: storeLists.has(app), offered: menuOffers(app), standing: standings.get(app) }) });
+        const known = (): Known => ({
+            inDock: (app) => ["accounts", "tokens"].includes(app),
+            sessionAuth: authKept ? { answer: answers.authIs } : undefined,
+            stack: { inUse: !!answers.stack, confirmed, auth: confirmed ? (answers.stack ?? []) : [] },
+            networksOwn: (app) => networksOwnKnown({ listed: storeLists.has(app), offered: menuOffers(app), standing: standings.get(app) }),
+        });
         const said = (): AskedOf => ({ account: () => true, storeNamed: (app) => storeLists.has(app), storeAsked: (app) => askedOf.has(app), storeAsking: () => false, offered: menuOffers, standing: (app) => standings.get(app) });
-        const known = (app: string) => knowsOf(app, { listRead, mayShow, said: said() });
+        const now = () => ({ listRead, known: known() });
         const waits = showWaits<string | null, Standing>({
             listRead: () => listRead,
-            mayShow,
+            known,
             said,
+            whenStack: (then) => {
+                did.push("stack");
+                confirms.push(then);
+            },
+            askAuth: () => {
+                did.push("auth");
+                return (answers.auth ?? (() => Promise.resolve(true)))().then((is) => {
+                    // (As main.ts: the answer is kept before whoever asked goes on.)
+                    if (is) authKept = true;
+                    return is;
+                });
+            },
             askStore: (app) => (did.push(`store ${app}`), (answers.store ?? (() => Promise.resolve({ answer: null })))(app)),
             keepStore: (app, answer) => {
                 did.push(`keep store ${app}`);
@@ -372,7 +452,7 @@ describe("THE WAIT BEFORE A SHOW IS DRAWN: the store, then the chain, and no row
             },
             settle: () => {
                 did.push("settle");
-                state = ruledAgain(state, known);
+                state = ruledAgain(state, now());
             },
             held: (came) => {
                 did.push(`held ${tag(came)}`);
@@ -380,7 +460,7 @@ describe("THE WAIT BEFORE A SHOW IS DRAWN: the store, then the chain, and no row
             },
             draw: (came) => {
                 did.push(`draw ${tag(came)}`);
-                state = showCame(state, came, { knows: known, at: T, inFront: true });
+                state = showCame(state, came, { knows: (app) => knowsOf(app, now()), at: T, inFront: true });
             },
         });
         return {
@@ -391,6 +471,11 @@ describe("THE WAIT BEFORE A SHOW IS DRAWN: the store, then the chain, and no row
             readList: () => {
                 listRead = true;
                 waits.listRead();
+            },
+            /** The frame confirms the stack in use. */
+            confirm: () => {
+                confirmed = true;
+                for (const then of confirms.splice(0)) then();
             },
         };
     };
@@ -584,6 +669,85 @@ describe("THE WAIT BEFORE A SHOW IS DRAWN: the store, then the chain, and no row
         await turn();
         expect(did).toEqual([`held ${SHARED_AUTH}`, `store ${SHARED_AUTH}`, `keep store ${SHARED_AUTH}`, `chain ${SHARED_AUTH}`, `keep chain ${SHARED_AUTH}`, "settle", `draw ${SHARED_AUTH}`]);
     });
+
+    // (`auth-sig` is an app the store lists and no row of Home's menu offers: nothing is asked of the store or the
+    // chain about it. Home may frame it only as the auth service of the account in use, or of an account on the stack.)
+
+    it("THE ACCOUNT'S OWN AUTH SERVICE BEFORE THE ACCOUNTS SERVICE HAS ANSWERED FOR THE ACCOUNT IN USE: the show waits, the accounts service is asked as a page's arrival asks it, and NO ROW IS DRAWN BEFORE; when it has answered the row opens", async () => {
+        const { did, waits, lines, open } = home({ lists: ["auth-sig"], authIs: "auth-sig", unanswered: true });
+        waits.take(show([row(1, "auth-sig")]));
+        const before = [[...did], lines()];
+        await turn();
+        expect([before, did, lines(), open()]).toEqual([[["held auth-sig", "auth"], []], ["held auth-sig", "auth", "draw auth-sig"], ["@auth-sig"], [[1, "waiting"]]]);
+    });
+
+    it("the accounts service answers for an account that is no longer the one in use: nothing of the show is drawn, and nobody else is asked", async () => {
+        const { did, waits } = home({ unanswered: true, auth: () => Promise.resolve(false) });
+        waits.take(show([row(1, SHARED_AUTH)]));
+        await turn();
+        expect(did).toEqual([`held ${SHARED_AUTH}`, "auth"]);
+    });
+
+    it("the accounts service could not be asked (its asking fails): nothing is concluded; the show is drawn by what is known, and the row says that Home could not check", async () => {
+        const { did, waits, lines } = home({ lists: ["auth-sig"], authIs: "auth-sig", unanswered: true, auth: () => Promise.reject(new Error("the accounts service did not answer")) });
+        waits.take(show([row(1, "auth-sig")]));
+        await turn();
+        expect([did, lines()]).toEqual([["held auth-sig", "auth", "draw auth-sig"], ["Home could not check @auth-sig just now, so its page is not opened here."]]);
+    });
+
+    it("A STACK OF ROLES THE FRAME HAS NOT CONFIRMED: the show waits for the confirmation, and nobody is asked meanwhile; at the confirmation the row of the stack's service opens, and nobody is asked about an owner that is known by then", async () => {
+        const { did, waits, lines, open, confirm } = home({ stack: [SHARED_AUTH] });
+        waits.take(show([row(1, SHARED_AUTH)]));
+        await turn();
+        const before = [[...did], lines()];
+        confirm();
+        await turn();
+        expect([before, did, lines(), open()]).toEqual([[[`held ${SHARED_AUTH}`, "stack"], []], [`held ${SHARED_AUTH}`, "stack", `draw ${SHARED_AUTH}`], [`@${SHARED_AUTH}`], [[1, "waiting"]]]);
+    });
+
+    it("THE ORDER OF A PAGE'S ARRIVAL: the stack's confirmation, then the accounts service, then the store and the chain about an owner that is still not known", async () => {
+        const { did, waits, confirm } = home({ stack: [], unanswered: true });
+        waits.take(show([row(1, SHARED_AUTH)]));
+        await turn();
+        const first = [...did];
+        confirm();
+        await turn();
+        expect([first, did.slice(first.length)]).toEqual([[`held ${SHARED_AUTH}`, "stack"], ["auth", `store ${SHARED_AUTH}`, `keep store ${SHARED_AUTH}`, `chain ${SHARED_AUTH}`, `keep chain ${SHARED_AUTH}`, "settle", `draw ${SHARED_AUTH}`]]);
+    });
+
+    it("A SHOW WHOSE OWNERS HOME MAY FRAME AS THINGS ARE WAITS FOR NEITHER: drawn at the event, with the stack not confirmed and the accounts service not answered", () => {
+        const { did, waits } = home({ stack: [], unanswered: true });
+        waits.take(show([row(1, "accounts"), row(2, "symbol", false), row(3, "")]));
+        expect(did).toEqual(["draw accounts,symbol,"]);
+    });
+
+    it("ANOTHER ACCOUNT (`clear`) while a show waits for the confirmation, or for the accounts service: what comes late draws nothing, and nobody is asked", async () => {
+        const stack = home({ lists: ["auth-sig"], stack: ["auth-sig"], unanswered: true });
+        stack.waits.take(show([row(1, "auth-sig")]));
+        stack.waits.clear();
+        stack.confirm();
+        const auth = deferred<boolean>();
+        const asked = home({ unanswered: true, auth: () => auth.promise });
+        asked.waits.take(show([row(1, SHARED_AUTH)]));
+        asked.waits.clear();
+        auth.done(true);
+        await turn();
+        expect([stack.did, asked.did]).toEqual([["held auth-sig", "stack"], [`held ${SHARED_AUTH}`, "auth"]]);
+    });
+
+    it("a newer show for the page while the older waits for the confirmation, or for the accounts service: the older draws nothing, and nobody is asked for it", async () => {
+        const stack = home({ lists: ["auth-sig"], stack: ["auth-sig"], unanswered: true });
+        stack.waits.take(show([row(1, "auth-sig")]));
+        stack.waits.take(show([row(2, "accounts")]));
+        stack.confirm();
+        const auth = deferred<boolean>();
+        const asked = home({ unanswered: true, auth: () => auth.promise });
+        asked.waits.take(show([row(1, SHARED_AUTH)]));
+        asked.waits.take(show([row(2, "accounts")]));
+        auth.done(true);
+        await turn();
+        expect([stack.did, asked.did]).toEqual([["held auth-sig", "stack", "draw accounts"], [`held ${SHARED_AUTH}`, "auth", "draw accounts"]]);
+    });
 });
 
 describe("THE ADDRESS OF A ROW'S PAGE IS HOME'S (showPath)", () => {
@@ -704,7 +868,7 @@ describe("THE BOUNDS: the rows of one record, and the height of a row's frame", 
     });
 });
 
-describe("THE OWNERS OF ACCOUNT AND SIGN-IN ACTIONS (accounts, auth-sig, profiles, and the two auth services a row of Home's menu offers), by Home's one rule for framing with the facts written out (arrive.ts `mayFrame`, `isNetworksOwn`; grid.ts `gridList`; the menu's rows)", () => {
+describe("THE OWNERS OF ACCOUNT AND SIGN-IN ACTIONS (accounts, auth-sig, profiles, and the two auth services a row of Home's menu offers), by Home's one rule for framing with the facts written out (arrive.ts `framing`, `networksOwnKnown`; grid.ts `gridList`; the menu's rows)", () => {
     type Standing = { there: boolean; producers: boolean };
     const SPOKEN_FOR: Standing = { there: true, producers: true };
     /** The apps the chain says the producers speak for, of the names Home asks about: the network's starting grid. */
@@ -719,10 +883,9 @@ describe("THE OWNERS OF ACCOUNT AND SIGN-IN ACTIONS (accounts, auth-sig, profile
         list.started(facts.grid ?? GRID);
         const listed = (app: string) => list.has(app) || (facts.store ?? []).includes(app) || app === STORE_APP;
         const standing = (app: string) => facts.standings?.[app];
-        // (As main.ts composes `mayShow`; no role is in use and the accounts service named no auth service.)
-        const mayShow = (app: string) => mayFrame({ app, inDock: list.has(app), sessionAuth: undefined, stackAuth: [], networksOwn: isNetworksOwn({ listed: listed(app), offered: menuOffers(app), standing: standing(app) }) });
-        const said: AskedOf = { account: () => true, storeNamed: listed, storeAsked: () => true, storeAsking: () => false, offered: menuOffers, standing };
-        const state = showCame(noRows(), show(owners.map((app, i) => row(i + 1, app))), { knows: (app) => knowsOf(app, { listRead: true, mayShow, said }), at: T, inFront: true });
+        // (As main.ts composes what it knows, `knownNow`: no role is in use, and the accounts service answered that the account has no auth service of its own.)
+        const home: Known = { inDock: (app) => list.has(app), sessionAuth: { answer: undefined }, stack: { inUse: false, confirmed: false, auth: [] }, networksOwn: (app) => networksOwnKnown({ listed: listed(app), offered: menuOffers(app), standing: standing(app) }) };
+        const state = showCame(noRows(), show(owners.map((app, i) => row(i + 1, app))), { knows: (app) => knowsOf(app, { listRead: true, known: home }), at: T, inFront: true });
         return state.pages[0].rows.map((one) => one.is);
     };
 
