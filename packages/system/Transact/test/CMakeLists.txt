@@ -1,9 +1,11 @@
 function(add suffix)
     add_system_service("${suffix}" GetUser GetUser.cpp)
     add_system_service("${suffix}" VerifyFlagsService VerifyFlagsService.cpp)
+    add_system_service("${suffix}" PqlOnly PqlOnly.cpp)
     # Services of the tests: built by the target wasm-tests (wasm/CMakeLists.txt)
     wasm_test_only_service(GetUser${suffix})
     wasm_test_only_service(VerifyFlagsService${suffix})
+    wasm_test_only_service(PqlOnly${suffix})
 endfunction(add)
 
 if(DEFINED IS_WASM)
