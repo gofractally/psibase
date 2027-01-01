@@ -942,9 +942,12 @@ impl App {
         // The decision is made, or the request ended with nothing decided
         // (at another terminal too: it is over for every one): back to
         // where the user was. It is not among those this user left.
-        // (NOT IN A SETTLE MADE INSIDE THE TURN: the ends that wait then
-        // are of requests the turn took and has not come to, and the
-        // turn passes over each where it comes to it.)
+        // (NOT IN A SETTLE MADE INSIDE THE TURN: an end that waits then
+        // may be of a request the turn took and has not come to, and
+        // the turn needs that end where it comes to the request, to
+        // pass over it: read here, it would be gone. Every other end
+        // is read at the turn's end, or taken before by a `present`
+        // of its request anew.)
         let ended = match meanwhile {
             true => Default::default(),
             false => std::mem::take(&mut driver.terminal(self.seat).dismissed),
@@ -1232,12 +1235,12 @@ impl App {
                 // has queued stays and comes up in its turn. What another
                 // terminal has queued stays too, but for the requests
                 // that end here: such a request is over for every
-                // terminal ([`Driver::presentation_undecided`]). NOTHING
-                // IS REMEMBERED OF WHAT THE KEY ENDS WHILE IT IS QUEUED:
-                // it is not among those the user left, so it is shown
-                // when its plugin presents it again. The one that was
-                // shown is among them, as any the user leaves, unless
-                // it was over when the key came
+                // terminal ([`Driver::presentation_undecided`]). THE KEY
+                // PUTS NOTHING IT ENDS WHILE IT IS QUEUED AMONG THOSE THE
+                // USER LEFT: such a request is shown when its plugin
+                // presents it again, unless it is among them from
+                // before. The one that was shown is among them, as any
+                // the user leaves, unless it was over when the key came
                 // ([`App::leave_presentation`]). (A queued one that
                 // this terminal held has its end on the terminal's
                 // list, as any request it holds has:
