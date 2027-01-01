@@ -65,6 +65,14 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
         "set_name_from",
         1,
     ),
+    // Accounts creates only an unused child of the signed-in parent with
+    // the requesting app as decider. It consumes a one-time approval for
+    // this network, parent, app and child number from its own approval view.
+    (
+        "packages/system/Accounts/client-plugin/src/lib.rs",
+        "request_child",
+        1,
+    ),
     // accounts, the front of setcode: `setcode.setCode` for the calling app's transaction. 1. `Allowed::Once`:
     // after `erase_if` used up the record of exactly this request (this app, this account, the SHA-256 of these
     // bytes), approved by the person in accounts' own view. 2. `Allowed::Standing`: after the row of `Trusted`
