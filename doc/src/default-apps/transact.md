@@ -421,7 +421,8 @@ that a sub-account sent the action. The answer is by the service that asks and n
 call: a service that lets itself be called again while its action runs is answered the same
 in that call, so such a service must not take the answer for its caller's.
 
-So a Rust service does not call `callFrame` itself. It asks the service library,
+So a Rust service does not call `callFrame` itself (a check of the tree's sources holds the
+services of this tree to it: `tools/check-service-handles.py`). It asks the service library,
 `psibase_service::call_frame()`, which gives this answer for the outermost action of the
 service that is running, and neither for an action entered while another action of the
 service runs. For that outermost action the answer is as above: `top` or `owner` where this
