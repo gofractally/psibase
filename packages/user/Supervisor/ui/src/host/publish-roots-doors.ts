@@ -67,6 +67,13 @@ const DUPLICATE = "duplicate transaction";
  *   `readRefusal`), and the words are made there too (`refusalWords`: the object's `text`).
  * Neither where the words end in `duplicate transaction`: that refusal says the transaction is in the chain or
  * queued already.
+ * THE SECOND ANSWER SPEAKS FOR THE REQUEST IT ANSWERS. It says "did not apply and will not" of the transaction
+ * only where these bytes reach the node ONCE, and only for a transaction that is not sequenced (this door's is
+ * not: `flags: 0`, ./publish-roots.ts). The node's first look comes before any look at its record of what was
+ * applied, so the same bytes arriving a second time after the transaction's time has passed are answered
+ * "transaction has expired" also where the first arrival applied; and a sequenced transaction whose sequence is
+ * used is refused in words that say that it or a later one of its account was applied. `push` below makes one
+ * `fetch` for the bytes and no second.
  * `not-known`: EVERYTHING ELSE.
  * - STATUS 500 AND WORDS (a body that is no JSON). The node answers 500 with words where it says nothing of what
  *   became of the transaction (a reply whose trace has no JSON text, whatever its outcome; a request that closes
@@ -74,8 +81,13 @@ const DUPLICATE = "duplicate transaction";
  *   LIFTS THE HOLD OVER A REMOVE THAT APPLIED, and the app publishes the key again: of the two errors that is the
  *   worse one.
  * - STATUS 500 AND THE REFUSAL OBJECT WITH THE NODE ITS CAUSE (the run was stopped: its time, its memory, a fault).
- *   The node stops a run wherever it is, also after the transaction is queued, so the object does not say that
- *   nothing was kept.
+ *   FROM THE RUST NODE that object does not say that nothing was kept. It stores the object on the request for
+ *   every run of `serve` that fails, also one that fails after the service has kept the request (the transaction
+ *   is queued by then), and sends it where that request is later closed with a message and no reply of a
+ *   service's. That takes two things going wrong, and then the object answers for a transaction that may still
+ *   apply. (The C++ node sends the object only for a request whose own failed run of `serve` still owned it.)
+ *   THE PRICE OF THIS SIDE: a run the node stopped before anything was kept is not known here too, and the hold
+ *   of that press stays beside a row that is listed as before.
  * - status 500 and JSON that is not the refusal object.
  * - Any other status (4xx, 503, a 2xx that is not 200: what answered may be something on the way, and after the
  *   node's own 503 the transaction may still be applied), no body that could be read, `ok` at another level, an

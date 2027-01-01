@@ -727,11 +727,17 @@ publications. It is in memory only: nothing is lost with it, because each entry 
   IS ONE OF TWO: status 200 and a failed trial, a failure in its block or an expiry; or status 500 with the
   node's refusal object as the whole body and a service as its cause (the push refused in its first look,
   before anything of it is kept: its time has passed, its sender's authorization). Not counted as that answer
-  is one whose words end in "duplicate transaction". A hold that stood before the press stays, whatever its
+  is one whose words end in "duplicate transaction". THE SECOND OF THE TWO SPEAKS FOR THE REQUEST IT ANSWERS:
+  it says so of the transaction only where its bytes reached the node once, and only for a transaction that is
+  not sequenced, as this one is not. The same bytes arriving a second time after the 8 seconds are answered
+  "transaction has expired" also where the first arrival applied; the frame sends them once. A hold that stood
+  before the press stays, whatever its
   Remove does; and so does the hold of a Remove that left for the node with its outcome not known (no answer,
   an answer that could not be read, status 500 with words or with the node as the refusal's cause, any other
   status that is not 200, the node's own word that it stopped waiting: the transaction lives 8 seconds and
-  may still apply). The dock is
+  may still apply). Of the refusal with the node as its cause: the Rust node can send that object for a
+  request the service had kept, where a run failed after the keep and the request was later closed with no
+  reply; the C++ node sends it only for a request whose own failed run still owned it. The dock is
   told that under a code of its own (`not-known`), and the person reads "It is not known yet whether the key
   was removed: the removal may still happen. ...". Where the taking back itself fails, the dock is told under
   another (`hold-stands`), and the person reads what the Remove failed with and then that the app is kept
