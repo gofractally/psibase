@@ -121,7 +121,7 @@ kept  services::auth_dyn
 kept  services::virtual_server
 
 # --- in by a tie that is still to be cut
-held  package                 <- schema.rs depgraph.rs services/packages.rs
+held  package                 <- schema.rs depgraph.rs
 held  depgraph                <- package.rs
 held  semver                  <- package.rs depgraph.rs
 held  site_files              <- package.rs
@@ -129,7 +129,7 @@ held  actions                 <- package.rs
 held  trace                   <- package.rs
 held  package_handle          <- package.rs services/packages.rs services/token_types/content_id.rs
 held  services::tokens        <- schema.rs services/virtual_server.rs
-held  services::packages      <- package.rs
+held  services::packages      <- package.rs depgraph.rs
 held  services::sites         <- package.rs
 held  services::x_sites       <- package.rs
 

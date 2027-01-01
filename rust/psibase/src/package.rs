@@ -1,5 +1,6 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
+use crate::services::packages::{Meta, PackageExport, PackageRef};
 use crate::services::{
     brotli_svc::brotli_impl, dyn_ld, http_server, ipfs, packages, producers, setcode, sites,
     transact, x_sites,
@@ -99,67 +100,6 @@ pub fn compress_content(
     } else {
         (content.to_vec(), None)
     }
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::PsszView,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub struct PackageRef {
-    pub name: String,
-    pub version: String,
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::PsszView,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub struct PackageExport {
-    pub name: String,
-    pub service: AccountNumber,
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Default,
-    PartialEq,
-    Eq,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub struct Meta {
-    pub name: String,
-    pub version: String,
-    pub scope: String,
-    pub description: String,
-    pub depends: Vec<PackageRef>,
-    pub accounts: Vec<AccountNumber>,
-    pub services: Vec<AccountNumber>,
-    pub exports: Vec<PackageExport>,
 }
 
 impl Meta {

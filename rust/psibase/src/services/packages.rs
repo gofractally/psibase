@@ -1,3 +1,66 @@
+use crate::AccountNumber;
+
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct PackageRef {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct PackageExport {
+    pub name: String,
+    pub service: AccountNumber,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Meta {
+    pub name: String,
+    pub version: String,
+    pub scope: String,
+    pub description: String,
+    pub depends: Vec<PackageRef>,
+    pub accounts: Vec<AccountNumber>,
+    pub services: Vec<AccountNumber>,
+    pub exports: Vec<PackageExport>,
+}
+
 #[derive(
     Debug,
     Clone,
@@ -17,9 +80,8 @@ pub struct PackageSource {
 #[crate::service(name = "packages", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::PackageSource;
-    use crate::package::Meta;
-    use crate::{AccountNumber, PackageExport, PackageHandle, PackageRef, ServiceSchema};
+    use super::{Meta, PackageExport, PackageRef, PackageSource};
+    use crate::{AccountNumber, PackageHandle, ServiceSchema};
 
     #[table(name = "InstalledPackageTable", index = 0)]
     #[derive(
