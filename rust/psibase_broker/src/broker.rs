@@ -2955,11 +2955,12 @@ impl Broker {
             // "no mark" and the call would be handed on.
             //
             // The rule guards what a show or the dock's read CAUSES. HELD
-            // BY NOTHING: what a plugin sends at an entry made for no
-            // request (an item of a stream, a notification it sent
-            // itself), and a request it makes there to another plugin. A
-            // plugin that uses its own app's keys at such an entry may use
-            // them by itself at any time; this is no wall against it.
+            // BY NOTHING, THOUGH A READ MAY STAND BEHIND IT: what a plugin
+            // sends at an entry made for no request (an item of a stream,
+            // a notification it sent itself), and a request it makes
+            // there to another plugin. A plugin that uses its own app's
+            // keys at such an entry may use them by itself at any time;
+            // this is no wall against it.
             let mark = held_to.reads.map(|reads| reads.mark);
             if let Some(mark) = mark.filter(|mark| crate::show::refused(*mark, &call.method)) {
                 self.counters.refused += 1;

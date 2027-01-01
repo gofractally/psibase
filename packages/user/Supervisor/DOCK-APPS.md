@@ -688,8 +688,8 @@ own page do the rest when the person opens it. A page of your app (in the
 dock or at your own address) is not held to this: its calls are the
 person's, as ever.
 
-WHAT SUCH A CALL STARTED STAYS A READ FOR AS LONG AS IT LIVES, also after
-the call is answered or let go of: a call your plugin made to another
+WHAT SUCH A CALL STARTED STAYS A READ, also after the call is answered or
+let go of (with the one limit below): a call your plugin made to another
 plugin on the way, and a task of your plugin's own that began in it and
 only pauses and asks. Each is refused what the call was refused, in the
 same words. A task that is to act for the person begins at an entry that
@@ -702,18 +702,25 @@ plugin when a role is used (`render`, `working-on`, `level` and `wrap` of
 the roles hook): the plugin that is asked adds nothing to a transaction
 and nothing is pushed for it; only what the bottom layer signs is sent.
 
-ONE LIMIT. The plugin library gives up a wait that it times and that got
-no answer in its time: two minutes for a pause, a read, a table or a call
-to another plugin, unless your plugin gave the wait another time; a
-transaction, a question, an outside request and a wake wait without one.
-It gives the wait up at the next thing your plugin is entered for,
-whatever that is, and a task of your plugin's own goes on inside that
+ONE LIMIT. The plugin library times every wait for an answer at two
+minutes, unless your plugin gave the wait another time, and gives it up
+where no answer came in that time. Not timed are: a subscription or a live
+query after its first item, a wait the host has said is with the person,
+and, where the library's own functions make them, the sending of a
+transaction and the evidence added to one, a question to the person, a
+request to an outside host, a wake, the file chooser and the save dialog.
+It gives the wait up at the next thing your plugin is entered for (unless
+that is the wait's own answer, come late, or the host's word that the wait
+is with the person), and a task of your plugin's own goes on inside that
 entry, held as THAT entry is: unheld where it is no read's, and held as a
 read where it is one, also a task that began at `login`. Such a task then
 stays a read while it goes on at the answers to what it asked as one:
 until your plugin is started again, until it goes on at an item of a
 subscription, or until the same happens to it in an entry that is no
-read's.
+read's. The same holds with no wait given up where a task of your plugin's
+own waits for something your plugin itself announces (the library's
+`Signal`): it goes on inside the entry the announcing ran in, and is held
+as that entry is.
 
 Stored actions are shown from a call of your page in the dock, not from a
 live query of it: a live query is evaluated again whenever what it reads
