@@ -6,6 +6,7 @@
 #include <psibase/dispatch.hpp>
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/Accounts.hpp>
 #include <services/system/RTransact.hpp>
 
 using namespace psibase;
@@ -259,6 +260,10 @@ void XIntro::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data, 
    if (request.send)
    {
       auto& send = *request.send;
+      // SAFETY: asked at each send and not when the socket opens, so a
+      // socket opened before its account was frozen sends nothing after.
+      if (frozenByItsOwner(row->account))
+         return answer(socket, id, IntroStatus::frozen);
       if (send.data.size() > maxIntroBlob)
          return answer(socket, id, IntroStatus::tooLarge);
       // The label is one for both ends, and the sender holds it here: what

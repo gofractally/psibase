@@ -1,5 +1,6 @@
 add_system_test(Accounts src/Accounts-pql-test.cpp src/Accounts-names-test.cpp
-                src/Accounts-signout-test.cpp src/Accounts-subaccounts-test.cpp)
+                src/Accounts-signout-test.cpp src/Accounts-subaccounts-test.cpp
+                src/Accounts-recovery-test.cpp)
 
 # Accounts-pql-test.cpp holds two files to what the query service answers:
 # ../schema.bin (the schema a reader's queries are prepared against at build

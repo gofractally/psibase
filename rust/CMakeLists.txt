@@ -1858,6 +1858,17 @@ set_tests_properties(rust-node-file-store PROPERTIES
     TIMEOUT 400
 )
 
+add_test(
+    NAME rust-node-frozen-sign-in
+    COMMAND ${rust_node_python_test} --test test_frozen_sign_in --time-limit 600
+)
+set_tests_properties(rust-node-frozen-sign-in PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
+)
+
 # The node's vault (node/psinode/VAULT.md): the block-signing key is the
 # vault's; the node holds its claim and produces while the vault is
 # unlocked, holds none and produces nothing when started locked, and is
