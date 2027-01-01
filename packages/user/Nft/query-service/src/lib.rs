@@ -10,13 +10,9 @@ mod events;
 #[psibase::service(name = "nft+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
-    use nft::{
-        service::NID,
-        tables::{
-            CreditRecord, CreditTable, Nft, NftHolder, NftStatus, NftTable, UserPending,
-            UserPendingTable,
-        },
-    };
+    use nft_interface::{CreditRecord, Nft, NftHolder, NID};
+    use nft_tables::tables::{CreditTable, NftTable, UserPending, UserPendingTable};
+    use nft_tables::NftStatus;
     use psibase::pql::EventConnection;
     use psibase::services::{accounts::Account, http_server};
     use psibase::*;
@@ -172,7 +168,7 @@ mod service {
         fn accountView(&self, user: AccountNumber) -> Answer<AccountView> {
             self.check_user_auth(user)?;
             const MOST: usize = 1000;
-            let service = psibase::services::nft::SERVICE;
+            let service = nft_interface::SERVICE;
             let lo = AccountNumber::new(0);
             let hi = AccountNumber::new(u64::MAX);
             let owned = NftTable::with_service(service)
@@ -194,7 +190,7 @@ mod service {
                     debitor: c.debitor,
                 })
                 .collect();
-            let autoAccept = nft::tables::NftHolderTable::with_service(service)
+            let autoAccept = nft_tables::tables::NftHolderTable::with_service(service)
                 .get_index_pk()
                 .get(&user)
                 .map(|holder| holder.autodebit);
@@ -228,7 +224,7 @@ mod service {
                     "permission denied: an account's NFTs are listed for that account and an issuer's for that issuer, each signed in at this service's own host; look one NFT up by its id with `nftDetails`.".into(),
                 );
             }
-            let table = NftTable::with_service(psibase::services::nft::SERVICE);
+            let table = NftTable::with_service(nft_interface::SERVICE);
             match (issuer, user) {
                 (None, None) => TableQuery::subindex::<NID>(table.get_index_pk(), &())
                     .first(first)
@@ -269,7 +265,7 @@ mod service {
         /// only, as the service's own `getNftHolder`.
         fn userConf(&self, user: AccountNumber) -> Answer<NftHolder> {
             self.check_user_auth(user)?;
-            Ok(NftHolder::get_or_new(user))
+            Ok(nft_tables::holder_or_default(user))
         }
 
         /// Pending NFT credits/debits for `user`.
@@ -298,8 +294,8 @@ mod service {
                 // on the cursor's bytes, and on how the library pages
                 // backwards.
                 if before.is_none() && after.is_none() && last.is_none() {
-                    let index = UserPendingTable::with_service(psibase::services::nft::SERVICE)
-                        .get_index_pk();
+                    let index =
+                        UserPendingTable::with_service(nft_interface::SERVICE).get_index_pk();
                     if first.is_some_and(|first| first < 0) {
                         return Err("The \"first\" parameter must be a non-negative number".into());
                     }
@@ -316,7 +312,7 @@ mod service {
                     return Ok(Connection::new(row, false, false));
                 }
                 TableQuery::subindex::<NID>(
-                    UserPendingTable::with_service(psibase::services::nft::SERVICE).get_index_pk(),
+                    UserPendingTable::with_service(nft_interface::SERVICE).get_index_pk(),
                     &(user, nft_id),
                 )
                 .first(first)
@@ -326,7 +322,7 @@ mod service {
                 .pql()
             } else {
                 TableQuery::subindex::<NID>(
-                    UserPendingTable::with_service(psibase::services::nft::SERVICE).get_index_pk(),
+                    UserPendingTable::with_service(nft_interface::SERVICE).get_index_pk(),
                     &(user),
                 )
                 .first(first)
@@ -339,11 +335,11 @@ mod service {
 
         /// First id at or after `begin` that `mint` can create. The search wraps, and never returns 0.
         fn firstAvailableId(&self, begin: u32) -> u32 {
-            Nft::first_available_id(begin)
+            nft_tables::first_available_id(begin)
         }
 
         fn nftDetails(&self, nftId: NID) -> Option<NftDetail> {
-            match Nft::status(nftId) {
+            match nft_tables::status(nftId) {
                 NftStatus::Active(nft) => Some(self.nft_detail(&nft)),
                 NftStatus::Available | NftStatus::Burned => None,
             }
@@ -351,7 +347,7 @@ mod service {
 
         /// `available` when `nftId` was never minted, `burned` after burn, `active` while it exists.
         fn nftStatus(&self, nftId: NID) -> NftStatusView {
-            match Nft::status(nftId) {
+            match nft_tables::status(nftId) {
                 NftStatus::Available => NftStatusView {
                     state: NftLife::Available.word(),
                     nftDetail: None,
@@ -382,7 +378,7 @@ mod service {
             self.check_user_auth(user)?;
 
             TableQuery::subindex::<NID>(
-                CreditTable::with_service(psibase::services::nft::SERVICE).get_index_by_creditor(),
+                CreditTable::with_service(nft_interface::SERVICE).get_index_by_creditor(),
                 &(user),
             )
             .first(first)
@@ -407,7 +403,7 @@ mod service {
             self.check_user_auth(user)?;
 
             TableQuery::subindex::<NID>(
-                CreditTable::with_service(psibase::services::nft::SERVICE).get_index_by_debitor(),
+                CreditTable::with_service(nft_interface::SERVICE).get_index_by_debitor(),
                 &(user),
             )
             .first(first)
@@ -442,7 +438,7 @@ mod service {
         // account's own session at this host, and to nobody else.
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let own_host = format!("{}.{root}", psibase::services::nft::SERVICE);
+        let own_host = format!("{}.{root}", nft_interface::SERVICE);
         let user = (!crate::came_through_another_app(&request)
             && request.host.eq_ignore_ascii_case(&own_host))
         .then_some(user)

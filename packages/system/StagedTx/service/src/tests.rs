@@ -4,9 +4,9 @@
 mod tests {
     use crate::Wrapper;
 
+    use nft_interface as Nft;
     use psibase::services::accounts::{NewAccountMode, Wrapper as Accounts, HELD};
     use psibase::services::auth_delegate::Wrapper as AuthDelegate;
-    use psibase::services::nft as Nft;
     use psibase::services::tokens as Tokens;
     use psibase::services::transact::Wrapper as Transact;
     use psibase::*;

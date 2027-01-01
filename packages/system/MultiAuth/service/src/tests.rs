@@ -19,9 +19,10 @@ use crate::tables::{Closed, ClosedTable, Member, Proposal, ProposalTable, Record
 use crate::{Wrapper, APPROVE, DEFAULT_LIFETIME, PROPOSE, VIEW};
 use crate::{EXECUTED, EXPIRED, MAX_CLOSED, MAX_OPEN, MIN_LIFETIME, REJECTED, WITHDRAWN};
 use auth_multi_core::ui::{AuthMultiUi, MemberLevel, Method};
+use nft_interface as nft;
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey;
-use psibase::services::{accounts, auth_any, auth_delegate, auth_sig, nft, transact};
+use psibase::services::{accounts, auth_any, auth_delegate, auth_sig, transact};
 use psibase::*;
 
 pub const ALICE: AccountNumber = account!("alice");

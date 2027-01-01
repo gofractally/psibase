@@ -5,9 +5,9 @@
 #![allow(non_snake_case)]
 
 use crate::events::{self, Event, View};
-use crate::tables::{CreditTable, NftHolderTable, NftTable};
-use crate::Wrapper;
 use event_wire::Audience;
+use nft_interface::Wrapper;
+use nft_tables::tables::{CreditTable, NftHolderTable, NftTable};
 use psibase::*;
 
 /// What `me` would read now.

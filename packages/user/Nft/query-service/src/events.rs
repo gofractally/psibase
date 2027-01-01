@@ -1,4 +1,4 @@
-use nft::service::{self, NID};
+use nft_interface::{self as service, NID};
 use psibase::AccountNumber;
 use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;

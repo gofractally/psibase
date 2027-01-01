@@ -116,6 +116,8 @@ members = [
     "AppStore/client-plugin",
     "AppStore/client-plugin/api",
     "Nft",
+    "Nft/interface",
+    "Nft/tables",
     "Nft/service",
     "Nft/query-service",
     "Bridge",

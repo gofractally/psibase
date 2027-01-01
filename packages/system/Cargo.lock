@@ -279,6 +279,7 @@ dependencies = [
  "auth-multi-core",
  "auth-multi-pkg",
  "event-wire",
+ "nft-interface",
  "p256",
  "psibase",
  "psibase-system-workspace-hack",
@@ -1783,6 +1784,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nft-interface"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psio",
+]
+
+[[package]]
 name = "nix"
 version = "0.31.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3010,6 +3019,7 @@ name = "staged-tx"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "nft-interface",
  "pem",
  "psibase",
  "psibase-system-workspace-hack",
