@@ -266,6 +266,9 @@ describe("a page's call that still waits for its plugin when the host is over (h
         const board = h.page("board", new Promise<boolean>((r) => (start = r)));
         h.host.call(board.channel, 3, "read", "{}");
         h.host.end();
+        await turns();
+        // (Not at the host's end: nothing is sent before the start is back.)
+        expect(board.got).toEqual([]);
         start(true);
         await turns();
         expect([board.got, h.asked.calls]).toEqual([[{ kind: "reply", id: 3, ok: false, source: "host", code: "session-ended", message: "the session ended" }], []]);

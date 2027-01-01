@@ -210,13 +210,22 @@ const ANSWERS: ReadonlySet<Payload["kind"]> = new Set(["reply", "live-end", "net
  * THE DOOR OF A CHANNEL THAT SHOWS ONE STORED ACTION: its `send`. Everything its host, the shared host's side
  * (remote.ts) and this frame's own tellers send on such a channel passes here on its way to the frame's window (`post`).
  * ONCE THE STATE THAT SAYS ITS SESSION ENDED HAS PASSED (./host-number.ts `saysSessionEnded`), THE CHANNEL IS OVER
- * (`Page.over`) AND NOTHING MORE THAT IS SENT ON IT IS POSTED BUT THE ANSWER TO AN ASK (`ANSWERS`): an ask that was
- * on its way to a host when the state passed is still answered by that host. A call and a live query are refused
- * then. THE NETWORK'S NAME CAN STILL BE ANSWERED WITH THE NAME: a host that had the node asked for it sends what the
- * node answers, whatever ended meanwhile (host.ts `networkName`), and the door looks at an answer's kind, not at
- * what it says. Everything else is dropped, whatever its kind and whoever sends it: that state a second time,
- * `signed-out` when the session is over, an item of a live query, and any kind this list does not name. So "told
- * once, and nothing after" is held here for all that is SENT on the channel, and no teller keeps a list of its own.
+ * (`Page.over`) AND NOTHING MORE THAT IS SENT ON IT IS POSTED BUT THE ANSWER TO AN ASK (`ANSWERS`). WHAT BECOMES OF AN
+ * ASK THAT WAS ON ITS WAY TO A HOST WHEN THE STATE PASSED DEPENDS ON WHO TOLD THE CHANNEL:
+ *   - ITS HOST, which refused it at attach (host.ts `attach`): that host refuses the ask as well.
+ *   - THE SHARED HOST'S SIDE, as a host is made again (remote.ts `start`): the host made now refuses the ask, or
+ *     that side answers or holds it where that host cannot be made, as said there. THE NETWORK'S NAME CAN STILL BE
+ *     ANSWERED WITH THE NAME on this road: a host that had the node asked for it sends what the node answers,
+ *     whatever ended meanwhile (host.ts `networkName`), and the door looks at an answer's kind, not at what it says.
+ *   - THIS FRAME, because another account is in front (`changed`): the channel has left its host before it is told.
+ *     That host lets go of the channel's calls and live queries with no answer (host.ts `detach`), and the frame's
+ *     link has forgotten the channel and hands on nothing that still comes for it (remote.ts `remoteHost`). THE ASK
+ *     IS ANSWERED BY NOBODY, the network's name neither. (A document that uses the page library has what waits
+ *     ended there by the library, at a state of another session or another user than it was told before:
+ *     common-lib client-plugin.ts.)
+ * Everything else is dropped, whatever its kind and whoever sends it: that state a second time, `signed-out` when
+ * the session is over, an item of a live query, and any kind this list does not name. So "told once, and nothing
+ * after" is held here for all that is SENT on the channel, and no teller keeps a list of its own.
  * WHAT THIS FRAME ANSWERS AN ASK WITH ITSELF DOES NOT PASS HERE: it goes by that request's own `post` (`shows`: the
  * refusals of `seal`, `unseal` and `signed`, which the list does not name; `overSays`; `asksHost`'s own refusals).
  * Each is the answer to an ask, so for those the rule is kept by what `shows` posts, not by this door.
@@ -1266,8 +1275,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // ONE THAT IS ON NO HOST WHEN IT COMES HERE (its host could not start, or it passed here before) left none, and
         // is entered on none either: nothing here asks whether a host that can be made now is the one its ticket was
         // said on. Its session ended: it is told so, and what it asks of a host from here on is answered so (`shows`).
-        // ONE THAT WAS TOLD SO BEFORE (by its host, or by the shared host's side) LEAVES THAT HOST HERE ALL THE SAME,
-        // and is told nothing: its door posts that state once (`showDoor`).
+        // ONE THAT WAS TOLD SO BEFORE IS TOLD NOTHING HERE: its door posts that state once (`showDoor`). Where its host
+        // or the shared host's side told it, it is still on that host and LEAVES IT HERE ALL THE SAME; where this
+        // frame told it, it passed here before and is on none.
         if (!pageSide(page.channel)) return tellSessionEnded(page.channel);
         page.channel.send({
             kind: "state",

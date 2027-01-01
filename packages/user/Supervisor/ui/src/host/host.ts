@@ -1368,8 +1368,8 @@ export class ClientHost {
         this.open.clear();
         // A LIVE QUERY THAT STILL WAITS FOR ITS PLUGIN (`pluginFor`: the plugin is being started, or the channel's
         // connect still waits for a file that is asked for again) has no number at the broker yet and was not among
-        // those: it is answered here, once. When what it waited for comes back it is wanted no more (`live`: its
-        // table is empty by then).
+        // those: it is answered here, once. When what it waited for comes back it is wanted no more (`live`: this
+        // host's table is empty by then, so the channel's own map, which still holds the query, is in it no more).
         for (const [channel, mine] of this.lives) for (const [id, request] of mine) if (request === undefined) channel.send({ kind: "live-end", id, message: SESSION_ENDED });
         this.callOver();
         for (const wake of this.wakes.values()) this.deps.clearTimeout(wake.timer);
