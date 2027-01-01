@@ -218,12 +218,12 @@ fn changed(account: AccountNumber, op: u8, path: &str, to: &str, handle: &str) {
 /// this one and stays the account's alone.
 fn site_changed(account: AccountNumber, now: Option<Checksum256>) {
     let folder = now.unwrap_or_default();
-    // The `events` service holds the tree of the block's merkle events
-    // from its init or its first block on. Before that an emit fails, and
-    // none is made. (A boot publishes its sites after every package's
-    // postinstall, the `init` of `events` among them: they are proven as
-    // any other, `tests/site_changed.rs`.)
-    if psibase::services::events::Wrapper::call().merkleOpen() {
+    // The `merkle` service holds the tree of the block's merkle events
+    // from its init on. Before that an emit fails, and none is made. (A
+    // boot publishes its sites after every package's postinstall, the
+    // `init` of `merkle` among them: they are proven as any other,
+    // `tests/site_changed.rs`.)
+    if psibase::services::merkle::Wrapper::call().merkleOpen() {
         emit_site(account, folder);
     }
     let mut data = account.value.to_le_bytes().to_vec();
