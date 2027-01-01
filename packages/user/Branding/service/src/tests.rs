@@ -756,9 +756,10 @@ mod tests {
     }
 
     /// One case on one chain, every way it is answered: the text posted to
-    /// `/graphql`; the text compiled by the node's compiler and by the
-    /// compiler a terminal's host has (psio's, in Rust); the compiled
-    /// request posted to `/pql`, and its answer read back as JSON.
+    /// `/graphql`, at this service's host and through another app's; the
+    /// text compiled by the node's compiler and by the compiler a
+    /// terminal's host has (psio's, in Rust); the compiled request posted
+    /// to `/pql`, and its answer read back as JSON.
     fn ask(
         chain: &psibase::Chain,
         schema_bytes: &[u8],
@@ -779,6 +780,27 @@ mod tests {
         let (status, json) = posted(chain, case, "");
         if (status, &json) != (200, &expected.json) {
             differs("/graphql", format!("status {status}, {json}"));
+        }
+        // And through another app's own host, as a page of that app posts
+        // it (a page may ask no other app's host itself).
+        let body = body_of(case);
+        let through = chain
+            .http(&HttpRequest {
+                host: "accounts.psibase.io".into(),
+                method: "POST".into(),
+                target: format!("/proxy/{}/graphql", Wrapper::SERVICE).into(),
+                contentType: body.contentType,
+                body: body.body,
+                headers: Vec::new(),
+            })
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let json: serde_json::Value =
+            serde_json::from_slice(&through.body).unwrap_or(serde_json::Value::Null);
+        if (through.status, &json) != (200, &expected.json) {
+            differs(
+                "/graphql through another app's host",
+                format!("status {}, {json}", through.status),
+            );
         }
 
         let compiled = node_compiles(chain, schema_bytes, case);
@@ -868,9 +890,11 @@ mod tests {
     /// THE FILE SAYS, with no name, no logo and no profile set and with
     /// all three set: the whole answer of `/graphql`, which the node
     /// gives by compiling the text against the schema this service
-    /// publishes; the request the node's compiler makes, byte for byte,
-    /// which is also the request psio's compiler makes; and the answer of
-    /// `/pql` to it, byte for byte, which reads back as the same JSON.
+    /// publishes, asked at this service's host and through another app's
+    /// host (`/proxy/`, as a page asks); the request the node's compiler
+    /// makes, byte for byte, which is also the request psio's compiler
+    /// makes; and the answer of `/pql` to it, byte for byte, which reads
+    /// back as the same JSON.
     /// Every case is asked before anything is judged, and all that differ
     /// are said together; what the answers SAY is judged before any byte
     /// is compared or written.
@@ -879,6 +903,7 @@ mod tests {
     /// answers a null where it answered a value, or a value where it
     /// answered a null; a text that is refused; a way of posting (the
     /// text as the body, or in a JSON object) that is no longer read; a
+    /// text answered at this service's host and not through another's; a
     /// request or an answer changed by one byte (a field moved in the
     /// root, a type widened); the two compilers of the tree apart.
     #[psibase::test_case(packages("Branding", "Merkle", "Ipfs"))]
