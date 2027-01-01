@@ -192,7 +192,7 @@
   "service": "auth-sig",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 696,
+  "line": 698,
   "symbol": "fn changed(",
   "before": 38,
   "calls": "\\bchanged\\("
@@ -201,7 +201,7 @@
   "service": "auth-sig",
   "what": "the event's declaration and its bit in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 132,
+  "line": 134,
   "symbol": "pub enum AuthSigUi {"
  },
  {
