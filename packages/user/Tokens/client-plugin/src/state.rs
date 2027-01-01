@@ -948,11 +948,15 @@ async fn watch_list() -> Result<Vec<u32>> {
 }
 
 /// THE NOTICE THAT STANDS FOR THE NOTICES THAT WERE NOT SAID: `n` of them,
-/// past the most of one block's events (`events::MAX_OF_A_KIND`). The
+/// past the most of one update's events (`events::MAX_OF_A_KIND`). The
 /// text of a notice like any other, with nothing before it: a notice is
-/// one text, and none has a title of its own.
+/// one text, and none has a title of its own. IT IS READ BY ITSELF: a
+/// client that shows one notice at a time shows this one, the last, and
+/// none of those before it; so it names what it counts and leans on no
+/// notice said before. (The count is of one update's events, which is not
+/// always a whole block's: the words name no block.)
 fn more_notices(n: usize) -> String {
-    format!("and {n} more in this block: the history has them")
+    format!("{n} more transfers: the history has them")
 }
 
 /// One subscription, from its query's answer to its end. Returns why it

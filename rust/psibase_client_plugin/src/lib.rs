@@ -145,8 +145,8 @@ const _: () = assert!(CONTRACT < CONTRACT_STREAMS);
 ///   asker withdrew. A module says which contract it is of in its
 ///   source, and there only.
 ///
-/// TAKEN, as before: a number above [`CONTRACT_STREAMS`]. No client built
-/// with this library knows one.
+/// TAKEN: a number above [`CONTRACT_STREAMS`]. No client built with this
+/// library knows one.
 #[doc(hidden)]
 pub const fn __said_contract(own: u32, in_its_place: Option<&str>) -> u32 {
     let Some(text) = in_its_place else {

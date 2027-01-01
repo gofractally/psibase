@@ -1791,7 +1791,7 @@ whether it was applied. Look at the token's activity before sending it again."
 (Steps 1 to 4: `packages/user/Tokens/client-plugin/tests/wallet.rs`, test
 `a_command_is_a_request_one_transaction_and_its_outcome`,
 `packages/user/Tokens/client-plugin/tests/wallet.rs:321`. Step 5: test
-`events_change_the_tables_and_say_so`, `packages/user/Tokens/client-plugin/tests/wallet.rs:177`.
+`events_change_the_tables_and_say_so`, `packages/user/Tokens/client-plugin/tests/wallet.rs:189`.
 The failures: test
 `an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_be_applied`,
 `packages/user/Tokens/client-plugin/tests/wallet.rs:3715`. The receipt's words:
@@ -1801,7 +1801,7 @@ Now bob sends alice 0.0250 of token 7, which alice has never accepted. The payme
 alice, 1, tag}`. Alice's view receives `notice` ("bob sent you ...: for you"), then a step with
 `history_changed`, `token_changed` (token 7 is new to the wallet), `balance_changed` (a line for
 token 7 with `accepted` false), `escrow_changed(7)` and `synced` (the order is that of
-`packages/user/Tokens/client-plugin/src/state.rs:644`). The view reads the waiting transfer:
+`packages/user/Tokens/client-plugin/src/state.rs:742`). The view reads the waiting transfer:
 
 ```
 waiting(page: {first: 10})
@@ -1829,7 +1829,7 @@ line now has the amount and `accepted` true), `escrow_changed(7)` and `synced`.
 `packages/user/Tokens/client-plugin/tests/wallet.rs:1101`: the two actions, then one. The
 receipt's words: `packages/user/Tokens/client-plugin/src/plugin.rs:1318`. The test does not assert
 the events of the two blocks; their order is read from
-`packages/user/Tokens/client-plugin/src/state.rs:644`.)
+`packages/user/Tokens/client-plugin/src/state.rs:742`.)
 
 **Example 2: a UI that stays current from the plugin's events.**
 
@@ -1851,10 +1851,10 @@ Then, on each event:
 |---|---|
 | `synced(block)` | `summary`, `home` |
 | `stale(reason)`, `answered(block, reason)` | `summary`, `home` (they say it is not live) |
-| `balance_changed(line)` | the token list; that token's `groups` if shown |
-| `many_balances_changed()` | the token list; `sub_accounts`; the `groups` of the token that is shown |
-| `escrow_changed(token)` | `waiting_rows`; `sub_accounts`; that token's `groups` |
-| `many_escrows_changed()` | `waiting_rows`; `sub_accounts`; the `groups` of the token that is shown |
+| `balance_changed(line)` | the token list; `accounts`; that token's `groups` if shown |
+| `many_balances_changed()` | the token list; `accounts`; the `groups` of the token that is shown |
+| `escrow_changed(token)` | `waiting_rows`; the token list; `accounts`; that token's `groups` if shown |
+| `many_escrows_changed()` | `waiting_rows`; the token list; `accounts`; the `groups` of the token that is shown |
 | `token_changed(token)` | nothing: replace the details held |
 | `many_tokens_changed()` | the token list; `token` for the token that is shown |
 | `history_changed(since, moves)` | the page of `activity` that is shown |
@@ -1866,10 +1866,13 @@ Then, on each event:
 | `notice(text)` | nothing |
 
 Three rules follow from the code. First, a view waits for `synced` before it treats a step as
-complete: `synced` is the last event of a step. Second, `groups` is read from the node and is not
-kept current, so the view asks it again on `balance_changed` or `escrow_changed` for that token
-and after its own commands. Third, a page read past the first hundred rows of a list is not kept
-current either; the view reads it again on `history_changed` or `escrow_changed`.
+complete: `synced` is the last event of a step about its block (only `liveness_changed` can
+follow it in the step, where the step changed the liveness's state). Second, `groups` is read
+from the node and is not kept current, so the view asks it again on `balance_changed` or
+`escrow_changed` for that token, on `many_balances_changed` or `many_escrows_changed` for the
+token that is shown, and after its own commands. Third, a page read past the first hundred rows
+of a list is not kept current either; the view reads it again on `history_changed`,
+`escrow_changed` or `many_escrows_changed`.
 
 A fourth rule is the plugin's own: one step says at most 64 single events of a kind
 (`events::MAX_OF_A_KIND`). Where more balances than that changed or went in one step, the step
@@ -1882,11 +1885,16 @@ old figures, and nothing tells it so.
 
 (The terminal view does exactly this: `packages/user/Tokens/cli-view/src/lib.rs`, `impl
 EventsHandler for View`. The events of a step and their order:
-`packages/user/Tokens/client-plugin/src/state.rs:644`. The first answer sends `token_changed`,
-`balance_changed`, `synced`: test `a_read_before_the_first_answer_waits_for_it`,
-`packages/user/Tokens/client-plugin/tests/wallet.rs:148`. A block with nothing for the user sends
-only `synced`: test `events_change_the_tables_and_say_so`,
-`packages/user/Tokens/client-plugin/tests/wallet.rs:177`.)
+`packages/user/Tokens/client-plugin/src/state.rs:742`. The first answer sends `token_changed`
+for each token and `balance_changed` for each line, then `synced`: test
+`a_read_before_the_first_answer_waits_for_it`,
+`packages/user/Tokens/client-plugin/tests/wallet.rs:160`. That is so up to 64 of each;
+the first answer of a wallet of more tokens or lines sends `many_tokens_changed` or
+`many_balances_changed` in their place: test
+`the_first_answer_says_each_token_and_each_balance_up_to_the_most_of_a_kind_and_one_event_a_kind_past_it`,
+`packages/user/Tokens/client-plugin/tests/wallet.rs:6903`. A block with nothing for the
+user sends only `synced`: test `events_change_the_tables_and_say_so`,
+`packages/user/Tokens/client-plugin/tests/wallet.rs:189`.)
 
 
 ## 4. Reference: public
@@ -5962,9 +5970,10 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2165`;
 The user's movements, newest first.
 
 Each row is one transfer of the service's history log that names the user (an entry that is
-no movement of funds is no row). What the user's own fuel was used for is left out. A
-transfer that waited is two movements, each with its own memo; for the one that ended it,
-`sent_memo` is what the sender said (the service answers it with the entry, as `waited`).
+no movement of funds is no row). Nothing is left out: what the billing service did with the
+user's fuel is a row as any other. A transfer that waited is two movements, each with its own
+memo; for the one that ended it, `sent_memo` is what the sender said (the service answers it
+with the entry, as `waited`).
 A row's cursor is the transfer's number in decimal digits. The page is read for the block the tables are at, so a view
 never shows a balance that has moved beside a history that has not.
 
@@ -8251,9 +8260,11 @@ something changed; most carry little, and the view reads again what it shows.
 one message of a block's events). The events of one step come in this order: `history_changed` (if
 the wallet took a movement that names the user); `token_changed` for each token that is new or
 changed; `balance_changed` for each line that is new or changed, then for each line that is gone;
-`escrow_changed` for each token whose waiting transfers or held rows changed; and `synced(block)`
-last. A `notice` for a block is sent before that step: at most 64 of them, and then one that
-counts the rest. A step that changes nothing sends only `synced`.
+`escrow_changed` for each token whose waiting transfers or held rows changed; and `synced(block)`,
+the last event of the step about its block. Where the step changed the liveness's state,
+`liveness_changed` follows `synced`. The `notice`s of the events a step applies are sent before
+that step: at most 64 of them, and then one that counts the rest. A step that changes nothing
+sends only `synced`.
 
 **The most of a step.** A step says at most 64 single events of a kind (`events::MAX_OF_A_KIND`,
 `packages/user/Tokens/client-plugin/api/src/lib.rs`). Where the details of more than 64 tokens
@@ -8269,10 +8280,15 @@ number for one view at a time, and an event that is not carried is not sent agai
 that figure, because they are sent before the step: the `notice`s of the events the step applies,
 at most 64 and then one that counts the rest (65); and the `issued_changed` for a token the user
 created and the one for a token that was removed. With those, what is sent for one message of a
-block's events is at most 263 events (`events::MOST_OF_AN_UPDATE`: 65 + 2 + 196). The code gives no order for `issued_changed`, `request_changed`, `permission_changed`,
-`decisions_changed` and `liveness_changed` relative to these, except that `liveness_changed`, when
-a step causes it, follows that step's `synced`. A node may send a block's events in several
-messages; each message is one step.
+block's events is at most 263 events (`events::MOST_OF_AN_UPDATE`: 65 + 2 + 196). Not counted in
+either figure, because it is sent after the step and apart from it: the `issued_changed` of the
+node's read of the tokens the user issues. That read is a task of its own, started after each
+answer of the wallet's query and again after such a read that failed or was answered from before
+its block; it sends `issued_changed` once where it changed the list. The code gives no order for
+`issued_changed`, `request_changed`, `permission_changed`, `decisions_changed` and
+`liveness_changed` relative to these, except that `liveness_changed`, when a step causes it,
+follows that step's `synced`. A node may send a block's events in several messages; each message
+is one step.
 
 | Event | Means | A view should |
 |---|---|---|
@@ -8306,11 +8322,12 @@ of the step was told before it.
 - Fields: `block` the block the tables are current as of.
 - A view should: read `summary` (and `home`) again and redraw; it may now trust rows it read after
   the events of this step.
-- Ordering: last of its step.
+- Ordering: last of its step; only `liveness_changed` follows it there, where the step changed
+  the liveness's state.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3009`;
-`packages/user/Tokens/client-plugin/src/state.rs:644`; test
-`packages/user/Tokens/client-plugin/tests/wallet.rs:177`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4051`;
+`packages/user/Tokens/client-plugin/src/state.rs:886`; test `events_change_the_tables_and_say_so`,
+`packages/user/Tokens/client-plugin/tests/wallet.rs:189`
 
 ##### `stale` (plugin event)
 
@@ -8358,16 +8375,18 @@ One of the user's lines appeared, changed or went.
 
 Emitted in a step for each line of `balances` that is new or different: the amount to spend, the
 totals held for the user or by the user, the arrival setting, frozen, accepted. For a line that is
-gone the event carries the line with all three amounts "0".
+gone the event carries the line with all three amounts "0". That is so for up to 64 lines of a
+step (`events::MAX_OF_A_KIND`, changed and gone counted together): in a step of more, none is
+sent and `many_balances_changed` is, once.
 
 - Fields: `balance` the line as it is now, with its token's details.
 - A view should: replace the line for `balance.token.id`, or drop it where all three amounts are
   zero; ask `groups` again if it shows that token's screen.
 - Ordering: after the step's `token_changed`, before its `escrow_changed`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3017`;
-`packages/user/Tokens/client-plugin/src/state.rs:644`; test
-`packages/user/Tokens/client-plugin/tests/wallet.rs:177`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4059`;
+`packages/user/Tokens/client-plugin/src/state.rs:850`; test `events_change_the_tables_and_say_so`,
+`packages/user/Tokens/client-plugin/tests/wallet.rs:189`
 
 ##### `many_balances_changed` (plugin event)
 
@@ -8387,11 +8406,11 @@ counted together). No `balance_changed` is sent in that step. Up to 64, each lin
 - Ordering: where the step's `balance_changed` events would be: after its `token_changed`, before
   its `escrow_changed`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4053`;
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4065`;
 `packages/user/Tokens/client-plugin/src/state.rs:847`; tests
-`more_balances_than_the_most_in_one_block_are_one_event_and_the_other_kinds_are_said_as_before`
+`more_balances_than_the_most_in_one_block_are_one_event_and_the_other_kinds_are_said_one_by_one`
 and `lines_that_went_are_counted_with_lines_that_changed`,
-`packages/user/Tokens/client-plugin/tests/wallet.rs:6955`, `:7014`
+`packages/user/Tokens/client-plugin/tests/wallet.rs:6955`, `:7015`
 
 ##### `escrow_changed` (plugin event)
 
@@ -8399,9 +8418,10 @@ and `lines_that_went_are_counted_with_lines_that_changed`,
 
 A waiting transfer or an escrow of this token appeared, changed or went.
 
-Emitted in a step once for each token whose rows of `waiting` or `held_for_me` changed. Also
-emitted by `accept_all`, outside a step: when it marks rows as `settling`, and when it takes the
-marks off because the transaction was not applied.
+Emitted in a step once for each token whose rows of `waiting` or `held_for_me` changed, for up to
+64 tokens of a step (`events::MAX_OF_A_KIND`): in a step of more, none is sent and
+`many_escrows_changed` is, once. Also emitted by `accept_all`, outside a step: when it marks rows
+as `settling`, and when it takes the marks off because the transaction was not applied.
 
 - Fields: `token_id` the number of the token in which an escrow or waiting transfer of the user
   changed. The event does not say which row.
@@ -8409,9 +8429,9 @@ marks off because the transaction was not applied.
   token's screen, `groups` again.
 - Ordering: in a step, after `balance_changed` and before `synced`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3023`;
-`packages/user/Tokens/client-plugin/src/state.rs:644`;
-`packages/user/Tokens/client-plugin/src/state.rs:1246`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4071`;
+`packages/user/Tokens/client-plugin/src/state.rs:873`;
+`packages/user/Tokens/client-plugin/src/state.rs:1456`
 
 ##### `many_escrows_changed` (plugin event)
 
@@ -8422,7 +8442,8 @@ Waiting transfers or escrows of more than 64 tokens appeared, changed or went in
 Emitted once in a step in which the rows of `waiting` or `held_for_me` changed for more tokens
 than the most of a kind (64, `events::MAX_OF_A_KIND`). No `escrow_changed` is sent in that step.
 Up to 64 tokens, each is sent as `escrow_changed` and this event is not. (`accept_all`, outside a
-step, sends `escrow_changed` for each token of its rows as before.)
+step, sends `escrow_changed` for each token of its rows, whatever their number: its rows are of
+one page, at most 100.)
 
 - Fields: none. The event names no token.
 - A view should: read `waiting` (or `waiting_rows`), `held_for_me`, `sub_accounts` and, for the
@@ -8430,10 +8451,10 @@ step, sends `escrow_changed` for each token of its rows as before.)
 - Ordering: where the step's `escrow_changed` events would be: after its balances, before
   `synced`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4065`;
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4077`;
 `packages/user/Tokens/client-plugin/src/state.rs:870`; test
 `escrows_of_more_tokens_than_the_most_in_one_block_are_one_event`,
-`packages/user/Tokens/client-plugin/tests/wallet.rs:7047`
+`packages/user/Tokens/client-plugin/tests/wallet.rs:7048`
 
 ##### `token_changed` (plugin event)
 
@@ -8442,15 +8463,16 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4065`;
 The details of a token the wallet mentions appeared or changed.
 
 Emitted in a step for each token whose details are new to the tables or different: totals (after a
-mint or a burn), name, icon, a setting, the proxies, cancelled. No event is sent for a token
-that leaves the tables.
+mint or a burn), name, icon, a setting, the proxies, cancelled. That is so for up to 64 tokens of
+a step (`events::MAX_OF_A_KIND`): in a step of more, none is sent and `many_tokens_changed` is,
+once. No event is sent for a token that leaves the tables.
 
 - Fields: `token` the details as they are now.
 - A view should: replace what it holds of that token.
 - Ordering: after the step's `history_changed`, before its `balance_changed`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3027`;
-`packages/user/Tokens/client-plugin/src/state.rs:644`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4081`;
+`packages/user/Tokens/client-plugin/src/state.rs:841`
 
 ##### `many_tokens_changed` (plugin event)
 
@@ -8469,7 +8491,7 @@ as `token_changed` and this event is not.
 - Ordering: where the step's `token_changed` events would be: after its `history_changed`, before
   its balances.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4075`;
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4087`;
 `packages/user/Tokens/client-plugin/src/state.rs:838`; test
 `the_first_answer_says_each_token_and_each_balance_up_to_the_most_of_a_kind_and_one_event_a_kind_past_it`,
 `packages/user/Tokens/client-plugin/tests/wallet.rs:6903`
@@ -8513,7 +8535,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3035`;
 `packages/user/Tokens/client-plugin/src/state.rs:1445`;
 `packages/user/Tokens/client-plugin/src/state.rs:1427`;
 `packages/user/Tokens/client-plugin/src/state.rs:1327`;
-`packages/user/Tokens/client-plugin/src/state.rs:644`
+`packages/user/Tokens/client-plugin/src/state.rs:742`
 
 ##### `history_changed` (plugin event)
 
@@ -8530,7 +8552,7 @@ answer. A change of a figure alone (a setting, a freeze) does not send it.
 - Ordering: first of its step.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3041`;
-`packages/user/Tokens/client-plugin/src/state.rs:644`; test
+`packages/user/Tokens/client-plugin/src/state.rs:742`; test
 `packages/user/Tokens/client-plugin/tests/wallet.rs:280`
 
 ##### `permission_changed` (plugin event)
@@ -8577,7 +8599,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3048`;
 
 Something the user would want to know of even when the wallet is not in front.
 
-Emitted for a block's events before they are applied, only for what somebody else did that
+Emitted for the events of a step before they are applied, only for what somebody else did that
 concerns the user: a payment sent to the user that waits ("bob sent you 5.0000 psi"), a payment
 received ("You received 2.5000 psi from bob"), a payment of the user's accepted ("carol accepted
 1.0000 psi"), a custodian holding more for the user or taking from what it held, and the issuer
@@ -8586,20 +8608,22 @@ taking from an address of the user's. Where the movement has a memo the text is 
 
 At most 64 notices (`events::MAX_OF_A_KIND`) are sent for one message of a block's events, in the
 order the events have. Where the events gave more, one more `notice` follows them and counts
-those that were not sent: "and 586 more in this block: the history has them". Every notice is of
-a transfer the user is a party of, and `history` lists each of those.
+those that were not sent: "586 more transfers: the history has them". That one is written to be
+read by itself, because a client may keep only the newest notice (the terminal's frame does), and
+it names no block, because the count is of one message's events and a block's events may come in
+several. Every notice is of a transfer the user is a party of, and `history` lists each of those.
 
 - Fields: `text` the sentence.
 - A view should: nothing; the host shows it on its frame when the wallet is in the background. It
   changes nothing a view shows.
-- Ordering: before the step that applies the same block's events.
+- Ordering: before the step that applies the same events.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4114`;
-`packages/user/Tokens/client-plugin/src/state.rs:1038`;
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4129`;
+`packages/user/Tokens/client-plugin/src/state.rs:1042`;
 `packages/user/Tokens/plugin/src/logic.rs:2032`; tests
 `events_change_the_tables_and_say_so` and
 `the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest`,
-`packages/user/Tokens/client-plugin/tests/wallet.rs:189`, `:7190`
+`packages/user/Tokens/client-plugin/tests/wallet.rs:189`, `:7192`
 
 ##### `liveness_changed` (plugin event)
 
@@ -12362,10 +12386,10 @@ above; where a chapter says "not established", the point is listed here.
 - The exact events of the blocks in which a waiting payment arrives and is accepted. The test of
   the first payment (`packages/user/Tokens/client-plugin/tests/wallet.rs:1101`) asserts the
   actions and not the events; the order given is read from
-  `packages/user/Tokens/client-plugin/src/state.rs:644`.
+  `packages/user/Tokens/client-plugin/src/state.rs:742`.
 - For commands other than `send`, `accept`, `decline`, `cancel` and `accept_all`, the entries
   above say which events "then" follow from the block. Those lists are read from how
-  `packages/user/Tokens/client-plugin/src/state.rs:644` compares the tables, and from the
+  `packages/user/Tokens/client-plugin/src/state.rs:742` compares the tables, and from the
   service's summary of who is sent which event; no test that was read asserts them for each
   command (for example for `allow_holder`, `set_offer`, `freeze`, `set_order`, `sweep`). Where an
   entry says "the block's events" and no more, the events were not established.

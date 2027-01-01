@@ -6952,7 +6952,8 @@ fn the_first_answer_says_each_token_and_each_balance_up_to_the_most_of_a_kind_an
 }
 
 #[test]
-fn more_balances_than_the_most_in_one_block_are_one_event_and_the_other_kinds_are_said_as_before() {
+fn more_balances_than_the_most_in_one_block_are_one_event_and_the_other_kinds_are_said_one_by_one()
+{
     let subscription = start();
     answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
     let counts = |out: &[Envelope]| {
@@ -6973,7 +6974,7 @@ fn more_balances_than_the_most_in_one_block_are_one_event_and_the_other_kinds_ar
     assert_eq!(counts(&out), [MOST as usize, 0, 2, 0]);
 
     // In one token more: ONE event for the balances and no line; the two
-    // tokens are said one by one as before, each kind in its place.
+    // tokens are said one by one, each kind in its place.
     let mut events: Vec<Event> = (1..=MOST + 1)
         .map(|token| paid(token, 1000 + token as u64))
         .collect();
@@ -7073,7 +7074,7 @@ fn escrows_of_more_tokens_than_the_most_in_one_block_are_one_event() {
 
     // In one more: the one event, and no token's own. (The balances are
     // one more than the most too; the token whose setting changed is said
-    // as before.)
+    // by itself.)
     let subscription = start();
     answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
     let mut events = sent_to_wait(MOST + 1);
@@ -7179,13 +7180,14 @@ fn written(units: u64) -> String {
     format!("{}.{:04}", units / 10_000, units % 10_000)
 }
 
-/// THE NOTICES OF ONE BLOCK'S EVENTS HAVE THE MOST OF A KIND TOO: that
+/// THE NOTICES OF ONE UPDATE'S EVENTS HAVE THE MOST OF A KIND TOO: that
 /// many are said, in the order the events have, and where the events
-/// gave more ONE more notice counts those that were not said. They come
-/// before the step, whose own events follow them as before. (The fault
-/// this catches: a notice for each of a block's payments however many,
-/// so that whoever carries the events to a view carries those and not
-/// the step's `synced`.)
+/// gave more ONE more notice counts those that were not said, in words
+/// that are read by themselves. They come before the step: every event
+/// of the step follows the last notice. (The fault this catches: a
+/// notice for each of a block's payments however many, so that whoever
+/// carries the events to a view carries those and not the step's
+/// `synced`.)
 #[test]
 fn the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest() {
     // bob pays alice: the payment k is k units, in the token `token(k)`.
@@ -7206,7 +7208,7 @@ fn the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest()
     };
 
     // Exactly the most, one in each of as many tokens: each is said, and
-    // no notice counts anything. Then the step: each line, as before.
+    // no notice counts anything. Then the step: each line by itself.
     fresh(|| {
         let subscription = start();
         answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
@@ -7227,7 +7229,7 @@ fn the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest()
         answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
         let out = block(subscription, 41, payments(most + 1, &|k| k as u32));
         let mut said: Vec<String> = (1..=most).map(|k| told(k, k as u32)).collect();
-        said.push("and 1 more in this block: the history has them".to_string());
+        said.push("1 more transfers: the history has them".to_string());
         assert_eq!(notices_said(&out), said);
         assert_eq!(
             after(&out, MOST as usize + 1),
@@ -7245,12 +7247,12 @@ fn the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest()
     let out = block(subscription, 41, payments(10 * tokens, &token));
     let mut said: Vec<String> = (1..=most).map(|k| told(k, token(k))).collect();
     said.push(format!(
-        "and {} more in this block: the history has them",
+        "{} more transfers: the history has them",
         10 * tokens - most
     ));
     assert_eq!(
         said.last().unwrap(),
-        "and 586 more in this block: the history has them"
+        "586 more transfers: the history has them"
     );
     assert_eq!(notices_said(&out), said);
     assert_eq!(
@@ -7273,11 +7275,11 @@ fn the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest()
 }
 
 /// THE MOST OF A STEP IS FAR UNDER WHAT IS CARRIED TO ONE VIEW AT A TIME.
-/// The broker of the contract line begins at most 4096 messages for one
-/// address in one pass (its `broker::MAX_IN_A_PASS`) and does not deliver
-/// one more notification. That figure is in no file of this tree: it is
-/// written here, and where the two trees are one this constant is that
-/// one's name.
+/// What this test needs is the number of messages a broker begins for
+/// one view before it drops a notification. `psibase_broker` names no
+/// such number, so the figure stands here as a constant of this test:
+/// 4096. A broker that names its own gives this test the name to put in
+/// the literal's place.
 ///
 /// AND SO IS THE MOST OF ONE UPDATE: the step with what is said before it
 /// for the same events (the notices, at most the most of a kind and one
@@ -7347,7 +7349,7 @@ fn the_most_one_step_says_is_far_under_what_is_carried_to_one_view_at_a_time() {
         .all(|event| *event == "notice"));
     assert_eq!(
         notices.last().unwrap(),
-        &format!("and {MOST} more in this block: the history has them")
+        &format!("{MOST} more transfers: the history has them")
     );
     assert_eq!(said(&out) - notices.len(), 3 * MOST as usize + 3);
     assert!(said(&out) - notices.len() <= most);
