@@ -14,7 +14,7 @@
 #![allow(non_snake_case)]
 
 use crate::tables::tables::*;
-use crate::tests::{all_accept, refused, store_file};
+use crate::tests::{a_stand_in_bills, all_accept, refused, store_file};
 use crate::{Address, Wrapper};
 use crate::{Kind, Proxies, Terms, TokenSettings, TransferFlags};
 use psibase::services::token_types::Precision;
@@ -607,6 +607,8 @@ fn a_tokens_halves_are_two_other_tokens_and_no_transfer_touches_the_display_data
         kind: Kind(tokens_core::kind::FIRST_FREE),
         tag: crate::Tag::NONE,
     };
+    // Only a service that bills is told what a transaction stored.
+    a_stand_in_bills(&chain);
     // THE TRANSFERS MEASURED: a payment between two own balances that
     // both exist, a deposit with a keeper and a withdrawal from it. What
     // each stored, net, in billed bytes, and the rows of the token's

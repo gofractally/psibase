@@ -6,7 +6,9 @@
 #![allow(non_snake_case)]
 
 use crate::tables::tables::*;
-use crate::tests::{all_accept, digits, flat, pending_rows, push_together, LogRows, MOVES};
+use crate::tests::{
+    a_stand_in_bills, all_accept, digits, flat, pending_rows, push_together, LogRows, MOVES,
+};
 use crate::{Address, Kind, Seq, Tag, Terms, TokenSettings, TransferFlags, Wrapper};
 use psibase::services::token_types::Precision;
 use psibase::*;
@@ -1328,6 +1330,8 @@ fn a_linked_rows_transfers_are_read_by_counterparty_newest_first_and_cost_this(
             );
         }
     }
+    // Only a service that bills is told what a transaction stored.
+    a_stand_in_bills(&chain);
     let billed = |result: ChainResult<Seq>| -> (Seq, i64) {
         let seq = result.get().unwrap();
         let stored = result.trace.storage_settled().expect("settled").user;

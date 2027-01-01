@@ -4036,6 +4036,8 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
         kind: Kind(kind::FIRST_FREE),
         tag: Tag::NONE,
     };
+    // Only a service that bills is told what a transaction stored.
+    a_stand_in_bills(&chain);
     // What each transaction stored, net, in billed bytes, as it was
     // settled (gofractally/psibase#2437; a row is billed by the node's
     // curve over its key and value, gofractally/psibase#2509; and there
@@ -6703,6 +6705,26 @@ const _: () = {
     assert!(psibase::method_raw!("canPushTransaction") == 326819000312659968);
 };
 
+pub(crate) fn a_stand_in_bills(chain: &Chain) -> AccountNumber {
+    use psibase::services::transact;
+    let biller = account!("biller");
+    chain.deploy_service(biller, &BILLING_STAND_IN).unwrap();
+    chain
+        .propose::<transact::Wrapper>(psibase::tester::PRODUCER_ACCOUNT, transact::SERVICE)
+        .setBillingService(biller)
+        .get()
+        .unwrap();
+    assert_eq!(
+        transact::Wrapper::push(chain)
+            .getBillingService()
+            .get()
+            .unwrap(),
+        biller,
+        "`transact` was told who bills"
+    );
+    biller
+}
+
 /// THE ACCOUNT `transact` NAMES IS ANSWERED, AND NO COPY OF THE SETTING
 /// IS KEPT. `transact` is told that an account of this test's bills (it
 /// holds the stand-in above; told by a transaction the producer stages as
@@ -6717,12 +6739,7 @@ fn the_query_side_answers_the_account_transact_names_and_follows_a_change(
 ) -> Result<(), psibase::Error> {
     use psibase::services::transact;
     let producer = psibase::tester::PRODUCER_ACCOUNT;
-    let biller = account!("biller");
-    chain.deploy_service(biller, &BILLING_STAND_IN)?;
-    chain
-        .propose::<transact::Wrapper>(producer, transact::SERVICE)
-        .setBillingService(biller)
-        .get()?;
+    let biller = a_stand_in_bills(&chain);
     let named = transact::Wrapper::push(&chain).getBillingService().get()?;
     assert_eq!(named, biller, "`transact` was told who bills");
     assert_eq!(
