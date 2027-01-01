@@ -4,7 +4,9 @@
 usage: psif-section.py SOURCE_DIR CARGO_PSIBASE PSITEST PSIF WORK_DIR [--only NAME]...
 
 Builds each service of the table below into WORK_DIR/target with CARGO_PSIBASE
-(and PSITEST as its tester), and holds each module to this:
+(and PSITEST as its tester), and holds each module to this. A module an
+earlier run left there is removed first: CARGO_PSIBASE keeps a module whose
+library has not changed, and this run is to read what this CARGO_PSIBASE makes.
 
   - its custom sections are service.psif, then table.psif and query.pqls
     where it has them, and no other; they are its last sections;
@@ -26,6 +28,10 @@ Builds each service of the table below into WORK_DIR/target with CARGO_PSIBASE
     tables of table.psif joined to it, <name>.ui-events.json is the UI events
     of service.psif, and <name>.query.graphql defines every type the text of
     query.pqls defines.
+
+The first module built is then written back without its sections, as a
+CARGO_PSIBASE that placed none left it, beside everything else its build left:
+the next build must make it again, the same bytes as before.
 
 Then one line for each module (its size, each section's size) and the count
 of modules that carry their interface.
@@ -278,21 +284,25 @@ def main(arguments):
     os.makedirs(started, exist_ok=True)
     env = dict(os.environ, CARGO_NET_OFFLINE='true')
 
-    failed = 0
-    lines = []
-    rows = [row for row in TABLE if not only or row[0] in only]
-    for name, what, manifest, package, made in rows:
+    def built(name, manifest, package, path, again=False):
         command = [builder, 'build', '--manifest-path', os.path.join(top, manifest),
                    '--target-dir', target, '--psitest', tester]
         if package:
             command += ['-p', package]
-        log = os.path.join(work, name + '.log')
-        with open(log, 'wb') as out:
-            built = subprocess.run(command, cwd=started, env=env, stdout=out,
-                                   stderr=subprocess.STDOUT)
+        with open(os.path.join(work, name + '.log'), 'ab' if again else 'wb') as out:
+            ended = subprocess.run(command, cwd=started, env=env, stdout=out,
+                                   stderr=subprocess.STDOUT).returncode
+        return ended == 0 and os.path.isfile(path)
+
+    failed = 0
+    lines = []
+    rows = [row for row in TABLE if not only or row[0] in only]
+    for name, what, manifest, package, made in rows:
         path = os.path.join(target, MADE, made)
-        if built.returncode != 0 or not os.path.isfile(path):
-            say('%s: NOT BUILT (%s)' % (name, log))
+        if os.path.isfile(path):
+            os.remove(path)
+        if not built(name, manifest, package, path):
+            say('%s: NOT BUILT (%s)' % (name, os.path.join(work, name + '.log')))
             failed += 1
             continue
         module = read(path)
@@ -301,6 +311,13 @@ def main(arguments):
             texts, graphql = through_the_tool(psif, path, parts, os.path.join(work, name),
                                               started)
             has, query_text, words = beside(texts, graphql, path[:-len('.wasm')])
+            if name == rows[0][0]:
+                first = min(begin for kind, _, begin, _ in sections(module) if kind == 0)
+                with open(path, 'wb') as file:
+                    file.write(module[:first])
+                if not built(name, manifest, package, path, again=True) or read(path) != module:
+                    raise Wrong('left without its sections where its build leaves it, the '
+                                'module was not made again as it was')
         except (Wrong, IndexError, KeyError, ValueError) as error:
             failed += 1
             say('%s: FAILED\n    %s' % (name, error))

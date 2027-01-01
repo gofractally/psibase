@@ -1599,6 +1599,7 @@ async fn build_service(
         && ui_events_file.exists()
         && query_file.exists()
         && fs::read_to_string(&made_from).is_ok_and(|recorded| recorded == record)
+        && carries_an_interface(output_file)
     {
         return Ok(());
     }
@@ -1693,6 +1694,10 @@ async fn build_service(
     fs::write(&made_from, record)
         .with_context(|| format!("Failed to write {}", made_from.display()))?;
     Ok(())
+}
+
+fn carries_an_interface(module: &Path) -> bool {
+    fs::read(module).is_ok_and(|module| ModuleInterface::from_module(&module).is_ok())
 }
 
 // Keep in sync with the file `service/src/lib.rs` includes.
@@ -2600,6 +2605,21 @@ mod tests {
             module.extend(custom(name, contents));
         }
         module
+    }
+
+    #[test]
+    fn a_module_made_without_its_interface_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("service.wasm");
+        let service = psio::wasm_section::framed(&printed_by("example").service);
+
+        fs::write(&file, module_with(&[("service.psif", &service)])).unwrap();
+        assert!(carries_an_interface(&file));
+        fs::write(&file, module_with(&[("name", b"x")])).unwrap();
+        assert!(!carries_an_interface(&file));
+        fs::write(&file, module_with(&[("service.psif", b"not a frame")])).unwrap();
+        assert!(!carries_an_interface(&file));
+        assert!(!carries_an_interface(&dir.path().join("none.wasm")));
     }
 
     #[test]
