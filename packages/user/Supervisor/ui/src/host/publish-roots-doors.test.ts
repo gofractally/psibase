@@ -940,7 +940,8 @@ describe("the push of a Remove: what the node's answer says of the transaction (
      * number, four bytes. `trxId`: the empty string where the node knows no transaction.
      */
     const refusal = (cause: "service" | "node", text: string, bytes: string, trxId = "") => ({ cause, error: { trxId, actionIndex: null, service: null, method: null, bytes }, text });
-    const hexOf = (words: string) => Array.from(new TextEncoder().encode(words), (b) => b.toString(16).padStart(2, "0")).join("");
+    /** A service's words as the object's `bytes` carries them: the hex of their UTF-8. (`hexOf`, at the head of this file, is of bytes.) */
+    const hexOfWords = (words: string) => hexOf(new TextEncoder().encode(words));
 
     const REFUSED: [string, Answer, string][] = [
         ["status 200: the trial failed, and nothing is queued (`trial_failed`)", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: no fuel" }), "chain: the trial failed: no fuel"],
@@ -948,13 +949,18 @@ describe("the push of a Remove: what the node's answer says of the transaction (
         ["status 200: its time passed, and it is in no block (`expired`)", json({ level: "block", outcome: "expired", error: "the transaction expired" }), "chain: the transaction expired"],
         [
             "status 500 and the refusal object, a service its cause and `trxId` the empty string: the push refused in its first look, in the object's `text`",
-            json(refusal("service", "transaction has expired", hexOf("transaction has expired")), 500),
+            json(refusal("service", "transaction has expired", hexOfWords("transaction has expired")), 500),
             "chain: transaction has expired",
         ],
         [
             "status 500 and the refusal object, a service its cause, with the transaction's id: the push service's own refusal",
-            json(refusal("service", "proofs and claims must have same size", hexOf("proofs and claims must have same size"), "ab".repeat(32)), 500),
+            json(refusal("service", "proofs and claims must have same size", hexOfWords("proofs and claims must have same size"), "ab".repeat(32)), 500),
             "chain: proofs and claims must have same size",
+        ],
+        [
+            "status 500 and a service's refusal object WITH NO WORDS (`text` the empty string: a service that aborts with none): refused all the same, in the sentence the one place that reads the object has for it",
+            json(refusal("service", "", ""), 500),
+            "chain: The transaction was refused.",
         ],
     ];
     it.each(REFUSED)("THE NODE REFUSED (%s): a failure like any other, in the node's words", async (_which, answer, told) => {
@@ -973,7 +979,7 @@ describe("the push of a Remove: what the node's answer says of the transaction (
         ["status 500 and the refusal object, THE NODE its cause (a run stopped at its time limit), in the object's `text`", json(refusal("node", "transaction timed out", "01000000"), 500), "chain: transaction timed out"],
         [
             "status 500 and a service's refusal object whose words say the transaction is in the chain already (a body the node sends with status 200 only)",
-            json(refusal("service", "duplicate transaction", hexOf("duplicate transaction")), 500),
+            json(refusal("service", "duplicate transaction", hexOfWords("duplicate transaction")), 500),
             "chain: duplicate transaction",
         ],
         ["status 500 and JSON that is not the refusal object (it names no cause), its `error` an object: no words are made of that member", json({ error: { trxId: "" }, text: "transaction has expired" }, 500), "chain: the node answered 500"],
