@@ -507,6 +507,8 @@ function(psibase_package)
         endif()
     endforeach()
     add_custom_target(${package_target} ALL DEPENDS ${_OUTPUT})
+    # Every package file a configure run declares is named in this property.
+    set_property(GLOBAL APPEND PROPERTY PSIBASE_DECLARED_PACKAGE_FILES ${_OUTPUT})
     # For a test that packs the package again (sdk/test/test_pack_psi.py).
     set_target_properties(${package_target} PROPERTIES
         PSIBASE_PACKAGE_FILE "${_OUTPUT}"
@@ -655,6 +657,7 @@ set(DATA [[${data}]])
     )
     add_custom_target(${TARGET_NAME}_ext DEPENDS ${stamp})
     add_custom_target(${TARGET_NAME} ALL DEPENDS ${stamp} cargo-psibase)
+    set_property(GLOBAL APPEND PROPERTY PSIBASE_DECLARED_PACKAGE_FILES ${ARG_OUTPUT})
 endfunction()
 
 # The files under DIR that a build of the crate there can read: everything

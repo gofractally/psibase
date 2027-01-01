@@ -1099,6 +1099,9 @@ include(libraries/psibase/sdk/pack_service.cmake)
 set(SERVICE_DIR ${CMAKE_CURRENT_BINARY_DIR}/share/psibase/packages)
 # A package that left the tree leaves its .psi in an older build folder: removed here, by name.
 include(cmake/RetiredPackages.cmake)
+# Read by the ctest entry client-state-audit (rust/CMakeLists.txt), which names the same path.
+include(cmake/DeclaredPackages.cmake)
+cmake_language(DEFER CALL psibase_write_declared_packages ${SERVICE_DIR} ${CMAKE_BINARY_DIR}/declared-packages.txt)
 
 set(PSIBASE_VERSION 0.29)
 
@@ -2748,6 +2751,7 @@ function(write_package_index target dir reserve)
     if (reserve)
         set(extra-commands COMMAND ${CMAKE_CURRENT_BINARY_DIR}/rust/release/reserved-names -o ${dir}/ReservedNames.psi --name ReservedNames --version ${PSIBASE_VERSION}.0 --names ${CMAKE_CURRENT_SOURCE_DIR}/rust/reserved-names/generic-names.txt ${package-files})
         set(extra-packages ReservedNames)
+        set_property(GLOBAL APPEND PROPERTY PSIBASE_DECLARED_PACKAGE_FILES ${dir}/ReservedNames.psi)
         list(APPEND deps reserved-names ${CMAKE_CURRENT_BINARY_DIR}/rust/release/reserved-names ${CMAKE_CURRENT_SOURCE_DIR}/rust/reserved-names/generic-names.txt)
     endif()
     add_custom_command(
