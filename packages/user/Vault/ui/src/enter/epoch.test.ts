@@ -36,6 +36,30 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
+/** `other` runs, once, right before the `nth` read of the cookies from now on (the jar's `reads`), or right before the `nth` write (its `writes`). Asked afterwards: whether it ran. */
+const rightBefore = (hook: "reads" | "writes", nth: number, other: () => void) => {
+    let seen = 0;
+    let ran = false;
+    jar[hook] = () => {
+        if (++seen !== nth) return;
+        jar[hook] = undefined;
+        other();
+        ran = true;
+    };
+    return () => {
+        jar[hook] = undefined;
+        return ran;
+    };
+};
+/** How `run` ended: what it answered, or the words it failed with. */
+const ending = (run: () => unknown): unknown => {
+    try {
+        return run();
+    } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+    }
+};
+
 describe("WHERE ALICE HAS NO EPOCH, THE WRITER THAT COMES NEXT BEGINS IT AT THE DEVICE'S CLOCK", () => {
     it("HER PRESENT EPOCH IS ASKED (`presentEpoch`): it is the clock's seconds since the first day of 2026, an even number; the cookie's text is that number, and it is read back", () => {
         const before = jar.names();
@@ -146,40 +170,16 @@ describe("WHAT IS READ AS AN EPOCH: one to ten digits, and no more than 32 bits 
 });
 
 describe("TWO DOCUMENTS WRITE ALICE'S EPOCH AT ONCE: another document's writer runs whole right before a read of this one's (the jar's `reads`)", () => {
-    /** `other` runs, once, right before the `nth` read of the cookies from now on. Asked afterwards: whether it ran. */
-    const rightBeforeRead = (nth: number, other: () => void) => {
-        let seen = 0;
-        let ran = false;
-        jar.reads = () => {
-            if (++seen !== nth) return;
-            jar.reads = undefined;
-            other();
-            ran = true;
-        };
-        return () => {
-            jar.reads = undefined;
-            return ran;
-        };
-    };
-    /** How `run` ended: what it answered, or the words it failed with. */
-    const ending = (run: () => unknown): unknown => {
-        try {
-            return run();
-        } catch (e) {
-            return e instanceof Error ? e.message : String(e);
-        }
-    };
-
     it("SHE HAS NONE, AND SHE IS SIGNED OUT ELSEWHERE BETWEEN AN ASKING'S WRITE AND ITS READ BACK: the asking fails (what it wrote is not what is there), and the raise's odd number stays", () => {
         // (An asking reads, writes, and reads back: the second read is the read back.)
-        const ran = rightBeforeRead(2, () => void raiseEpoch("alice"));
+        const ran = rightBefore("reads", 2, () => void raiseEpoch("alice"));
         const ended = ending(() => presentEpoch("alice"));
         expect({ ran: ran(), ended, text: jar.value(EPOCH) }).toEqual({ ran: true, ended: NOT_KEPT, text: String(RAISED_FIRST) });
     });
 
     it("SHE HAS NONE, AND ANOTHER DOCUMENT ASKS HER EPOCH BETWEEN AN ASKING'S WRITE AND ITS READ BACK, the clock having moved on two seconds: both answer the one number, the one the first asking began", () => {
         let others: unknown;
-        const ran = rightBeforeRead(2, () => {
+        const ran = rightBefore("reads", 2, () => {
             clock(CLOCK_MS + 2000);
             others = presentEpoch("alice");
         });
@@ -191,8 +191,88 @@ describe("TWO DOCUMENTS WRITE ALICE'S EPOCH AT ONCE: another document's writer r
         presentEpoch("alice");
         let others: unknown;
         // (A raise reads the hold secrets, reads the epoch, writes, and reads the epoch back: the third read.)
-        const ran = rightBeforeRead(3, () => void (others = raiseEpoch("alice")));
+        const ran = rightBefore("reads", 3, () => void (others = raiseEpoch("alice")));
         const ended = raiseEpoch("alice");
         expect({ ran: ran(), ended, others, text: jar.value(EPOCH) }).toEqual({ ran: true, ended: true, others: true, text: String(FIRST_EPOCH + 3) });
+    });
+});
+
+// WHAT IS SO TODAY, AND NO RULE (gofractally/psibase#3454). An asking reads her epoch, writes it, and reads it back:
+// three statements, and another document of the host writes between the first two. What the asking writes then is the
+// number it read, or the clock's where it read none, OVER what that other left. The titles below state what the code
+// does there. They do not state that it is wanted.
+describe("WHAT THE CODE DOES, NOT WHAT IS WANTED, WHERE ANOTHER DOCUMENT'S WRITER RUNS WHOLE BETWEEN AN ASKING'S READ AND ITS WRITE (the jar's `writes`)", () => {
+    /** The other document's writer, as it ended: what it answered, and the cookie's text as it left it. */
+    const left = (answered: unknown) => ({ answered, text: jar.value(EPOCH) });
+
+    it("SHE HAS A NUMBER, AND SHE IS SIGNED OUT ELSEWHERE BETWEEN AN ASKING'S READ AND ITS WRITE: the raise leaves an odd number above and answers that it is done; the asking writes the number it read over that, and answers it", () => {
+        // (Her number as an asking began it, and one a raise left.)
+        const said = ([FIRST_EPOCH, 7] as const).map((there) => {
+            jar.rewrite(EPOCH, String(there));
+            let others: unknown;
+            // (An asking reads, writes, and reads back: its one write.)
+            const ran = rightBefore("writes", 1, () => void (others = left(raiseEpoch("alice"))));
+            const ended = ending(() => presentEpoch("alice"));
+            return { there, ran: ran(), others, ended, text: jar.value(EPOCH) };
+        });
+        expect(said).toEqual([
+            { there: FIRST_EPOCH, ran: true, others: { answered: true, text: String(RAISED_FIRST) }, ended: FIRST_EPOCH, text: String(FIRST_EPOCH) },
+            { there: 7, ran: true, others: { answered: true, text: "9" }, ended: 7, text: "7" },
+        ]);
+    });
+
+    it("SHE HAS NONE, AND SHE IS SIGNED OUT ELSEWHERE BETWEEN AN ASKING'S READ AND ITS WRITE: the raise begins her epoch at one more than the clock's number and answers that it is done; the asking writes the clock's number over that, and answers it: an even number, as where no raise came (`madeWhereNone`)", () => {
+        let others: unknown;
+        const ran = rightBefore("writes", 1, () => void (others = left(raiseEpoch("alice"))));
+        const ended = ending(() => presentEpoch("alice"));
+        expect({ ran: ran(), others, ended, text: jar.value(EPOCH), asWhereNoRaiseCame: madeWhereNone(epochs().alice) }).toEqual({
+            ran: true,
+            others: { answered: true, text: String(RAISED_FIRST) },
+            ended: FIRST_EPOCH,
+            text: String(FIRST_EPOCH),
+            asWhereNoRaiseCame: true,
+        });
+    });
+
+    it("SHE HAS NONE, AND ANOTHER DOCUMENT ASKS HER EPOCH BETWEEN AN ASKING'S READ AND ITS WRITE, the clock having moved on two seconds: the other begins it two above and answers that; the first asking writes its own number over it and answers that: the two answers differ, and the lower one is the cookie's", () => {
+        let others: unknown;
+        const ran = rightBefore("writes", 1, () => {
+            clock(CLOCK_MS + 2000);
+            others = left(presentEpoch("alice"));
+        });
+        const ended = ending(() => presentEpoch("alice"));
+        expect({ ran: ran(), others, ended, text: jar.value(EPOCH) }).toEqual({ ran: true, others: { answered: FIRST_EPOCH + 2, text: String(FIRST_EPOCH + 2) }, ended: FIRST_EPOCH, text: String(FIRST_EPOCH) });
+    });
+});
+
+// A WRITE THAT LANDS BETWEEN A RAISE'S WRITE AND ITS READ BACK. The asking that makes such a write read her epoch
+// before the raise wrote, and one thread cannot part an asking's read from its write: so the write is made here BY THE
+// JAR'S OWN HAND (`rewrite`), with the number that asking writes. What is held is what the raise answers.
+describe("A NUMBER IS WRITTEN OVER A RAISE'S BETWEEN THE RAISE'S WRITE AND ITS READ BACK (by the jar's own hand, as an asking that read before the raise wrote writes it)", () => {
+    /** A raise of alice's epoch, with `written` put over its number right before its read back. */
+    const raisedWith = (written: number) => {
+        let raised: unknown;
+        // (A raise reads the hold secrets, reads the epoch, writes, and reads the epoch back: the third read.)
+        const ran = rightBefore("reads", 3, () => {
+            raised = jar.value(EPOCH);
+            jar.rewrite(EPOCH, String(written));
+        });
+        const answered = raiseEpoch("alice");
+        return { ran: ran(), raised, answered, text: jar.value(EPOCH) };
+    };
+
+    it("THE CLOCK'S NUMBER WHERE THE ASKING READ NONE, and the number it read where she had one: each is under the raise's, the raise answers that it is NOT done, and the number written over it stays", () => {
+        const none = raisedWith(FIRST_EPOCH);
+        jar.rewrite(EPOCH, "7");
+        const seven = raisedWith(7);
+        expect({ none, seven }).toEqual({
+            none: { ran: true, raised: String(RAISED_FIRST), answered: false, text: String(FIRST_EPOCH) },
+            seven: { ran: true, raised: "9", answered: false, text: "7" },
+        });
+    });
+
+    it("THE CLOCK'S NUMBER OF A LATER SECOND, where the asking read none: it is above the raise's and EVEN, as where no raise came (`madeWhereNone`), and the raise answers that it is NOT done", () => {
+        const ended = raisedWith(FIRST_EPOCH + 2);
+        expect({ ...ended, asWhereNoRaiseCame: madeWhereNone(epochs().alice) }).toEqual({ ran: true, raised: String(RAISED_FIRST), answered: false, text: String(FIRST_EPOCH + 2), asWhereNoRaiseCame: true });
     });
 });
