@@ -149,7 +149,7 @@ own.
 other: the transaction service and those it calls to authorize, meter and
 record the transaction. What a transaction's
 actions may use is the limit less those names. Some of them are first
-called *after* the actions (on the default test chain `events`): a
+called *after* the actions (on the default test chain `merkle`): a
 transaction whose actions fit can still fail there, at a chain service,
 with the limit's message. The default test chain names no billing
 service. On it 5 names are counted before and during the first action that

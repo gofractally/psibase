@@ -15,14 +15,6 @@
     }
   },
   {
-    "sender": "transact",
-    "service": "transact",
-    "method": "regEvIdx",
-    "data": {
-      "service": "events"
-    }
-  },
-  {
     "sender": "events",
     "service": "events",
     "method": "init",

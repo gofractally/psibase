@@ -4,12 +4,12 @@
 //!
 //! A service that wants an event to be provable calls `emit`. This
 //! service forms the leaf (emitter, key, value: PB-E18; the emitter is
-//! whoever called), hands the leaf's hash to the block's tree, which the
-//! `events` service holds and `transact` reads into the block header, and
-//! keeps the event under (emitter, key, block number, event number)
-//! (PB-E20). Everything it keeps is in write-only tables, and no action,
-//! its own included, reads any of it back: nothing here is a shortcut an
-//! index thread could not repeat. It keeps no table of expiries and drops
+//! whoever called), puts the leaf's hash in the block's tree, which it
+//! holds and whose root `transact` asks it for and writes into the block
+//! header, and keeps the event under (emitter, key, block number, event
+//! number) (PB-E20). What it keeps for proofs is in write-only tables,
+//! and no action, its own included, reads any of that back: nothing here
+//! is a shortcut an index thread could not repeat. It keeps no table of expiries and drops
 //! nothing: that is the merkle index's job (`merkle_core::index`). The query service (`merkle+1`) builds
 //! proofs from it.
 
@@ -194,6 +194,31 @@ pub mod tables {
         pub root: psibase::Checksum256,
     }
 
+    /// THE TREE OF ONE BLOCK'S MERKLE EVENTS, as it grows: the number of
+    /// its leaves and at most 32 hashes. `block` is the block it is of; in
+    /// any other block the tree is empty, so nothing is written to empty
+    /// it when a block starts. The row is there from `init` on.
+    #[table(name = "TreeTable", index = 8)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Tree {
+        pub block: u32,
+        pub tree: psibase::Merkle,
+    }
+    impl Tree {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
     /// A block that has merkle events: how many. Rewritten at each event
     /// of the block.
     #[table(name = "BlockTable", index = 2, db = "WriteOnly")]
@@ -221,8 +246,45 @@ pub mod service {
     use crate::{MAX_DAYS, MAX_KEY, MIN_DAYS};
     use merkle_core::range::{checkpoint_after, is_range_length, range_root_leaf, DEFAULT_RANGE};
     use merkle_core::{leaf_hash, Leaf};
-    use psibase::services::events;
+    use psibase::services::transact;
     use psibase::*;
+
+    // THE BLOCK'S TREE WHILE A TRANSACTION RUNS (a service's memory lasts
+    // one transaction). It is read from its row at the transaction's
+    // first use of it and written back once, when `transact` asks for the
+    // root: the write is the system's, after the transaction was settled,
+    // so no sender is charged for the size of the tree.
+    struct Held {
+        block: u32,
+        tree: Merkle,
+        changed: bool,
+    }
+    static mut HELD: Option<Held> = None;
+    // The root has been given to `transact`: nothing more goes in.
+    static mut SAVED: bool = false;
+    // This transaction is the one at a block's start: the block's tree is
+    // what `startBlock` put in it, and no row says otherwise.
+    static mut STARTED: bool = false;
+
+    #[allow(static_mut_refs)]
+    fn held() -> &'static mut Option<Held> {
+        unsafe { &mut HELD }
+    }
+
+    // The tree row as it is kept, whatever block it is of. None before
+    // `init`.
+    fn kept_tree() -> Option<Tree> {
+        TreeTable::read().get_index_pk().get(&())
+    }
+
+    // The tree of block `block`: the kept one if it is of that block,
+    // else empty.
+    fn tree_of(kept: Option<Tree>, block: u32) -> Merkle {
+        match kept {
+            Some(row) if row.block == block => row.tree,
+            _ => Merkle::default(),
+        }
+    }
 
     fn range_length() -> u32 {
         match RangeLengthTable::read().get_index_pk().get(&()) {
@@ -276,27 +338,99 @@ pub mod service {
             .unwrap();
     }
 
+    /// OPENS THE TREE: from here on a merkle event can be emitted. Only
+    /// the `merkle` account (its install script). Again: nothing.
+    #[action]
+    fn init() {
+        if get_sender() != get_service() {
+            abort_message("only the merkle account opens the tree");
+        }
+        let table = TreeTable::read_write();
+        if table.get_index_pk().get(&()).is_none() {
+            table.put(&Tree::default()).unwrap();
+        }
+    }
+
+    /// WHETHER A MERKLE EVENT CAN BE EMITTED NOW: the tree is open (`init`
+    /// has run). Where this is false `emit` fails. A service that must
+    /// not fail for want of a proof asks first. It does not say that the
+    /// chain asks this service for the block's event root: that is a row
+    /// of `transact`.
+    #[action]
+    fn merkleOpen() -> bool {
+        kept_tree().is_some()
+    }
+
     /// THE START OF A BLOCK (relay.md "One proof of finality for a range
-    /// of blocks"). Called by `events`, which `transact` calls at the
-    /// start of every block, and by nobody else.
+    /// of blocks"). From `transact`, at the start of every block, and
+    /// from nobody else.
     ///
     /// Takes the event root of the block before, which is the head's,
     /// into the range tree; and in a checkpoint block (a block whose
     /// number is a multiple of the range length), if the range just ended
-    /// held a merkle event that is not itself a range-root leaf, returns
-    /// the hash of the range-root leaf (emitter `merkle`, key the
-    /// checkpoint's number, value the range root) for `events` to put
-    /// first in this block's tree.
+    /// held a merkle event that is not itself a range-root leaf, puts the
+    /// range-root leaf (emitter `merkle`, key the checkpoint's number,
+    /// value the range root) first in this block's tree.
     ///
     /// A BLOCK CANNOT START IF THIS FAILS, so nothing here can: no row is
     /// required to exist or to be well formed, no number can overflow,
     /// and a row that cannot be read is treated as absent. In a range
     /// with no merkle event it reads two rows and writes nothing.
     #[action]
-    fn blockStart() -> Option<Checksum256> {
-        if get_sender() != events::SERVICE {
-            abort_message("only the events service says a block has started");
+    fn startBlock() {
+        if get_sender() != transact::SERVICE {
+            abort_message("only transact says a block has started");
         }
+        unsafe { STARTED = true };
+        if let Some((block, leaf)) = range_leaf() {
+            let mut tree = Merkle::default();
+            tree.push_impl(leaf);
+            *held() = Some(Held {
+                block,
+                tree,
+                changed: true,
+            });
+        }
+    }
+
+    /// THE ROOT OF THIS BLOCK'S MERKLE EVENTS SO FAR; the zero hash where
+    /// there is none. From `transact`, as the last thing of every
+    /// transaction, and from nobody else. After it no merkle event is
+    /// taken in the same transaction: `emit` fails. The tree is written
+    /// here if the transaction put a leaf in it, and not otherwise.
+    #[action]
+    fn saveMerkle() -> Checksum256 {
+        if get_sender() != transact::SERVICE {
+            abort_message("only transact asks for the block's event root");
+        }
+        unsafe { SAVED = true };
+        if let Some(held) = held() {
+            if held.changed {
+                held.changed = false;
+                let _ = TreeTable::read_write().put(&Tree {
+                    block: held.block,
+                    tree: held.tree.clone(),
+                });
+            }
+            return held.tree.root();
+        }
+        if unsafe { STARTED } {
+            return [0u8; 32].into();
+        }
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let Some(status) = kv_get::<StatusRow, _>(&native, &status_key())
+            .ok()
+            .flatten()
+        else {
+            return [0u8; 32].into();
+        };
+        tree_of(kept_tree(), status.current.blockNum).root()
+    }
+
+    // The work of a block's start on the range tree. In a checkpoint
+    // block whose range held a merkle event: the block's number and the
+    // hash of its range-root leaf.
+    fn range_leaf() -> Option<(u32, Checksum256)> {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
         let status = kv_get::<StatusRow, _>(&native, &status_key())
             .ok()
@@ -355,7 +489,7 @@ pub mod service {
         let leaf = range_root_leaf(block, &root);
         let hash = leaf_hash(&leaf);
         let now = psibase::seconds_of(status.current.time).ticks();
-        // First in this block's tree: `events` has just emptied it.
+        // First in this block's tree.
         keep(
             block,
             0,
@@ -368,7 +502,7 @@ pub mod service {
             length,
             root,
         });
-        Some(hash)
+        Some((block, hash))
     }
 
     /// EMITS A MERKLE EVENT of the calling service (the design book's
@@ -387,7 +521,8 @@ pub mod service {
     /// (`merkle_core::index`), which does not run yet.
     ///
     /// The leaf is (the caller, `key`, `value`) and nothing else. It is
-    /// under the event root of this block's header.
+    /// under the event root of this block's header. Where it could not
+    /// be (`merkleOpen` is false) the call fails.
     ///
     /// PUBLIC: anyone is given the value and the proof, with no session.
     ///
@@ -406,6 +541,9 @@ pub mod service {
         if !(MIN_DAYS..=MAX_DAYS).contains(&days) {
             abort_message("a merkle event's proof is kept 1 to 30 days");
         }
+        if unsafe { SAVED } {
+            abort_message("a merkle event cannot be emitted after the block's event root is saved");
+        }
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
         let current = kv_get::<StatusRow, _>(&native, &status_key())
             .unwrap()
@@ -413,6 +551,18 @@ pub mod service {
             .current;
         let block = current.blockNum;
         let now = psibase::seconds_of(current.time).ticks();
+        if held().is_none() {
+            let Some(kept) = kept_tree() else {
+                abort_message(
+                    "a merkle event cannot be emitted before the merkle service is initialized",
+                );
+            };
+            *held() = Some(Held {
+                block,
+                tree: tree_of(Some(kept), block),
+                changed: false,
+            });
+        }
 
         // The range this block is in now holds an event that is not a
         // range-root leaf: its checkpoint gets one.
@@ -442,9 +592,12 @@ pub mod service {
             key,
             value,
         };
-        // The block's tree: the leaf's place in it comes back.
+        // The block's tree: the leaf goes in at the right edge.
         let hash = leaf_hash(&leaf);
-        let event = events::Wrapper::call().merkleLeaf(hash);
+        let held = held().as_mut().unwrap();
+        let event = held.tree.i as u32;
+        held.tree.push_impl(hash);
+        held.changed = true;
         keep(block, event, leaf, hash, now + days as i64 * 86_400);
         event
     }

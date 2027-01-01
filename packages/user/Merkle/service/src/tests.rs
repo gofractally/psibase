@@ -252,9 +252,7 @@ fn a_proof_is_found_by_emitter_and_key(chain: psibase::Chain) -> Result<(), psib
 
 /// What the service will not take, and who may reach the block's tree.
 #[psibase::test_case(packages("Merkle"))]
-fn the_tree_takes_leaves_from_the_merkle_service_only(
-    chain: psibase::Chain,
-) -> Result<(), psibase::Error> {
+fn the_tree_is_reached_through_emit_only(chain: psibase::Chain) -> Result<(), psibase::Error> {
     // Blocks are ended by this test, so that it says which events share one.
     let mut chain = chain;
     chain.set_auto_block_start(false);
@@ -270,12 +268,23 @@ fn the_tree_takes_leaves_from_the_merkle_service_only(
     assert!(refused(0, vec![0; 65], 1).contains("at most 64 bytes"));
     assert!(refused(0, vec![], 0).contains("1 to 30 days"));
     assert!(refused(0, vec![], 31).contains("1 to 30 days"));
-    // A service cannot put a leaf of its own making under the root.
-    let error = psibase::services::events::Wrapper::push_from(&chain, ALICE)
-        .merkleLeaf([7; 32].into())
+    // Nobody but transact starts the tree's block or asks for its root,
+    // and nobody but the merkle account opens it.
+    let error = Wrapper::push_from(&chain, ALICE)
+        .startBlock()
         .get()
         .unwrap_err();
-    assert!(error.to_string().contains("wrong sender"), "{error}");
+    assert!(error.to_string().contains("only transact says"), "{error}");
+    let error = Wrapper::push_from(&chain, ALICE)
+        .saveMerkle()
+        .get()
+        .unwrap_err();
+    assert!(error.to_string().contains("only transact asks"), "{error}");
+    let error = Wrapper::push_from(&chain, ALICE).init().get().unwrap_err();
+    assert!(
+        error.to_string().contains("only the merkle account"),
+        "{error}"
+    );
     // Nor emit a merkle event past the merkle service.
     let error = psibase::services::events::Wrapper::push_from(&chain, ALICE)
         .event(
@@ -350,116 +359,26 @@ fn a_proof_is_fetched_with_no_session_on_a_gated_node(
     Ok(())
 }
 
-/// A CHAIN'S BLOCKS START WHATEVER IS AT THE MERKLE ACCOUNT. The events
-/// service calls a service at the start of a block only if that service
-/// asked to be called, which the merkle service does when it is installed
-/// with the action. Here the account `merkle` holds code that fails on
-/// every call and never asked (a merkle service from before the range
-/// tree would not have): the chain goes on making blocks.
-#[psibase::test_case(packages("TestDefault"))]
-fn a_block_starts_without_a_merkle_service_that_asked(
-    chain: psibase::Chain,
-) -> Result<(), psibase::Error> {
-    // The entry point of doc/consensus/host-api.md, section 9 (wat2wasm):
-    // (module (memory (export "memory") 1)
-    //         (func (export "start") (param i64))
-    //         (func (export "called") (param i64 i64 i64 i32 i32) unreachable)
-    //         (func (export "psibase_alloc") (param i32) (result i32) i32.const 1024))
-    let fails: Vec<u8> = vec![
-        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x03, 0x60, 0x01, 0x7e, 0x00,
-        0x60, 0x05, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x04,
-        0x03, 0x00, 0x01, 0x02, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x2b, 0x04, 0x06, 0x6d, 0x65,
-        0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x05, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00, 0x06,
-        0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x00, 0x01, 0x0d, 0x70, 0x73, 0x69, 0x62, 0x61, 0x73,
-        0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02, 0x0a, 0x0e, 0x03, 0x02, 0x00, 0x0b,
-        0x03, 0x00, 0x00, 0x0b, 0x05, 0x00, 0x41, 0x80, 0x08, 0x0b,
-    ];
+/// A CHAIN WITHOUT THE MERKLE SERVICE MAKES ITS BLOCKS, and their headers
+/// carry the zero root: nothing is asked for an event root where no
+/// service was registered to give it. The chain of this test is booted
+/// with the smallest set and the `events` service, and has no `merkle`.
+#[test]
+fn a_chain_without_the_merkle_service_makes_blocks() -> Result<(), psibase::Error> {
+    let chain = Chain::new();
+    let names = ["Minimal".to_string(), "EventsService".to_string()];
+    chain.boot_with(&Chain::test_registry(), &names).unwrap();
+    assert_eq!(chain.code_hash_of(Wrapper::SERVICE), None);
+    assert!(chain
+        .code_hash_of(psibase::services::events::SERVICE)
+        .is_some());
     chain.new_account(ALICE)?;
-    // The chain of this test has the merkle service installed, and it
-    // asked. It asks to be called no more: the state of a chain whose
-    // merkle service never asked.
-    psibase::services::events::Wrapper::push_from(&chain, Wrapper::SERVICE)
-        .callAtBlockStart(false)
-        .get()?;
-    chain.deploy_service(Wrapper::SERVICE, &fails)?;
-    // It does fail when called.
-    assert!(Wrapper::push_from(&chain, ALICE)
-        .emit(0, vec![], vec![], 1)
-        .get()
-        .is_err());
     let before = head(&chain).blockNum;
     for _ in 0..5 {
         chain.start_block();
+        assert_eq!(head(&chain).eventMerkleRoot, [0u8; 32]);
     }
     assert_eq!(head(&chain).blockNum, before + 5);
-    // And nobody but the merkle account can ask the events service to
-    // call it.
-    let error = psibase::services::events::Wrapper::push_from(&chain, ALICE)
-        .callAtBlockStart(true)
-        .get()
-        .unwrap_err();
-    assert!(error.to_string().contains("wrong sender"), "{error}");
-    Ok(())
-}
-
-/// WHAT THE CALL AT THE START OF A BLOCK COSTS, on a quiet chain: the time
-/// of an empty block with the merkle service called at its start, and
-/// with it asked to be called no more, in turns (seven rounds of 500
-/// blocks each way), so that the machine's other work falls on both.
-/// Printed, not held to a number: the tester's clock is the machine's.
-#[psibase::test_case(packages("Merkle"))]
-fn the_cost_of_the_call_at_block_start(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let mut chain = chain;
-    chain.set_auto_block_start(false);
-    let blocks = 500u32;
-    let run = |chain: &psibase::Chain| {
-        let started = std::time::Instant::now();
-        for _ in 0..blocks {
-            chain.start_block();
-        }
-        started.elapsed().as_micros() as f64 / blocks as f64
-    };
-    let ask = |chain: &psibase::Chain, enable: bool| {
-        psibase::services::events::Wrapper::push_from(chain, Wrapper::SERVICE)
-            .callAtBlockStart(enable)
-            .get()
-            .unwrap();
-        chain.start_block();
-    };
-    // The call is made on this chain: an event, and the checkpoint after
-    // it (a multiple of 128) carries the range-root leaf.
-    chain.new_account(ALICE)?;
-    chain.start_block();
-    emit(&chain, ALICE, b"k", b"v");
-    chain.start_block();
-    let checkpoint = (head(&chain).blockNum / 128 + 1) * 128;
-    while head(&chain).blockNum < checkpoint {
-        chain.start_block();
-    }
-    assert_ne!(
-        head(&chain).eventMerkleRoot,
-        [0u8; 32],
-        "the checkpoint block has its range-root leaf"
-    );
-    run(&chain);
-    let (mut with, mut without) = (Vec::new(), Vec::new());
-    for _ in 0..7 {
-        with.push(run(&chain));
-        ask(&chain, false);
-        without.push(run(&chain));
-        ask(&chain, true);
-    }
-    let summary = |times: &mut Vec<f64>| {
-        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        (times[0], times[times.len() / 2])
-    };
-    let ((with_least, with_middle), (without_least, without_middle)) =
-        (summary(&mut with), summary(&mut without));
-    println!(
-        "BLOCK START, microseconds an empty block: with merkle.blockStart least {with_least:.1} middle {with_middle:.1}; without least {without_least:.1} middle {without_middle:.1}; the call costs {:.1} (least) {:.1} (middle)",
-        with_least - without_least,
-        with_middle - without_middle
-    );
     Ok(())
 }
 
@@ -490,5 +409,222 @@ fn producer_changes_from_past_the_last_record_are_none(
             "from {from}: {reply}"
         );
     }
+    Ok(())
+}
+
+/// One transaction of `emitter` that emits each of `keys`, in order.
+fn emit_all(chain: &Chain, emitter: AccountNumber, keys: &[&[u8]]) {
+    let mut trx = Transaction {
+        tapos: Default::default(),
+        actions: keys
+            .iter()
+            .map(|key| Wrapper::pack_from(emitter).emit(0, key.to_vec(), b"several".to_vec(), 1))
+            .collect(),
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    let trace = chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    assert_eq!(
+        trace.error_text(),
+        None,
+        "{} events in one transaction",
+        keys.len()
+    );
+}
+
+/// THE ROOTS OF A FIXED RUN, BLOCK BY BLOCK. The header of every block
+/// the run finishes, to block 770, is read, and the blocks whose event
+/// root is not zero are the ones listed, with these roots. The run has a
+/// block with three transactions of one event each, a block with one, a
+/// checkpoint block (384) with no transaction, a checkpoint block (512)
+/// with events of its own, a transaction with five events, and a range
+/// (640 to 767) whose only event is a range-root leaf, so that its
+/// checkpoint (768) carries none.
+///
+/// The roots listed were printed by this same run on the modules of
+/// 72fe9cbebd, where the `events` service held the tree.
+#[psibase::test_case(packages("Merkle"))]
+fn the_roots_of_a_fixed_run_block_by_block(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const ROOTS: [(u32, &str); 7] = [
+        (
+            300,
+            "a709a6a18a4e9f2f7715fe1df5ae81e913c39255724de4a9153b8bad3ed78506",
+        ),
+        (
+            302,
+            "7265ff7c0a2da35ce35270d23f6e3f645dbbac5f2d7669460f3e86e64fb05abd",
+        ),
+        (
+            384,
+            "14fd410e1602a0c90ac830239cd2153af38c850088d33b8276f93d5dd855bdaf",
+        ),
+        (
+            385,
+            "0a9bd005fd316d4c01f333e9e09b6da5484a842f0c9a1ece5779c2863a79f2bb",
+        ),
+        (
+            512,
+            "556269675dc9331c258ae0713800b1c80111d09e99006ea4c1f7532758d397ba",
+        ),
+        (
+            513,
+            "2190031f47433ce74a68b81aa7ff35073d6d904a0ad691f3d5e63ae67ad72edd",
+        ),
+        (
+            640,
+            "1a723c7b7fd1aaf12d87b9e45e7f1cff657145cd8a60e5c001005acdf06f1297",
+        ),
+    ];
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
+    chain.new_account(ALICE)?;
+    chain.new_account(BOB)?;
+    // Every block this test finishes whose event root is not zero.
+    let mut seen = Vec::new();
+    let mut to = |block: u32| {
+        while head(&chain).blockNum + 1 < block {
+            chain.start_block();
+            let header = head(&chain);
+            if header.eventMerkleRoot != [0u8; 32] {
+                seen.push((header.blockNum, hex(&header.eventMerkleRoot[..])));
+            }
+        }
+        assert_eq!(head(&chain).blockNum + 1, block, "the block being built");
+    };
+    to(300);
+    assert_eq!(emit(&chain, ALICE, b"one", b"1"), 0);
+    assert_eq!(emit(&chain, BOB, b"two", b"22"), 1);
+    assert_eq!(emit(&chain, ALICE, b"three", b"333"), 2);
+    to(302);
+    assert_eq!(emit(&chain, BOB, b"alone", b""), 0);
+    to(385);
+    assert_eq!(emit(&chain, ALICE, b"after a checkpoint", b"v"), 0);
+    to(512);
+    // The range-root leaf is the checkpoint block's first.
+    assert_eq!(emit(&chain, ALICE, b"in a checkpoint", b"v"), 1);
+    assert_eq!(emit(&chain, BOB, b"in a checkpoint", b"w"), 2);
+    to(513);
+    emit_all(&chain, ALICE, &[b"a", b"b", b"c", b"d", b"e"]);
+    assert_eq!(emit(&chain, BOB, b"sixth", b"v"), 5);
+    to(772);
+    println!("ROOTS {seen:?}");
+    let listed: Vec<(u32, String)> = ROOTS
+        .iter()
+        .map(|(block, root)| (*block, root.to_string()))
+        .collect();
+    assert_eq!(seen, listed);
+    Ok(())
+}
+
+/// Every call a transaction's trace holds, in the order made.
+fn every_call(trace: &TransactionTrace) -> Vec<(AccountNumber, MethodNumber)> {
+    fn within(trace: &ActionTrace, out: &mut Vec<(AccountNumber, MethodNumber)>) {
+        out.push((trace.action.service, trace.action.method));
+        for inner in &trace.inner_traces {
+            if let InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                within(inner, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for action in &trace.action_traces {
+        within(action, &mut out);
+    }
+    out
+}
+
+fn names(calls: &[(AccountNumber, MethodNumber)]) -> Vec<String> {
+    calls
+        .iter()
+        .map(|(service, method)| format!("{service}.{method}"))
+        .collect()
+}
+
+/// NOTHING IS WRITTEN FOR THE TREE AT A QUIET BLOCK. The tree's row names
+/// the block it is of. After a block with an event and five blocks with
+/// none the row still names the block of the event: no block's start and
+/// no transaction that emitted nothing wrote it. And the next event, in a
+/// later block, is that block's first.
+#[psibase::test_case(packages("Merkle"))]
+fn nothing_is_written_for_the_tree_at_a_quiet_block(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use crate::tables::{Tree, TreeTable};
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
+    chain.new_account(ALICE)?;
+    let kept = |chain: &Chain| -> Tree {
+        chain
+            .open::<Tree, TreeTable>()
+            .get_index_pk()
+            .get(&())
+            .expect("the tree's row is there from init on")
+    };
+    chain.start_block();
+    let with = head(&chain).blockNum + 1;
+    assert_eq!(emit(&chain, ALICE, b"k", b"v"), 0);
+    assert_eq!(emit(&chain, ALICE, b"k", b"w"), 1);
+    assert_eq!((kept(&chain).block, kept(&chain).tree.i), (with, 2));
+    for _ in 0..5 {
+        chain.start_block();
+        // A transaction that emits nothing.
+        chain.new_account(AccountNumber::from(
+            format!("quiet{}", head(&chain).blockNum).as_str(),
+        ))?;
+    }
+    assert_eq!(head(&chain).blockNum, with + 4);
+    assert_eq!(head(&chain).eventMerkleRoot, [0u8; 32]);
+    assert_eq!((kept(&chain).block, kept(&chain).tree.i), (with, 2));
+    assert_eq!(emit(&chain, ALICE, b"k", b"x"), 0);
+    assert_eq!((kept(&chain).block, kept(&chain).tree.i), (with + 5, 1));
+    Ok(())
+}
+
+/// WHAT A TRANSACTION CALLS FOR THE BLOCK'S TREE. An emit calls no
+/// service but the one that opens the chain's status row for it (`db`),
+/// the root is asked of `merkle` as the last thing of every transaction,
+/// one that emitted nothing among them, and `events` is called by
+/// neither. The calls are printed for the figures of a change.
+#[psibase::test_case(packages("Merkle"))]
+fn what_a_transaction_calls_for_the_tree(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
+    chain.new_account(ALICE)?;
+    chain.start_block();
+    let emitted = Wrapper::push_from(&chain, ALICE).emit(0, b"k".to_vec(), b"v".to_vec(), 1);
+    emitted.get()?;
+    let quiet = Wrapper::push_from(&chain, Wrapper::SERVICE).setRange(128);
+    quiet.get()?;
+    let (emitted, quiet) = (every_call(&emitted.trace), every_call(&quiet.trace));
+    println!("CALLS of an emit: {:?}", names(&emitted));
+    println!("CALLS of a transaction with no event: {:?}", names(&quiet));
+    let events = psibase::services::events::SERVICE;
+    let db = account!("db");
+    let save = (Wrapper::SERVICE, MethodNumber::from("saveMerkle"));
+    let open = (db, MethodNumber::from("open"));
+    for calls in [&emitted, &quiet] {
+        assert!(calls.iter().all(|(service, _)| *service != events));
+        assert_eq!(calls.iter().filter(|call| **call == save).count(), 1);
+    }
+    // The emit and what it calls: from the emit to the save.
+    let at = |calls: &[(AccountNumber, MethodNumber)], call| {
+        calls.iter().position(|c| *c == call).unwrap()
+    };
+    let emit = (Wrapper::SERVICE, MethodNumber::from("emit"));
+    let within = &emitted[at(&emitted, emit) + 1..at(&emitted, save)];
+    assert!(
+        within.iter().all(|call| *call == open),
+        "an emit calls only db.open: {:?}",
+        names(within)
+    );
+    // The save is the last thing: after it only transact's own open of
+    // the status row it writes the root into. A save that follows an emit
+    // opens nothing itself.
+    assert_eq!(emitted[at(&emitted, save) + 1..], [open]);
+    assert_eq!(quiet[at(&quiet, save) + 1..], [open, open]);
     Ok(())
 }

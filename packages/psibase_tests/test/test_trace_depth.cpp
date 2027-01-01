@@ -400,7 +400,7 @@ TEST_CASE("how deep a service's own calls go is a number")
 // THE TRANSACTION ASKS FOR 33 NAMES, ONE MORE THAN THE DEFAULT ALLOWS: the
 // 28 services of the test (`nest` and its 27 copies), the 4 the default
 // test chain counts before a transaction's actions (transact, db,
-// accounts, auth-any) and the 1 it first calls after them (events).
+// accounts, auth-any) and the 1 it first calls after them (merkle).
 // service-count.json pins those names (`chain`: its `pre` of 5 has the
 // first action's own service in it). So the actions fit to the last, and
 // the refusal is at the chain's own call after them. With 26 copies the

@@ -23,12 +23,31 @@ mod service {
         unimplemented!()
     }
 
-    /// The start of a block: takes the event root of the block before
-    /// into the range tree, and in a checkpoint block whose range held a
-    /// merkle event returns the hash of the range-root leaf. From the
-    /// `events` service and nobody else.
+    /// Opens the tree: from here on a merkle event can be emitted. Only
+    /// the `merkle` account.
     #[action]
-    fn blockStart() -> Option<crate::Checksum256> {
+    fn init() {
+        unimplemented!()
+    }
+
+    /// Whether a merkle event can be emitted now. Where it is false
+    /// `emit` fails: a service that must not fail for want of a proof
+    /// asks first.
+    #[action]
+    fn merkleOpen() -> bool {
+        unimplemented!()
+    }
+
+    /// The start of a block. From `transact` and nobody else.
+    #[action]
+    fn startBlock() {
+        unimplemented!()
+    }
+
+    /// The root of this block's merkle events so far. From `transact`
+    /// and nobody else.
+    #[action]
+    fn saveMerkle() -> crate::Checksum256 {
         unimplemented!()
     }
 }
