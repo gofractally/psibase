@@ -1496,6 +1496,40 @@ fn the_link_of_a_transfer_not_listed_is_kept_for_its_screen_where_the_form_was_l
     assert_eq!(links_shown(&played.screen), [link_of(&here(), 1)]);
 }
 
+/// A TRANSFER SENT FROM A FORM THAT WAS LEFT IS NEVER MARKED BY A READ,
+/// also not on the screen of what is on its way while nothing is marked
+/// there: that screen was not opened for it, and the person is doing
+/// something else on it.
+#[test]
+fn a_transfer_sent_from_a_form_that_was_left_is_not_marked_by_the_read_that_shows_it() {
+    let mut played = Played {
+        sent: sent_of(2),
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    played.hold = Some("send_to");
+    played.key("Enter");
+    played.key("Esc");
+    // The person opens the screen of what is on its way: its first row
+    // is marked. That row goes (it is no longer kept here), and a read
+    // finds it gone: nothing is marked. (The transfer that was sent is
+    // kept by now, and that read lists it.)
+    played.key("o");
+    assert_eq!(sent_marked(&played.screen), [1]);
+    played.sent.retain(|row| row.seq != 1);
+    played.key("r");
+    assert_eq!(sent_numbers(&played.screen), [2, 0]);
+    assert_eq!(sent_marked(&played.screen), Vec::<u64>::new());
+    // The send is answered, and the read after it lists the transfer:
+    // it is said that it was sent and where it is finished, and NOTHING
+    // IS MARKED.
+    played.let_go();
+    assert_eq!(sent_numbers(&played.screen), [2, 0]);
+    assert_eq!(sent_marked(&played.screen), Vec::<u64>::new());
+    assert_eq!(played.green, sent_10(2));
+}
+
 /// THE SAME, WHERE THE READ THAT TELLS COMES AFTER "Sent …" WAS SAID:
 /// until it is in, only that it was sent is said; the read that began
 /// after the send does not list the transfer, and says the rest.
