@@ -29,21 +29,29 @@
   {
    "name": "the transaction sequence of an account",
    "query": "query { getAccount(accountName: \"alice\") { txSequence } }",
+   "request": "3ee95a0e95146d9c7001000005000700003001000081000003000500616c696365",
+   "answer": "0007000000010104b7040000",
    "prepared": {
     "query": "query ($name: String!) { getAccount(accountName: $name) { txSequence } }",
     "values": {
      "name": "alice"
-    }
+    },
+    "request": "3ee95a0e95146d9c7001000104000000003001000083030001000000010004000500616c696365",
+    "answer": "0007000000010104b7040000"
    }
   },
   {
    "name": "the transaction sequence of a name that is no account's",
    "query": "query { getAccount(accountName: \"nobody\") { txSequence } }",
+   "request": "3ee95a0e95146d9c70010000050008000030010000810000030006006e6f626f6479",
+   "answer": "000100000000",
    "prepared": {
     "query": "query ($name: String!) { getAccount(accountName: $name) { txSequence } }",
     "values": {
      "name": "nobody"
-    }
+    },
+    "request": "3ee95a0e95146d9c70010001040000000030010000830300010000000100040006006e6f626f6479",
+    "answer": "000100000000"
    }
   }
  ]
