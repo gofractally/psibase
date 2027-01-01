@@ -1,5 +1,6 @@
 // The browser's side of ./publish-roots.ts, for the `/host.html` frame: the vault's frame, the node, this origin's
 // storage. Loaded only for the dock's `key-rows` request (host-entry.ts).
+import { type Refusal, readRefusal, refusalWords } from "../../../../CommonApi/common/packages/common-lib/src/refusal";
 import { siblingUrl } from "@psibase/common-lib/rpc";
 import { fetchHead } from "@psibase/common-lib/tapos";
 
@@ -12,7 +13,7 @@ import { ACCOUNT_MARK, MARKS_TABLE, ROOTS_MARK_KEY, appOfMarkKey, isOtherMark, i
 import { noteResponse, noteSending } from "./signed-log";
 import { HOST_OWN_APP } from "./storage-keys";
 import { MAX_PAGE, indexedDbBackend } from "./tables";
-import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, type RootsDoors } from "./publish-roots";
+import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, OutcomeUnknown, type RootsDoors } from "./publish-roots";
 
 const text = new TextEncoder();
 /**
@@ -50,6 +51,56 @@ const APPS_BEFORE = APPS_AFTER.map((byte, at) => (at === APPS_AFTER.length - 1 ?
  */
 const appMarks = async (chain: string, account: string) =>
     (await marksOf(chain, account).scan!({ first: MAX_PAGE, after: APPS_AFTER, last: null, before: APPS_BEFORE })).edges;
+/** How the words of a refusal end that says the transaction is in the chain or queued already. */
+const DUPLICATE = "duplicate transaction";
+/**
+ * WHAT THE NODE'S ANSWER TO A PUSH THAT WAITS FOR ITS BLOCK SAYS OF THE TRANSACTION
+ * (packages/system/Transact/PUSH-LEVELS.md), and THE ANSWER'S OWN WORDS where it has any. `status`: the answer's;
+ * `reply`: its body read as JSON (undefined: none that could be read).
+ * `applied`: status 200, no other, and the outcome `ok` at the level `block` or `final`: it is in a block.
+ * `refused`: THE NODE ANSWERED THAT THIS TRANSACTION DID NOT APPLY AND WILL NOT. Two answers say so:
+ * - status 200 and the outcome `trial_failed` (the trial failed, and nothing is queued), `failed` (it failed where
+ *   the node applied it, and is in no block) or `expired` (it is in no block, and its time has passed);
+ * - STATUS 500 WITH THE NODE'S REFUSAL OBJECT AS THE WHOLE BODY, A SERVICE ITS CAUSE: the push is refused in its
+ *   first look, before anything of it is kept or handed on (its time has passed or lies too far ahead, its sender's
+ *   authorization, a sender that is not there). THE OBJECT IS READ IN THE ONE PLACE IT IS READ (common-lib
+ *   `readRefusal`), and the words are made there too (`refusalWords`: the object's `text`).
+ * Neither where the words end in `duplicate transaction`: that refusal says the transaction is in the chain or
+ * queued already.
+ * `not-known`: EVERYTHING ELSE.
+ * - STATUS 500 AND WORDS (a body that is no JSON). The node answers 500 with words where it says nothing of what
+ *   became of the transaction (a reply whose trace has no JSON text, whatever its outcome; a request that closes
+ *   with no answer of a service's), and so does whatever stands on the way. TAKEN FOR A REFUSAL, SUCH AN ANSWER
+ *   LIFTS THE HOLD OVER A REMOVE THAT APPLIED, and the app publishes the key again: of the two errors that is the
+ *   worse one.
+ * - STATUS 500 AND THE REFUSAL OBJECT WITH THE NODE ITS CAUSE (the run was stopped: its time, its memory, a fault).
+ *   The node stops a run wherever it is, also after the transaction is queued, so the object does not say that
+ *   nothing was kept.
+ * - status 500 and JSON that is not the refusal object.
+ * - Any other status (4xx, 503, a 2xx that is not 200: what answered may be something on the way, and after the
+ *   node's own 503 the transaction may still be applied), no body that could be read, `ok` at another level, an
+ *   outcome that is none of these.
+ */
+const pushSaid = (status: number, reply: unknown): [said: "applied" | "refused" | "not-known", words: string | undefined] => {
+    if (typeof reply !== "object" || reply === null) return ["not-known", undefined];
+    const { outcome, level, error } = reply as { outcome?: unknown; level?: unknown; error?: unknown };
+    // (A reply's `error` is words. In the refusal object that member is an object: it is not made into words.)
+    const words = typeof error === "string" ? error : undefined;
+    if (status === 500) {
+        let refusal: Refusal;
+        try {
+            refusal = readRefusal(reply);
+        } catch {
+            return ["not-known", words];
+        }
+        const refused = refusalWords(refusal);
+        return [refusal.cause === "service" && !refused.endsWith(DUPLICATE) ? "refused" : "not-known", refused];
+    }
+    if (status !== 200) return ["not-known", words];
+    if (outcome === "ok") return [level === "block" || level === "final" ? "applied" : "not-known", words];
+    if (outcome === "trial_failed") return [words?.endsWith(DUPLICATE) ? "not-known" : "refused", words];
+    return [outcome === "failed" || outcome === "expired" ? "refused" : "not-known", words];
+};
 /** Whether the key the chain holds (its hex, of either case, made bytes here) is `own`, the vault's bytes. */
 const sameAsChain = (own: Uint8Array, chain: string): boolean => {
     const held = bytesOfCall(chain);
@@ -117,14 +168,26 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             }),
         push: async (signed) => {
             const sent = noteSending(signed, { path: "key-roots" }, siblingUrl(null, "transact", "/push_transaction"));
-            const res = await fetch(siblingUrl(null, "transact", "/push_transaction?wait_for=block"), {
-                method: "POST",
-                headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
-                body: new Blob([signed as BlobPart]),
-            });
-            noteResponse(sent, res);
-            const reply = (await res.json().catch(() => undefined)) as { level?: string; outcome?: string; error?: string | null } | undefined;
-            if (!res.ok || reply?.outcome !== "ok" || (reply.level !== "block" && reply.level !== "final")) throw new Error(failure("chain", String(reply?.error ?? `the node answered ${res.status}`).slice(0, 300)));
+            let status: number;
+            let reply: unknown;
+            try {
+                const res = await fetch(siblingUrl(null, "transact", "/push_transaction?wait_for=block"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
+                    body: new Blob([signed as BlobPart]),
+                });
+                noteResponse(sent, res);
+                status = res.status;
+                // (A body that cannot be read as JSON is no answer about the transaction: none, for `pushSaid`.)
+                reply = await res.json().catch(() => undefined);
+            } catch (e) {
+                // THE REQUEST FAILED AS A REQUEST: the bytes may have reached the node all the same.
+                throw new OutcomeUnknown(failure("chain", `no answer came from the node: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+            }
+            const [said, answered] = pushSaid(status, reply);
+            if (said === "applied") return;
+            const words = failure("chain", (answered ?? `the node answered ${status}`).slice(0, 300));
+            throw said === "refused" ? new Error(words) : new OutcomeUnknown(words);
         },
         // (The host's own table for the user and network, where it keeps the mark: `marksOf` above, ./publications.ts.)
         hold: (account, app) => marksOf(chain, account).put([[markKey(app), removedMark(Date.now())]]),

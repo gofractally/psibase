@@ -365,12 +365,14 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             // READ BY A PERSON (a table call's failure is handed on in its
             // words), so they name what the tables are to a person, and
             // say what is known and no more: still open ELSEWHERE IN THIS
-            // BROWSER. That is usually another tab; a frame or a worker of
-            // this same tab that still runs the older host holds a
-            // connection too, and `blocked` does not say which. And what a
-            // person can do, BOTH STEPS IN THEIR ORDER: closing the other
-            // tabs answers no call, and nothing tells the page that the
-            // open went through.
+            // BROWSER. Another tab holds such a connection, and so does a
+            // frame or a worker of this same tab that still runs the older
+            // host: `blocked` does not say which, and the words do not
+            // guess. And what a person can do, THE STEPS IN THEIR ORDER:
+            // close the other tabs (for a connection of theirs), load this
+            // page again (for one of this tab's own), and then make the
+            // call again. Neither step answers a call, and nothing tells
+            // the page that the open went through.
             // THE CONNECTION THAT ARRIVES when the other one closes IS
             // CLOSED AT ONCE (below): nobody waits for it any more. The
             // step has run by then, and THE NEXT TABLE CALL OPENS THE
@@ -378,7 +380,7 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             let refused = false;
             request.onblocked = () => {
                 refused = true;
-                reject(new Error("what the apps saved on this device could not be opened: it is still open elsewhere in this browser, usually in another tab (close the other tabs, then try again)"));
+                reject(new Error("what the apps saved on this device could not be opened: it is still open elsewhere in this browser (close the other tabs of this network and load this page again, then try again)"));
             };
             request.onsuccess = () => {
                 const made = request.result;

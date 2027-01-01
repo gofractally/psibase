@@ -31,6 +31,7 @@
 // The same for every way an app is asked for: the tab's address, Back and
 // Forward, a row of the dock's own, and another app's page (`dock.open`, a
 // link). There is no "try before adding".
+import { KeyRowsChanged, KeyRowsHoldStands, KeyRowsNotKnown, KeyRowsUnanswered } from "./carry";
 import { KEYS_APP } from "./desk";
 import { STORE_APP, storePage } from "./store";
 
@@ -473,6 +474,80 @@ export const unpublishedWords = (why: string): { said: string; hint: string; ok:
                     : again;
     return { said: "Your keys for apps are not published yet.", hint, ok: "OK" };
 };
+
+/**
+ * WHAT THE PERSON IS TOLD UNDER A PUBLISHED KEY THAT THE PASSKEY ON THIS DEVICE DID NOT MAKE (Settings, "Published
+ * keys"): what it means here, what the press does, what it costs, and what it does to their other devices.
+ * `otherAccountKeyWords`: the account's own key; `otherAppKeyWords`: an app's (`app`: its account).
+ * WHAT FOLLOWS THE REMOVE IS SAID AS WHAT MAY HAPPEN: the press only removes. This device's key is published where
+ * its row is added to a transaction the person makes later, and it is not added to every one (the Supervisor's
+ * host/publications.ts says to which).
+ */
+export const otherAccountKeyWords = (): string =>
+    "The key published for your account was not made by the passkey on this device, so what people seal to you with it cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): this device's key may then be published with something you do on this network. Once it is, devices that use the other passkey are the ones that cannot open what is new.";
+export const otherAppKeyWords = (app: string): string =>
+    `The key published for you in ${app} was not made by the passkey on this device, so what people seal to you in ${app} cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): ${app} may then publish this device's key with something you do there. Once it has, devices that use the other passkey are the ones that cannot open what is new.`;
+
+/**
+ * WHAT THE PERSON IS TOLD UNDER AN APP'S KEY THEY REMOVED, WHICH IS HELD ("Removed — Publish again"; `app`: its
+ * account). The press lifts the hold on this device and sends nothing. The key comes back only where the app then
+ * publishes it with a transaction the person makes there: said as what may happen.
+ */
+export const removedKeyWords = (app: string): string =>
+    `You removed your key in ${app}, and ${app} is not let publish it again from this device. Press to allow it: nothing is sent now, and ${app} may then publish the key again with something you do there. (Another device of yours may still publish it.)`;
+
+/**
+ * WHETHER WHAT THE PERSON PRESSED ON A PUBLISHED KEY WAS DONE IS NOT KNOWN, AND IT MAY STILL BE DONE: what they are
+ * told, whole, with no "Not removed" before it. `again`: the press was "Publish again".
+ * SAID ON TWO ROADS, IN THE ONE SENTENCE. THE DOCK'S WAIT for the frame's answer ended with none (carry.ts
+ * `KeyRowsUnanswered`): the supervisor's frame goes on with the press, and an answer that comes after the wait is
+ * not shown. And THE FRAME ANSWERED THAT A REMOVE LEFT FOR THE NODE WITH ITS OUTCOME NOT KNOWN (`KeyRowsNotKnown`):
+ * the transaction may still apply.
+ * No time is named: none is known. THE LIST IS READ AGAIN WHERE SETTINGS IS PUT UP, so the person is sent out of it
+ * and in again; a page loaded again ends the frame in the middle of what it does, and is not what is said.
+ */
+const REMOVAL_NOT_KNOWN = "It is not known yet whether the key was removed: the removal may still happen. Leave Settings and open it again to see how it is listed now.";
+const ALLOWING_NOT_KNOWN = "It is not known yet whether publishing was allowed again: that may still happen. Leave Settings and open it again to see how the key is listed now.";
+export const notKnownWords = (again: boolean): string => (again ? ALLOWING_NOT_KNOWN : REMOVAL_NOT_KNOWN);
+
+/**
+ * WHAT THE PERSON IS TOLD AFTER THE WORDS OF A REMOVE THAT FAILED, WHERE THE FRAME COULD NOT TAKE BACK THE HOLD IT
+ * HAD WRITTEN FOR IT (carry.ts `KeyRowsHoldStands`): the key is published as before, and this device keeps the app
+ * from publishing it. `app`: the app as its row names it. WHOLE, AND NEVER CUT (`pressFailedWords`).
+ */
+export const holdStandsWords = (app: string): string => `This device could not take back its own note that the key is removed, so ${app} is kept from publishing it here: press Remove again.`;
+
+/**
+ * THE LINE UNDER THE PUBLISHED KEYS FOR A PRESS THAT FAILED, whole, by what it failed with. `again`: the press was
+ * "Publish again"; `app`: the app of the pressed row, as the row names it.
+ * - THE WAIT ENDED WITH NO ANSWER (carry.ts `KeyRowsUnanswered`): `notKnownWords`, with nothing before it.
+ * - THE ANSWER'S CODE SAYS THAT A REMOVE'S OUTCOME IS NOT KNOWN (`KeyRowsNotKnown`): the same sentence, in its
+ *   Remove form whatever the press was (what left for the node is a removal). The frame's own words are not shown.
+ * - THE ANSWER'S CODE SAYS THAT THE LIST CHANGED (`KeyRowsChanged`): the frame's own sentence AS IT IS, with nothing
+ *   before it. Nothing was tried there, so there is no removal or change for a lead-in to name.
+ * - EVERY OTHER FAILURE: "Not removed: " (after "Publish again": "Not changed: ") and the failure's words.
+ * Each of these is cut at 200 characters.
+ * - THE ANSWER'S CODE SAYS THAT THE HOLD STANDS (`KeyRowsHoldStands`): the line of every other failure, cut as that
+ *   one is, and AFTER THE CUT `holdStandsWords`, WHOLE (a full stop between the two where the line does not end a
+ *   sentence). So this line is longer than 200 characters: the sentence is never cut.
+ */
+export const pressFailedWords = (again: boolean, failure: unknown, app: string): string => {
+    if (failure instanceof KeyRowsUnanswered) return notKnownWords(again).slice(0, 200);
+    if (failure instanceof KeyRowsNotKnown) return notKnownWords(false).slice(0, 200);
+    if (failure instanceof KeyRowsChanged) return failure.message.slice(0, 200);
+    const line = `${again ? "Not changed" : "Not removed"}: ${failure instanceof Error ? failure.message : String(failure)}`.slice(0, 200);
+    return failure instanceof KeyRowsHoldStands ? `${line}${/[.!?]$/.test(line) ? "" : "."} ${holdStandsWords(app)}` : line;
+};
+
+/**
+ * WHAT STAYS OF THE LINE UNDER THE PUBLISHED KEYS ONCE A READ OF THE ROWS IS ANSWERED (`line`: what stands there,
+ * `pressFailedWords`). THE LINE GOES: it says what a press came to, and the rows just read say how the keys are
+ * listed now (a line that sends the person out of Settings and in again is gone when they come back).
+ * IT STAYS for a read that was asked before that press ended (`askedSince` false: its rows are older than the
+ * line), and for THE PANEL'S OWN LOOK after a press that was refused because the list changed (`ownLook`): that
+ * sentence says "look again", and this read is the list it speaks of.
+ */
+export const lineOnceRead = (line: string, askedSince: boolean, ownLook: boolean): string => (askedSince && !ownLook ? "" : line);
 
 /**
  * The dock's line over the store's page. `name`: the listing's name ("": not known); `asker`: the app whose page
