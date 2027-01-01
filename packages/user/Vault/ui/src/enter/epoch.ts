@@ -210,7 +210,11 @@ export const holdSecret = (id: unknown): Uint8Array | undefined => {
  *
  * THE EPOCH IT LEAVES IS ODD AND ABOVE THE ONE IT FOUND: one more than an even epoch, two more than an odd one. WHERE
  * THE ACCOUNT HAS NONE, one more than the clock's number (`fromTheClock`): so a raise made after the epoch's cookie
- * went leaves an epoch above the ones the account had here before, as `presentEpoch` does there.
+ * went leaves an epoch above the ones the account had here before, as `presentEpoch` does there. A RAISE OF THE MOST
+ * AN EPOCH IS (`MOST`) ANSWERS FALSE AND LEAVES A NUMBER THAT IS READ AS NONE, two more than the most, which `epochs`
+ * does not take: an epoch is at the most only where somebody at the machine wrote it there or near it (a raise adds
+ * two at most, and `fromTheClock` gives the even number under the most only at a clock some 136 years past
+ * `FIRST_DAY_S`).
  */
 export const raiseEpoch = (account: string): boolean => {
     if (!NAME.test(account)) return false;
