@@ -421,10 +421,12 @@ in that call, so such a service must not take the answer for its caller's.
 
 So a Rust service does not call `callFrame` itself. It asks the service library,
 `psibase_service::call_frame()`, which gives this answer for the outermost action of the
-service that is running, the one this service called, and neither for an action entered
-while another action of the service runs. Called raw, `callFrame` answers by the service,
-as above: that is what a C++ service is told, and anything else that calls it without the
-library.
+service that is running, and neither for an action entered while another action of the
+service runs. For that outermost action the answer is as above: `top` or `owner` where this
+service ran it as an action of a transaction or of an owner's entry, and neither where
+another service called it or it is run through `runAs`. Called raw, `callFrame` answers by
+the service, as above: that is what a C++ service is told, and anything else that calls it
+without the library.
 
 The Rust build of this service has both. The C++ build does not yet
 (`doc/consensus/cpp-follows.md`).

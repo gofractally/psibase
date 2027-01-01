@@ -300,9 +300,7 @@ fn a_request_for_an_account_and_its_terms() {
     use psibase::services::accounts::{Owner, Recovery, Request, REQUEST_OWNER_CHANGE};
     // What `accounts::requestsOf` answers, a request at a time: one its
     // key has accepted, and the same while its account is held. The hash
-    // in the new owner's claim is in the text the tree gives a hash
-    // today; the hash type (gofractally/psibase#3679) changes that text,
-    // and whichever of the two lands second turns this pin with it.
+    // in the new owner's claim is its 64 hex digits.
     let mut request = Request {
         account: account("alice"),
         id: 3,
