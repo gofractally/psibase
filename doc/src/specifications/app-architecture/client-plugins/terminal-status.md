@@ -383,8 +383,8 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   in its words as the host's failure "the node did not try the transaction, so nothing was
   applied"; nothing is sent again. Without an account's session a push names no block.
 
-- Block tags (`stamp`, `host.read`, `Applied.block`), used by Profiles and Resources so that
-  neither reads again to learn of its own write; `psicl call` prints the applied block and
+- Block tags (`stamp`, `host.read`, `Applied.block`), used by Profiles so that it does not
+  read again to learn of its own write; `psicl call` prints the applied block and
   takes `--at-least-block`; `card_changed` from the runtime through the broker, and the
   landing page without its timer. NOT the end state: reads still travel by HTTP (stamped);
   they move onto the event socket with the protocol revision that adds the pql body
@@ -414,17 +414,10 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   the fuel app's plugins added one, none of what they added is put first, the log names the
   service, and the transaction goes on as it was.
 
-- Resources (`vserver`'s client plugin: `fuel`, `card`, `fill`, `set_auto_fill`; its terminal
-  view; a card on the landing page; all with the billing app, where that is installed). It is
-  NOT live: `vserver` emits no event when fuel is used, so the page reads when opened, after a
-  command, and on `r`. That is a gap in the
-  service against "a service whose state a client shows emits a UI event when it changes".
-
 - `psicl` assembles and pushes transactions itself (the design gives that to client plugins
   for `transact` and `auth-sig`).
 - A refill takes up to what is missing from the user's balance of the billing token, as the
   legacy path does: the transaction it travels with can then find less than it meant to spend.
-  The billing app's package serves `vserver`'s `/client/client-plugin.wasm`.
 
 ## Network transfers
 
