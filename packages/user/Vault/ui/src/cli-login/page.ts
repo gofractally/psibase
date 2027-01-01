@@ -147,7 +147,7 @@ const notice = (message?: string, link?: { label: string; href: string }) => {
 
 /** The account being asked about, for the password form's user name. */
 let asking = "";
-/** Whether this approval needed the passkey's password. */
+/** Whether this approval asked for the passkey's password: so from where that screen is shown, until an approval next comes to ask for a passkey or a key (`sealFor`). */
 let passwordWasUsed = false;
 
 onPasskeyWithoutSecret(async (evidence) => {
@@ -514,7 +514,10 @@ const wire = (link: TerminalLink) => {
             if (err instanceof WentBack) {
                 // Nothing was asked of anybody, and nothing is said: the first screen is as it was.
             } else if (err instanceof Cancelled) {
-                notice("No passkey was used, so nothing was handed over.");
+                // (Which of the two was left. The device's prompt: no passkey was used. Or the screen that asks for a
+                // passkey's password: the passkey was used, gave no secret, and no password was given for it. The
+                // note is of this approval alone: `sealFor` sets it back before it asks for a passkey or a key.)
+                notice(passwordWasUsed ? "No password was given for that passkey, so nothing was handed over." : "No passkey was used, so nothing was handed over.");
             } else if (err instanceof Refused && err.signIn) {
                 notice(err.message, {
                     label: `Sign in to ${typed}`,
