@@ -936,7 +936,9 @@ export type PeerErrorCode =
     /** A call's reply that no request waits for (none came, it is answered already, its time is over), or one with no instance named. */
     | "unsolicited-reply"
     /** The instance named is no connection of that account here now. */
-    | "no-instance";
+    | "no-instance"
+    /** The node said the signed-in account is frozen by its owner: nothing was sent. */
+    | "frozen";
 
 export class PeerError extends Error {
     readonly code: PeerErrorCode;
@@ -1012,7 +1014,7 @@ const peerState = (): PeerState => (known().peer ??= { waiting: new Map(), nextI
 
 /** How long an answer of the dock's is waited for. */
 export const PEER_WAIT_MS = 15_000;
-const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable", "bad-envelope", "unknown-type", "no-schema", "unsolicited-reply", "no-instance"]);
+const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable", "bad-envelope", "unknown-type", "no-schema", "unsolicited-reply", "no-instance", "frozen"]);
 /** How long a call is waited for: the dock's own time for one (Home ui/src/peer-calls.ts `CALL_MS`) and a little. */
 export const PEER_CALL_WAIT_MS = 20_000;
 const INSTANCE_ID = /^[0-9a-f]{16}$/;
