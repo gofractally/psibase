@@ -11,8 +11,8 @@
 //     mount as said by the made-up origin of that frame's owner; after the strip's press "Hello from elsewhere", the
 //     next hello as said by an origin that is no sample app's.
 //   - THE CLOCK: a number that stands still, until "Later" puts it forward by Home's two seconds.
-//   - WHAT HOME KNOWS (what-goes.ts `Known`): written out here for the sample apps (`known`), and changed by two of
-//     the strip's presses; the mount is told that it changed.
+//   - WHAT HOME KNOWS (what-goes.ts `Known`): written out here for the sample apps (`known`), and changed by three
+//     of the strip's presses: two of them tell the mount that it changed, and one tells nobody.
 //   - THE STRIP'S PRESSES (each state's strip has its own: `STRIP`; a press of the strip with the mouse leaves the
 //     keyboard where it is: each stands for what comes with no press of the person's):
 //       "Show again"           the page that asked shows the same stored actions again
@@ -29,6 +29,9 @@
 //       "An app is removed"    the first sample app whose page opens is no longer one of the person's apps
 //       "It can be checked now" Home can check the app it could not: it is one of the network's own pages
 //       "The show is over"     the show of the page that asked is over, on the channel it came on
+//       "Removed, nobody told" the second sample app whose page opens is no longer one of the person's apps, and
+//                              Home's mount is NOT told: its rows stay as they were drawn until it next asks what
+//                              Home knows (at a press of a row, at a show that comes, or when it is told of a change)
 // Noted on the page (`data-shows`), for whoever counts: the frames the mount made and has not taken away; the origin
 // each word of a load was posted for; how many hellos were handed over as said by another origin.
 //
@@ -91,16 +94,17 @@ const PRESSES: [id: string, label: string][] = [
     ["mock-show-removed", "An app is removed"],
     ["mock-show-checked", "It can be checked now"],
     ["mock-show-over", "The show is over"],
+    ["mock-show-untold", "Removed, nobody told"],
 ];
 /**
  * THE STRIP OF EACH STATE: a state with one page that asked has the first six presses; the others are in the states
- * they are for. "mixed" has the last three and none of the six: a phone's strip has two lines.
+ * they are for. "mixed" has the last four and none of the six: a phone's strip has two lines.
  */
 const ONE_PAGE = ["mock-show-again", "mock-show-later", "mock-show-hello", "mock-show-wait", "mock-show-nothing", "mock-show-goes"];
 const STRIP: Record<string, string[]> = {
     one: ONE_PAGE,
     three: ONE_PAGE,
-    mixed: ["mock-show-removed", "mock-show-checked", "mock-show-over"],
+    mixed: ["mock-show-removed", "mock-show-checked", "mock-show-over", "mock-show-untold"],
     loading: [...ONE_PAGE, "mock-show-elsewhere"],
     sixteen: [...ONE_PAGE, "mock-show-tall"],
     two: ["mock-show-hello", "mock-show-tall", "mock-show-other"],
@@ -180,16 +184,16 @@ let up: { cast: Cast; silent: boolean; tall: boolean } | undefined;
 let told: { posted: string[]; elsewhere: number } = { posted: [], elsewhere: 0 };
 /** The strip's press was made: the next hello of a frame is handed over as said by `ELSEWHERE`. */
 let fromElsewhere = false;
-/** What the strip's presses changed of what Home knows, in the state that is up: the first app whose page opens was removed; the app Home could not check was checked. */
-let changed = { removed: false, checked: false };
+/** What the strip's presses changed of what Home knows, in the state that is up: the first app whose page opens was removed; the app Home could not check was checked; the second app whose page opens was removed, with nobody told. */
+let changed = { removed: false, checked: false, untold: false };
 /**
- * WHAT HOME KNOWS, in the sample (what-goes.ts `Known`): the person's apps are the two whose pages open, the first of
+ * WHAT HOME KNOWS, in the sample (what-goes.ts `Known`): the person's apps are the two whose pages open, each of
  * them until it is removed; the accounts service has answered, and the account in use has no auth service of its
  * own; no role is in use; of one app the chain has not said where its account stands, and once it is checked that
  * app is one of the network's own pages; no other app is.
  */
 const known = (): Known => ({
-    inDock: (app) => (app === up?.cast.first && !changed.removed) || app === up?.cast.second,
+    inDock: (app) => (app === up?.cast.first && !changed.removed) || (app === up?.cast.second && !changed.untold),
     sessionAuth: { answer: undefined },
     stack: { inUse: false, confirmed: false, auth: [] },
     networksOwn: (app) => (app !== up?.cast.unchecked ? false : changed.checked ? true : undefined),
@@ -215,7 +219,7 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
     waits.length = 0;
     told = { posted: [], elsewhere: 0 };
     fromElsewhere = false;
-    changed = { removed: false, checked: false };
+    changed = { removed: false, checked: false, untold: false };
     rows?.clear();
     delete document.body.dataset.mockShows;
     if (!state || !stage) return undefined;
@@ -343,6 +347,8 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
             rows?.ruled();
         },
         "mock-show-over": () => rows?.over(PAGE, channelOf(PAGE)),
+        // (What Home knows is another thing now, and the mount is not told: it hears of it when it next asks.)
+        "mock-show-untold": () => void (changed.untold = true),
     };
     const strip = document.getElementById("mock-foot");
     const before = strip?.querySelector(".grow") ?? null;

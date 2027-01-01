@@ -59,6 +59,7 @@ const ELEMENT = "const key = elementOf(row);";
 const BUSY = `if (row.at === "waiting") at.setAttribute("aria-busy", "true");`;
 const BUSY_OVER = `else at.removeAttribute("aria-busy");`;
 const REGION = `el("p", { class: "show-under", role: "status" })`;
+const PRESS_KNOWS = `BigInt(row.dataset.ticket ?? ""), knowing());`;
 /** The rule's lines. */
 const PLACE = "place: (i: number, n: number): string => `Action ${i} of ${n}`,";
 const BY_ITSELF = `const byItself = rows.length === 1 && rows[0].is === "opens" && now.inFront && !(last !== undefined && now.at - last < ASK_AGAIN_MS);`;
@@ -94,7 +95,7 @@ const BAR_FIRST = `return named(state[1] === "two" ? ALSO : PAGE);`;
 const BAR_TOLD = "            inFront(named(next));\n";
 const DRAWN_AGAIN = "            toFront(next);\n            rows?.draw();\n";
 const NOTED_ANEW = "    told = { posted: [], elsewhere: 0 };\n";
-const KNOWN_ANEW = "    changed = { removed: false, checked: false };\n";
+const KNOWN_ANEW = "    changed = { removed: false, checked: false, untold: false };\n";
 const STRIP_KEYS = `        press.addEventListener("mousedown", (event) => event.preventDefault());\n`;
 
 /** `find` stands exactly once in `file`; `put` takes its place. */
@@ -149,6 +150,8 @@ const FAULTS = [
     { name: "mount: the browser is left to bring the button that takes the keyboard into sight: the list is moved to it", file: MOUNT, find: KEYS_STILL, put: "?.focus();" },
     { name: "mount: the word of a load is posted for any origin", file: MOUNT, find: POSTED_FOR, put: `deps.post(one.frame, { dock: 1, type: "word", word: what.word }, "*");` },
     { name: "mount: what a frame's window says is taken as said by its owner's origin, whoever said it", file: MOUNT, find: HEARD_AS, put: "did(one, frameSaid(one.slot, deps.origin(one.made.app), deps.origin(one.made.app), said));" },
+    // (A row that opened when the mount last asked what Home knows then opens at a press, whatever Home knows now.)
+    { name: "mount: a press is handed that Home may frame every owner, whatever Home knows at the press", file: MOUNT, find: PRESS_KNOWS, put: `BigInt(row.dataset.ticket ?? ""), { listRead: true, known: { ...deps.known(), inDock: () => true } });` },
     { name: "mount: told that what Home may frame changed, it does nothing", file: MOUNT, find: RULED, put: "" },
     { name: "mount: told that what Home may frame changed, it makes every row again: an open row's frame is out of the document", file: MOUNT, find: RULED, put: `${RULED}            on.replaceChildren();\n` },
     { name: "mount: told that a show is over, it does nothing", file: MOUNT, find: OVER, put: "" },

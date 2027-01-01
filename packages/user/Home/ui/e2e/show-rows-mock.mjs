@@ -20,8 +20,9 @@
 // A PRESS ONLY ON WHAT IS IN SIGHT (launcher-steps.mjs `seen`; in a frame, `pressIn` below): a row, a press of the
 // strip (the mock's own: "Show again", "Later", "Page says hello", "Wait runs out", "Show nothing", "Page goes",
 // "Page says 200 tall", "Other page in front", "Hello from elsewhere", "An app is removed", "It can be checked now",
-// "The show is over"), a press of a stand-in page's own. THE KEYBOARD IS BROUGHT TO A CONTROL BY ITS OWN KEY, the one
-// that goes from a control to the next (`keysTo`); a press of the strip leaves it where it is. NO SLEEP ANYWHERE:
+// "The show is over", "Removed, nobody told"), a press of a stand-in page's own. THE KEYBOARD IS BROUGHT TO A CONTROL
+// BY ITS OWN KEY, the one that goes from a control to the next (`keysTo`), or is where a press of a stand-in page's
+// own left it; a press of the strip leaves it where it is. NO SLEEP ANYWHERE:
 // the mock's clock stands still until "Later", Home's wait runs out at "Wait runs out", and the walk waits on what
 // the page shows. Parts at 1280 wide (light) and at 390 wide (dark, touch), with short and with long names. THE
 // SENTENCES ARE WRITTEN HERE, not read from the page.
@@ -119,6 +120,7 @@ const ELSEWHERE = ["#mock-show-elsewhere", `"Hello from elsewhere", in the strip
 const REMOVED = ["#mock-show-removed", `"An app is removed", in the strip,`];
 const CHECKED = ["#mock-show-checked", `"It can be checked now", in the strip,`];
 const OVER = ["#mock-show-over", `"The show is over", in the strip,`];
+const UNTOLD = ["#mock-show-untold", `"Removed, nobody told", in the strip,`];
 /** A row of a page that is not in front. */
 const BACK = (n) => `#shows > .shows-of[hidden] > .show-row:nth-child(${n})`;
 
@@ -475,7 +477,7 @@ const mixed =
         check(removed.rows[0]?.button === false && handed === "row 2", "an app is removed while the keyboard is on its row's button: the row is no button now, and the keyboard is on the next row that is one", { buttons: removed.rows.map((each) => each.button), keyboard: handed });
     };
 
-/** The same four, and what Home may frame changes under them: the app Home could not check can be checked; an app is removed while its row is open; the row that opens now is pressed; the show is over. */
+/** The same four, and what Home may frame changes under them: the app Home could not check can be checked; an app is removed while its row is open; the row that opens now is pressed; another app is removed with the rows not told, and its closed row is pressed; the show is over. */
 const changes =
     (cast) =>
     async ({ page, check, press, row, inFrame, picture }) => {
@@ -525,10 +527,22 @@ const changes =
             { opens: opens(open), frames: open.frames, title: open.rows[3]?.frame?.title, for: open.rows[3]?.frame?.for },
         );
 
+        // ---- another app is removed and the rows are NOT told: its closed row, a button still, is pressed ----
+        if (!(await press(UNTOLD))) return;
+        if (!(await now(page)).rows[1]?.button) throw new Error("row 2 is no button, though the rows were not told that its app is removed");
+        if (!(await row(2, "the row of the app that was removed with nobody told"))) return;
+        const refused = await now(page);
+        await picture("4-removed-nobody-told");
+        check(
+            refused.frames === 1 && !!refused.rows[3]?.frame && JSON.stringify(opens(refused)) === JSON.stringify([null, null, null, "true"]) && refused.rows[1]?.words === `${WORDS.place(2, 4)}${WORDS.notYours(cast.second)}`,
+            "an app is removed and the rows are not told, and its closed row is pressed: nothing opens, no frame is made, and the row says that it is not one of the person's apps",
+            { frames: refused.frames, opens: opens(refused), words: refused.rows[1]?.words },
+        );
+
         // ---- the show is over ----
         if (!(await press(OVER))) return;
         const over = await now(page);
-        await picture("4-the-show-is-over");
+        await picture("5-the-show-is-over");
         check(
             !over.shown && over.rows.length === 0 && over.frames === 0 && JSON.stringify(over.told) === "[]" && !!over.asker && over.asked !== null && Math.abs(over.asker.bottom - over.stage.bottom) < NEAR,
             "the show is over: no rows, no owner's page, and the page that asked is still there, with the whole stage again",
