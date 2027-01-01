@@ -8,29 +8,36 @@
 // which in words on its first screen, and NOTHING WAS DONE: nothing is posted to the terminal and the page is not on
 // the screen that holds a sealed record, this browser keeps no signing key of the account, the record of its vault here
 // is as it was, and the note that a terminal was handed the key is not written. So too where the chain has no record
-// for the name, and where the page stops before it compares anything: this browser keeps no vault for the name; the
-// account's record could not be read (the node does not know this browser, or the read failed any other way); the
-// account is not in use. There the first screen also offers the one way on, a link to where the account is signed in,
-// where signing in here is what mends it, and no link where it is not; AND THE DEVICE WAS ASKED NOTHING: the page stops
-// before it asks for a passkey. NOR IS A DEVICE ASKED WHERE THE SECRET KEY IS TYPED in a passkey's place: each case
-// that types one and is refused holds that the device was asked nothing. And the other way round, so that none of this
-// is held by a page that refuses everything: the passkey that makes both keys is taken, and the terminal opens what was
-// posted to it; once for the account's first keys, and once where the chain's numbers for its two keys are others, and
-// not the same for the two.
+// for the name, and where the page stops before it compares anything: the node does not say which network it is (the
+// first thing an approval asks, before the vault is looked for: page.ts `sealFor`); this browser keeps no vault for the
+// name; the account's record could not be read (the node does not know this browser, or the read failed any other
+// way); the account is not in use. There the first screen also offers the one way on, a link to where the account is
+// signed in, where signing in here is what mends it, and no link where it is not; AND THE DEVICE WAS ASKED NOTHING: the
+// page stops before it asks for a passkey. NOR IS A DEVICE ASKED WHERE THE SECRET KEY IS TYPED in a passkey's place:
+// each case that types one and is refused holds that the device was asked nothing. And the other way round, so that
+// none of this is held by a page that refuses everything: the passkey that makes both keys is taken, and the terminal
+// opens what was posted to it; once for the account's first keys, and once where the chain's numbers for its two keys
+// are others, and not the same for the two.
 //
-// AND WHAT THE PAGE REFUSES BEFORE IT READS ANYTHING, WHILE THE APPROVAL IS GIVEN, AND AFTER IT HANDED OVER (page.ts
-// `start`, `wire`). IT DOES NOT START, and says why on a screen of its own, with the form not there to press: inside
-// another page, for a page that opened it, from a link that is no terminal's of this version, and in a browser that
-// offers no passkeys. ON ITS FIRST SCREEN it takes no name that no account can have and no code but the terminal's for
-// the account, before anything is read and before the device is asked. AN APPROVAL THAT IS NOT GIVEN hands nothing
-// over: the device's prompt is left or fails, the screen that asks for a passkey's password is left by its Cancel
-// (which the page tells from a prompt that was left: there a passkey was used, and no password given), or the screen
-// that asks for the secret key is left by its Back; and a second press while one approval is under way sets nothing
-// off. NOR ONE THAT THE OPENING OF THE VAULT ENDS: the node does not say which network it is; the account's epoch was
-// raised from elsewhere while the device asked (a sign-out made where the vault's own storage is not reached); this
-// browser keeps no cookie of the vault's. AFTER A HAND-OVER the text to paste is shown for the approved account's name
-// and for no other; five minutes on the approval is forgotten, and what sent it and showed it does nothing more; and
-// a clipboard that takes no text is said.
+// AND WHAT THE PAGE REFUSES BEFORE AN APPROVAL BEGINS, WHILE IT IS GIVEN, AND AFTER IT HANDED OVER (page.ts `start`,
+// `wire`). IT DOES NOT START, and says why on a screen of its own, with the form not there to press: inside another
+// page, for a page that opened it, from a link that is no terminal's of this version, and in a browser that offers no
+// passkeys. ON ITS FIRST SCREEN it takes no name that no account can have and no code but the terminal's for the
+// account, and A PRESS THAT IS REFUSED SO SETS OFF NO READ: between the press and the sentence the page asks the node
+// for nothing, does not ask for the account's record, and does not ask the device (page.ts `approve` tests the name
+// and the code before it calls `sealFor`; the three cases count what the two stand-ins, the node's and the record's
+// reader, were asked from the press on). That is not "before the page reads anything": as it starts, every page of the
+// vault looks over what is kept here and the accounts' epochs (../own-page.ts), and as a name is typed on the first
+// screen this page looks up that name's vault in this browser, which takes the network's id (page.ts `what`;
+// ../session.ts `idOf`). Both come before the press; the cases put the name in its field with no keystroke, so the
+// second does not happen in them. AN APPROVAL THAT IS NOT GIVEN hands nothing over: the device's prompt is left or
+// fails, the screen that asks for a passkey's password is left by its Cancel (which the page tells from a prompt that
+// was left: there a passkey was used, and no password given), or the screen that asks for the secret key is left by
+// its Back; and a second press while one approval is under way sets nothing off. NOR ONE THAT THE OPENING OF THE VAULT
+// ENDS: the account's epoch was raised from elsewhere while the device asked (a sign-out made where the vault's own
+// storage is not reached); this browser keeps no cookie of the vault's. AFTER A HAND-OVER the text to paste is shown
+// for the approved account's name and for no other; five minutes on the approval is forgotten, and what sent it and
+// showed it does nothing more; and a clipboard that takes no text is said.
 //
 // WHAT "THIS BROWSER KEEPS" IS, IN THIS FILE: the rows of the vault's object store (the vaults, the signing keys and
 // the notes beside them: ../store.ts), what the window's own storage holds, and the cookies of the vault's host that
@@ -58,7 +65,8 @@
 // so; how often it was asked is counted; its clipboard takes no text), the cookie jar of the vault's host
 // (../browser.testkit.ts `fakeJar`), the node's answer for the chain's id, or none where the row has it give none, and
 // the account's record as the page's one reader of it ends (chain-record.ts `readRecord`, stood in for here; what the
-// node's answers come to there is held on the service's own bytes in chain-record.test.ts).
+// node's answers come to there is held on the service's own bytes in chain-record.test.ts). What the node is asked for,
+// address by address, and how often the record's reader is asked, are counted.
 //
 // THE TERMINAL IS PLAYED TOO: a one-time key of the test's own, a link as a terminal writes one and the code it shows
 // for the account (cli-login-link.ts reads the one and makes the other; cli-login-link.test.ts holds both to the
@@ -186,6 +194,11 @@ let ends: DOMException | undefined;
 let meanwhile: (() => void) | undefined;
 /** Whether the node says which network it is. */
 let network: boolean;
+/** What the node was asked for, each address in turn; and how often the page's reader of an account's record was asked (`readRecord`, stood in for below). */
+let fetched: string[];
+let recordReads: number;
+/** How much of both had been asked when the first screen was last pressed (`presses`). */
+let pressedAt: { fetched: number; recordReads: number };
 /** What the page asked its window to run later, and after how many milliseconds. */
 let later: { run: () => void; ms: number }[];
 /** The cookie jar of the vault's host: the played document reads and writes it. */
@@ -198,6 +211,7 @@ let terminal: { privateKey: CryptoKey; point: Uint8Array; nonce: Uint8Array; fra
 vi.mock("./chain-record", async (original) => {
     const real = await original<typeof import("./chain-record")>();
     const readRecord: typeof real.readRecord = async () => {
+        recordReads += 1;
         if (chain === "no such account") return undefined;
         // (As the reader itself ends where the node answers 401, and where it answers any other status that is no answer.)
         if (chain === "not signed in") throw new real.NotSignedIn();
@@ -254,6 +268,9 @@ beforeEach(async () => {
     ends = undefined;
     meanwhile = undefined;
     network = true;
+    fetched = [];
+    recordReads = 0;
+    pressedAt = { fetched: 0, recordReads: 0 };
     later = [];
     jar = fakeJar();
     vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS);
@@ -296,6 +313,7 @@ beforeEach(async () => {
     });
     vi.stubGlobal("document", Object.assign(jar.document(), { title: "", getElementById: byId, createElement: played, body: { append: () => undefined } }));
     vi.stubGlobal("fetch", async (url: string) => {
+        fetched.push(url);
         if (url === "/common/chainid") return network ? new Response(JSON.stringify(CHAIN_HEX)) : new Response("", { status: 503 });
         return new Response("", { status: 404 });
     });
@@ -352,13 +370,16 @@ interface Typed {
     name?: string;
     code?: string;
 }
-/** The first screen is filled in, and its button is pressed, or (`"link"`) the small link under it. */
+/** The first screen is filled in, and its button is pressed, or (`"link"`) the small link under it. What the node and the record's reader had been asked by then is noted (`askedSincePress`). */
 const presses = (control: "button" | "link" = "button", typed: Typed = {}) => {
     byId("cl-name").value = typed.name ?? "alice";
     byId("cl-code").value = typed.code ?? terminal.code;
+    pressedAt = { fetched: fetched.length, recordReads };
     if (control === "button") byId("start-form").fire("submit");
     else byId("cl-other-way").fire("click");
 };
+/** What the page asked for since the first screen was last pressed: of the node, each address in turn, and how often of the reader of an account's record. */
+const askedSincePress = () => ({ node: fetched.slice(pressedAt.fetched), record: recordReads - pressedAt.recordReads });
 /** The page is opened from the terminal's link and shows its first screen. What this browser keeps then (`kept`). */
 const opened = async () => {
     await opens();
@@ -597,34 +618,35 @@ describe("THE PAGE DOES NOT START, though this browser keeps alice's vault and t
     });
 });
 
-describe("WHAT IS TYPED ON THE FIRST SCREEN IS NOT AN ACCOUNT'S NAME AND THE TERMINAL'S CODE FOR IT, though this browser keeps alice's vault and the device has the passkey that makes both keys the chain names: the page says which on that screen, before anything is read: no link is offered, the device is asked nothing, and nothing was done, as above", () => {
-    /** The first screen is sent with what `typed` has in the place of alice's name or of the terminal's code for her. */
+describe("WHAT IS TYPED ON THE FIRST SCREEN IS NOT AN ACCOUNT'S NAME AND THE TERMINAL'S CODE FOR IT, though this browser keeps alice's vault and the device has the passkey that makes both keys the chain names: the page says which on that screen, and between the press and the sentence it asks the node for nothing and does not ask for the account's record: no link is offered, the device is asked nothing, and nothing was done, as above", () => {
+    /** The first screen is sent with what `typed` has in the place of alice's name or of the terminal's code for her. What is seen at rest, and what the page asked for from the press until then (`askedSincePress`). */
     const sent = async (typed: Typed) => {
         await vaultOfPasskey();
         chain = keysOf(rootOfPasskey(PASSKEY.answers));
         const { before, rest } = await approve("button", undefined, typed);
-        return { before, rest: atRest(rest) };
+        return { before, rest: { ...atRest(rest), sincePress: askedSincePress() } };
     };
+    /** THE PAGE SAID WHY AND STOPPED (`stopped`, with no link), AND THE PRESS SET OFF NO READ: the node was asked for nothing and the account's record was not asked for. */
+    const notTaken = (why: string, before: ReturnType<typeof kept>) => ({ ...stopped(why, before, []), sincePress: { node: [], record: 0 } });
 
     it("A NAME NO ACCOUNT CAN HAVE (alice!): the page asks for the name of the account the terminal should act as", { timeout: 60_000 }, async () => {
         const { before, rest } = await sent({ name: "alice!" });
-        expect(rest).toEqual(stopped("Enter the name of the account the terminal should act as.", before, []));
+        expect(rest).toEqual(notTaken("Enter the name of the account the terminal should act as.", before));
     });
 
     it("THE CODE THE TERMINAL SHOWS FOR ANOTHER ACCOUNT (bob), typed for alice: that is not the code of the terminal this link is from, for alice", { timeout: 60_000 }, async () => {
         const { before, rest } = await sent({ code: terminal.codeForBob });
         expect(rest).toEqual(
-            stopped(
+            notTaken(
                 "That is not the code of the terminal this link is from, for alice. Look at the terminal you started: it shows its code under the link, for the account you told it. If its code is a different one, this link was not made by your terminal: close this page. Nothing was handed over.",
                 before,
-                [],
             ),
         );
     });
 
     it("NO CODE: the page asks for the code the terminal shows for alice", { timeout: 60_000 }, async () => {
         const { before, rest } = await sent({ code: "" });
-        expect(rest).toEqual(stopped("Type the code your terminal shows for alice. It shows it under the link, after you told it the account.", before, []));
+        expect(rest).toEqual(notTaken("Type the code your terminal shows for alice. It shows it under the link, after you told it the account.", before));
     });
 });
 
