@@ -273,6 +273,13 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
      */
     authServices(accounts: readonly string[]): Watch<readonly (string | null)[]>;
 
+    // ---- what an account given by its number is called ----
+    /**
+     * What each of `accounts` (account numbers) is called, in the order given, at most 64: the name; null: no name
+     * is registered for the number. As the supervisor's host said it when the watch was opened: it is not followed.
+     */
+    accountNames(accounts: readonly bigint[]): Watch<readonly (string | null)[]>;
+
     // ---- read at the moment of the action, once ----
     /** The accounts that registered `domain` as a host of theirs. */
     claimants(domain: string): Promise<string[]>;

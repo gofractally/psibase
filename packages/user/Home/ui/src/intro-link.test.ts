@@ -88,7 +88,8 @@ describe("the dock's connection to the introducer", () => {
     it("resolves a long identity and peer before delivering queued messages in order", async () => {
         const as = "abcdefghijklmnopqrstuvwx";
         const sender = "123456789012345678901234";
-        const t = setup(as, resolvedIntroCodec(async (query) => [query.includes("#ozfpdizuzqoya") ? as : sender]));
+        // (The connection's lookup is handed the NUMBERS it wants named, and answers one spelling for each.)
+        const t = setup(as, resolvedIntroCodec(async (ids) => ids.map((id) => (id === accountNumber(as) ? as : sender))));
         t.link.labels(["chat"]);
         await settle();
         t.node(0, hello(as));
@@ -96,6 +97,36 @@ describe("the dock's connection to the introducer", () => {
         t.node(0, deliver("bob", "chat", new Uint8Array([2])));
         await settle();
         expect(t.got.map((value) => value.from)).toEqual([sender, "bob"]);
+    });
+
+    it("THE NAMES COULD NOT BE ASKED: the connection is dropped in the words \"the account names could not be loaded\", what waits on it is refused with them, and it is opened again after the first wait", async () => {
+        const as = "abcdefghijklmnopqrstuvwx";
+        const t = setup(as, resolvedIntroCodec(async () => Promise.reject(new Error("it was not answered in the time it was given"))));
+        t.link.labels(["chat"]);
+        let refused = "";
+        t.link.send("bob", "chat", KIND.blob, new Uint8Array(1)).catch((why: Error) => void (refused = why.message));
+        await settle();
+        t.node(0, hello(as));
+        await settle();
+        expect([refused, t.opened.map((one) => one.closed)]).toEqual(["the account names could not be loaded", [true]]);
+        t.pass(RETRY_MS[0]);
+        await settle();
+        expect(t.opened.map((one) => one.closed)).toEqual([true, false]);
+    });
+
+    it("A NUMBER NO NAME IS REGISTERED FOR (a null entry) IS NEVER A SENDER'S NAME: what it sent is not delivered, and the connection is dropped in the same words", async () => {
+        const as = "abcdefghijklmnopqrstuvwx";
+        const sender = "123456789012345678901234";
+        const t = setup(as, resolvedIntroCodec(async (ids) => ids.map((id) => (id === accountNumber(as) ? as : null))));
+        t.link.labels(["chat"]);
+        await settle();
+        t.node(0, hello(as));
+        await settle();
+        let refused = "";
+        t.link.send("bob", "chat", KIND.blob, new Uint8Array(1)).catch((why: Error) => void (refused = why.message));
+        t.node(0, deliver(sender, "chat", new Uint8Array([1])));
+        await settle();
+        expect([t.got, refused, t.opened.map((one) => one.closed)]).toEqual([[], "the account names could not be loaded", [true]]);
     });
 
     it("closes a socket the node took for another account, and says nothing on it", async () => {

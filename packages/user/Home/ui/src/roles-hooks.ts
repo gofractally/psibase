@@ -372,7 +372,7 @@ const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve
  * an account, then its owners) gives each its own: a node that answers slowly over a chain of owners is still
  * answered, and one that takes a request and never answers ends that request, and so the question.
  */
-const CHAIN_ASK_MS = 10_000;
+export const CHAIN_ASK_MS = 10_000;
 /**
  * THE OWNERS' SERVICE (`OWNED_AUTH`) asked in GraphQL text through the dock's own host, FOR the signed-in account
  * (asks.ts: there is no address to ask at for a visitor, or before it is known who is there). IT IS THE ONE QUESTION
