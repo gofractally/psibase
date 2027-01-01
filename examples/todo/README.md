@@ -806,7 +806,8 @@ Safari or Firefox.
 `test/browser.mjs` is the page's test. It needs a running chain with the app
 deployed, Chromium, and the psibase checkout's `packages/user/Home/ui/e2e/lib.mjs`
 beside it. Its step for the home page's frame fails for an app that is not
-on the home page's list, and says so:
+on the home page's list, and says so. `tools/check-app todo` runs it as the
+app's walk, through `tests/walk.sh`, on a chain it boots itself. By hand:
 
 ```sh
 mkdir /tmp/todo-e2e && cd /tmp/todo-e2e && npm init -y && npm install playwright-core
