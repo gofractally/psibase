@@ -1066,6 +1066,12 @@ class Check(unittest.TestCase):
                 ["--client-plugins", "rust/nowhere"], ["--client-plugins", ""], ["--client-plugins"],
                 ["--built", "ui/site"], ["--built", ".."], ["--built", ""], ["--built"]):
             self.assertEqual(status(*not_read), 2, not_read)
+        # A path that leaves the tree, and one given from the top of the file system, are no folder of
+        # the tree: said so, and not taken for a folder of it that is spelled otherwise.
+        for given in ("../tree/home/ui", "home/../home/ui", os.path.join(self.tree, "home", "ui")):
+            exit_status, said = self.run_check("--pages", given)
+            self.assertEqual(exit_status, 2, said)
+            self.assertIn("`%s` is not a folder of the tree, by its path from the top of %s\n" % (given, self.tree), said)
 
     def test_a_folder_under_which_nothing_would_be_read_is_2_and_says_why(self):
         def refused(*arguments):
