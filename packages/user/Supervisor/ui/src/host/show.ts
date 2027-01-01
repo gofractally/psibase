@@ -26,3 +26,56 @@ export const showOf = (packed: Uint8Array): Show => {
     const show = Show.decode(packed, { rejectUnknown: true });
     return { root: show.root, items: show.items.map((item) => ({ ticket: item.ticket, app: item.app, says: item.says })) };
 };
+
+/**
+ * THE PAGE'S REQUEST THAT A SHOW NAMES AS ITS ROOT, as this host counts its requests. Undefined: a root past what a
+ * number holds exactly, which is no request this host numbered (and is not rounded to one that it did).
+ */
+export const requestOf = (root: bigint): number | undefined => (root <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(root) : undefined);
+
+/**
+ * WHY A SHOW IS NOT TAKEN BY THIS HOST: what is shown goes under the page that asked, and only the dock puts
+ * something under a page. So a show is taken for a page of the app that the dock carries, and for nothing else: not
+ * for a page at its own address, not for the dock's own channel to the app's plugin, and not where the page that
+ * asked is gone.
+ */
+export const SHOWN_ONLY_INSIDE_HOME = "show: stored actions are shown only for an app that is open inside Home";
+
+/** How the dock names the channel of a frame that shows one stored action: this, and then the ticket's number. */
+export const SHOW_CHANNEL = "show/";
+
+/** A ticket's number as text: the decimal digits of a whole number of 64 bits from 1 on, with no nought in front. Undefined: anything else. */
+export const ticketOf = (digits: unknown): bigint | undefined => {
+    if (typeof digits !== "string" || !/^[1-9][0-9]{0,19}$/.test(digits)) return undefined;
+    const ticket = BigInt(digits);
+    return ticket < 1n << 64n ? ticket : undefined;
+};
+
+/**
+ * THE TICKET A CHANNEL'S NAME SAYS. Undefined: the name is no show frame's (it does not begin as one). Null: it
+ * begins as one and says no ticket: such a name is nobody's, and nothing is opened for it.
+ */
+export const ticketOfChannel = (name: string): bigint | null | undefined => (name.startsWith(SHOW_CHANNEL) ? (ticketOf(name.slice(SHOW_CHANNEL.length)) ?? null) : undefined);
+
+/**
+ * WHERE SHOWS ARE TAKEN: this host's own number for each page that has stored actions shown under it, which is what
+ * the broker keeps a show's tickets by (`Broker.showTaken`, `Broker.placeGone`). A page has ONE number, from its
+ * first show until it goes, so its next show ends the one before; no two pages have the same, and a number is
+ * given once.
+ */
+export class Places<Page> {
+    private last = 0;
+    private numbers = new Map<Page, number>();
+    /** The page's number: the one it has, or the next. */
+    of(page: Page): number {
+        let number = this.numbers.get(page);
+        if (number === undefined) this.numbers.set(page, (number = ++this.last));
+        return number;
+    }
+    /** The page is gone: the number it had, where it had one. It has none from here on. */
+    gone(page: Page): number | undefined {
+        const number = this.numbers.get(page);
+        this.numbers.delete(page);
+        return number;
+    }
+}

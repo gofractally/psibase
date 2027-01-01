@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import { bool, list, optional, record, u64 } from "../../../../../../external/psio/js/src/index";
 import { fromHex } from "./host";
-import { type Show, showOf } from "./show";
+import { Places, type Show, requestOf, showOf, ticketOf, ticketOfChannel } from "./show";
 
 type Row = { name: string; root: string; items: { ticket: string; app: string; says: boolean }[]; packed: string };
 
@@ -46,5 +46,35 @@ describe("the packed record of a show, as the broker hands it to this host", () 
         // The same values with no member more are read: what is refused is the member.
         const plain = record("Show", { root: u64, items: list(record("ShowItem", item)) }).encodeChecked(values);
         expect([came(plain), came(longerShow), came(longerItem)]).toEqual(["read", "refused", "refused"]);
+    });
+});
+
+describe("the name of a channel that shows one stored action, and this host's number for a page that has some shown", () => {
+    it("a ticket's number is the decimal digits of a whole number of 64 bits from 1 on, as text, and nothing else is one: not nought, not a nought in front, not a sign, a space or a point, not 2 to the 64th, and not a number that is no text", () => {
+        const most = 18446744073709551615n;
+        const none = ["0", "07", "+7", "-7", " 7", "7 ", "7.0", "0x7", "7n", "", `${most + 1n}`, "99999999999999999999", "100000000000000000000", 7, 7n, null, undefined, ["7"]];
+        expect(["1", "7", `${most}`, ...none].map((said) => ticketOf(said))).toEqual([1n, 7n, most, ...none.map(() => undefined)]);
+    });
+
+    it("a channel's name says a ticket as `show/` and that number: any other name is no such channel's, and one that begins so and says no ticket is nobody's", () => {
+        const others = ["dock", "dock/show", "board:1:show/1", "shows/1", "Show/1", "show", " show/1", ""];
+        const nobodys = ["show/", "show/0", "show/07", "show/1/2", "show/x", "show/ 1", "show/18446744073709551616"];
+        expect(["show/1", "show/18446744073709551615", ...others, ...nobodys].map((name) => ticketOfChannel(name))).toEqual([
+            1n,
+            18446744073709551615n,
+            ...others.map(() => undefined),
+            ...nobodys.map(() => null),
+        ]);
+    });
+
+    it("a page has one number from its first show until it goes; another page has another; and a page that has some shown again after it went has a new one", () => {
+        const places = new Places<object>();
+        const [first, second] = [{}, {}];
+        expect([places.of(first), places.of(second), places.of(first), places.gone(first), places.gone(first), places.of(first), places.of(second), places.gone({})]).toEqual([1, 2, 1, 1, undefined, 3, 2, undefined]);
+    });
+
+    it("the request a show names as its root is that number as this host counts its requests, and a root past what a number holds exactly names none: it is not rounded to a request of this host's", () => {
+        const exact = 9007199254740991n;
+        expect([0n, 1n, exact, exact + 1n, exact + 2n, 18446744073709551615n].map(requestOf)).toEqual([0, 1, Number(exact), undefined, undefined, undefined]);
     });
 });
