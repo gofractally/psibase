@@ -1041,6 +1041,17 @@ The vault's pages ask their own host for these things, and nothing else:
    the node's answer is a status, a request that does not arrive, or a body
    that is no packed answer.
 
+   Where the record is read, the page hands over the key only if what the
+   approval is given with (the passkey, or the secret key typed in its place)
+   makes both keys the record names. `ui/src/cli-login/page.test.ts` holds
+   that comparison by running the page with the read stood in for: what
+   makes neither key, or one of the two, is refused in the page's words for
+   it, and so is a name with no record; nothing is posted to the terminal,
+   no signing key is kept, the vault's record is as it was and the note that
+   a terminal was handed the key is not written. Once the other way: the
+   passkey that makes both keys is taken, and the record posted opens with
+   the terminal's key.
+
 3. `/common/transit/<slot>` (`ui/src/transit.ts`): a value handed between two
    of the vault's documents that do not share storage. `PUT` leaves it,
    `POST …/take` takes it once; the node keeps it for the vault's host in a
