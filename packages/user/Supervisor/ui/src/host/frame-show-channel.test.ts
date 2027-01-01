@@ -267,17 +267,21 @@ describe("a channel that shows one stored action, when what the key store says o
         expect([kinds(PAGE), kinds(SHOWS)]).toEqual([[{ kind: "session-changed" }], []]);
     });
 
-    it("another account in front: it leaves its host and is entered on NONE; it is told once that its session ended, and a call, a live query and the network's name on it are answered so by the frame and reach no host; a page the dock carries is on the new account's host", async () => {
+    it("another account in front: it leaves its host and is entered on NONE; it is told once that its session ended, not again when the next event is read, and a call, a live query and the network's name on it are answered so by the frame and reach no host; a page the dock carries is on the new account's host", async () => {
         const PAGE = "shop:5:main";
         await carries("shop", PAGE);
         const SHOWS = await shows("shop", 12n);
         const pagesBefore = paged(host.attached, "shop").filter((a) => a.user === "alice").length;
-        [who.user, who.accounts] = ["bob", ["bob"]];
+        // (The writer changes the two records a step apart: TWO events, each one more fresh read. First who is entered, then the accounts.)
+        [who.user, who.accounts] = ["bob", ["alice"]];
         await reread("home");
         // (Every page the dock carries here is on bob's host by then; what a channel that shows was handed is looked at after that.)
         await until(() => paged(host.attached, "shop").filter((a) => a.user === "bob").length === pagesBefore);
+        who.accounts = ["bob"];
+        await reread("home");
         const ended = { kind: "state", state: { status: "stale", reason: "the session ended", user: "", service: "shop", session: 0 } };
-        expect([shown(host.attached, 12n).map((a) => a.user), shown(host.detached, 12n).map((a) => a.user), kinds(SHOWS)]).toEqual([["alice"], ["alice"], [ended]]);
+        // (The second event was read: the page is told to ask its session again. The channel that shows was told at the first, and nothing at the second.)
+        expect([shown(host.attached, 12n).map((a) => a.user), shown(host.detached, 12n).map((a) => a.user), kinds(SHOWS), kinds(PAGE).at(-1)]).toEqual([["alice"], ["alice"], [ended], { kind: "session-changed" }]);
         dock(SHOWS, { action: "call", id: 61, method: "m", args: "{}" });
         dock(SHOWS, { action: "live", id: 62, query: new Uint8Array([1, 2]) });
         dock(SHOWS, { action: "live-stop", id: 62 });

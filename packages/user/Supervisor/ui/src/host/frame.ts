@@ -1216,6 +1216,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (The page is being entered: what it is entered as is compared with what is read now.)
         await entering.get(page.key);
         if (page.closed) return;
+        // (A channel whose session ended here is on no host and is entered on none again: it was told so then, once.)
+        if (page.over) return;
         const before = page.seen;
         const host = page.host;
         const now = await who(page);
