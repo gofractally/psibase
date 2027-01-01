@@ -214,6 +214,9 @@ struct Ui {
     /// it ([`load`]). Wanted until the first read that began after the
     /// link was kept is in.
     wanted: Option<Wanted>,
+    /// A TRANSFER JUST SENT, the same way, on the screen of what is on
+    /// its way: by its link, which names it.
+    wanted_sent: Option<WantedSent>,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
     holdings: Held,
@@ -230,6 +233,13 @@ struct Ui {
 struct Wanted {
     chain: String,
     seq: u64,
+    asked: bool,
+}
+
+/// A transfer just sent, by what names it: its link. `asked`: as
+/// [`Wanted`]'s.
+struct WantedSent {
+    link: String,
     asked: bool,
 }
 
@@ -550,10 +560,10 @@ fn before_links(ui: &Ui) -> usize {
 }
 
 /// The number of a screen's mark where NO ROW IS MARKED: the row it was
-/// on went away, or a link was just kept and its transfer is not shown
-/// (not yet, or not among those listed). No row has this number, so
-/// Enter and the other keys of a row do nothing; ↑ and ↓ mark a row
-/// again.
+/// on went away, or a link was just kept, or a transfer just sent, and
+/// its transfer is not shown (not yet, or not among those listed). No
+/// row has this number, so Enter and the other keys of a row do nothing;
+/// ↑ and ↓ mark a row again.
 const NO_ROW: usize = usize::MAX;
 
 /// WHAT A SCREEN'S MARK IS ON, by what the row is and not by its number:
@@ -953,6 +963,9 @@ async fn load() -> Result<()> {
                 if let Some(wanted) = &mut ui.wanted {
                     wanted.asked = true;
                 }
+                if let Some(wanted) = &mut ui.wanted_sent {
+                    wanted.asked = true;
+                }
             });
             // What is here for anybody; then the signed-in account's own.
             let holdings = plugin().holdings(Page::first(LISTED)).await?;
@@ -1021,6 +1034,8 @@ async fn load() -> Result<()> {
                 };
                 let within = |selected: usize| selected.min(rows.saturating_sub(1));
                 match &mut ui.mode {
+                    // (Nothing marked: a transfer just sent is not shown.)
+                    Mode::Sent(NO_ROW) => {}
                     Mode::Sent(selected) => *selected = within(*selected),
                     Mode::Waiting(selected)
                     | Mode::Link { back: selected, .. }
@@ -1067,6 +1082,20 @@ async fn load() -> Result<()> {
                         }
                         None if wanted.asked => {}
                         None => ui.wanted = Some(wanted),
+                    }
+                }
+                // A TRANSFER JUST SENT IS MARKED THE SAME WAY on the
+                // screen of what is on its way: by what names it, by the
+                // read that shows it, only while nothing is marked there;
+                // and it is wanted until the first read that began after
+                // the send is in.
+                if let Some(wanted) = ui.wanted_sent.take() {
+                    match ui.sent.iter().position(|row| row.link == wanted.link) {
+                        Some(place) if matches!(ui.mode, Mode::Sent(NO_ROW)) => {
+                            ui.mode = Mode::Sent(place)
+                        }
+                        None if !wanted.asked => ui.wanted_sent = Some(wanted),
+                        _ => {}
                     }
                 }
             });
@@ -1344,19 +1373,31 @@ impl ViewHandler for View {
                         .await;
                     match sent {
                         Ok(receipt) => {
-                            // It is on its way: shown there, selected.
-                            reload().await;
-                            let at = with(|ui| {
-                                ui.sent
-                                    .iter()
-                                    .rposition(|row| Some(row.seq) == receipt.seq)
-                                    .unwrap_or(0)
-                            });
+                            // IT IS ON ITS WAY: its screen opens, and THE
+                            // TRANSFER SENT IS MARKED THERE BY WHAT NAMES
+                            // IT, by the read that shows it (`load`): not
+                            // by a number read off the lists held here.
+                            // The plugin says that something changed
+                            // before it answers, so a read is out now and
+                            // the one asked for here follows it: these
+                            // lists are older than the send. And a read
+                            // lists the first PAGE of what was sent,
+                            // which may not hold it. UNTIL A READ SHOWS IT
+                            // NOTHING IS MARKED: never the first row,
+                            // whose details and link would stand under
+                            // "Sent …" as if they were this transfer's.
                             // (Where the form was left while the call
                             // was out, no screen opens: it is said.)
                             if on_the_form() {
-                                enter(Mode::Sent(at));
+                                with(|ui| {
+                                    ui.wanted_sent = Some(WantedSent {
+                                        link: receipt.link.clone(),
+                                        asked: false,
+                                    })
+                                });
+                                enter(Mode::Sent(NO_ROW));
                             }
+                            reload().await;
                             let sent_words = format!(
                                 "Sent {} {} to {}.",
                                 fields[AMOUNT].trim(),

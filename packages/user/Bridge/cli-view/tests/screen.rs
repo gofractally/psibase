@@ -92,8 +92,9 @@ struct Played {
     /// them): that read is out until `let_go`.
     hold_load: Option<usize>,
     /// AS THE PLUGIN DOES: before it answers an act that changes what is
-    /// listed (a take, a receive, a cancel, a link kept or forgotten, an
-    /// address kept), it says that something changed.
+    /// listed (a send, a take back, a take, a receive, a cancel, a link
+    /// kept or forgotten, an address kept, a network kept), it says that
+    /// something changed.
     announce: bool,
     held: Vec<(u64, &'static str, Vec<u8>)>,
     /// What a page asked for with a cursor is refused with, if anything.
@@ -550,7 +551,10 @@ impl Played {
             other => panic!("the view asked its plugin for {other}"),
         };
         // (The plugin's word goes out before its answer.)
-        const ACTS: [&str; 6] = [
+        const ACTS: [&str; 9] = [
+            "send_to",
+            "take_back",
+            "use_provider",
             "take",
             "receive",
             "void",
@@ -1028,6 +1032,182 @@ fn where_the_client_cannot_ask_a_new_network_the_person_is_handed_to_the_bridges
     assert!(
         screen.starts_with("Send to another network") && screen.contains("bob@new.example"),
         "the form stays: {screen}"
+    );
+}
+
+/// The link that stands under the list of what is on its way: its rows
+/// joined. Empty: no transfer's details are shown.
+fn link_shown(screen: &str) -> String {
+    let rows: Vec<&str> = screen
+        .lines()
+        .skip_while(|line| !line.starts_with("/receive?"))
+        .take_while(|line| !line.is_empty())
+        .collect();
+    rows.concat()
+}
+
+const SENT_KEYS: &str =
+    "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
+const SENT_KEYS_NO_ROW: &str = "↑↓ a transfer   r read again   Esc back";
+const SENT_10: &str = "Sent 10 cfe to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/";
+
+/// The send form filled, ready for Enter.
+fn form_filled(played: &mut Played) {
+    played.key("s");
+    played.keys("cfe");
+    played.key("Tab");
+    played.keys("10");
+    played.key("Tab");
+    played.keys("bob@chain-b.example");
+}
+
+/// AFTER A SEND THE MARK IS ON THE TRANSFER THAT WAS SENT, found by what
+/// names it, and the details and the link under the list are its own.
+/// AS THE PLUGIN DOES, it says that something changed before it answers:
+/// the view's read on that word is out when the answer comes, and the
+/// lists the view holds then are older than the send.
+#[test]
+fn after_a_send_the_mark_is_on_the_transfer_that_was_sent() {
+    let mut played = Played {
+        sent: vec![progress(0, state::SENT), progress(1, state::SENT)],
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    // Enter sends. The read on the plugin's word is held back.
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    // It is said that it was sent, and its screen is shown. The lists
+    // are from before the send: the new transfer is not on it. NOTHING
+    // IS MARKED, and no other transfer's details or link are shown as
+    // if they were its own.
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(played.green, SENT_10);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    assert_eq!(link_shown(&played.screen), "");
+    assert_eq!(played.hint, SENT_KEYS_NO_ROW);
+    // The read comes, and the one after it: the mark is on the transfer
+    // sent, and the link shown is its link.
+    played.let_go();
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 10.00 cfe to bob number 2"],
+        "{}",
+        played.screen
+    );
+    assert_eq!(link_shown(&played.screen), link_of(&here(), 2));
+    assert_eq!(played.green, SENT_10);
+    assert_eq!(played.hint, SENT_KEYS);
+}
+
+/// Without a read held back: the same, at once.
+#[test]
+fn a_second_send_marks_the_second_transfer_not_the_first() {
+    let mut played = Played {
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    for seq in 0..2 {
+        form_filled(&mut played);
+        played.key("Enter");
+        assert_eq!(
+            marked(&played.screen),
+            [format!("▸ 10.00 cfe to bob number {seq}")],
+            "{}",
+            played.screen
+        );
+        assert_eq!(link_shown(&played.screen), link_of(&here(), seq));
+        played.key("Esc");
+    }
+}
+
+/// THE TRANSFER SENT IS NOT AMONG THOSE LISTED (the first twenty of
+/// what this device sent): nothing is marked. Not the first row, whose
+/// link would stand under "Sent …".
+#[test]
+fn a_send_whose_transfer_is_not_among_those_listed_marks_nothing() {
+    let mut played = Played {
+        sent: (0..20).map(|seq| progress(seq, state::SENT)).collect(),
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    played.key("Enter");
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(played.green, SENT_10);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    assert_eq!(link_shown(&played.screen), "");
+    assert_eq!(played.hint, SENT_KEYS_NO_ROW);
+    // t takes nothing back.
+    played.asked();
+    played.key("t");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+    // A later read that shows it (transfers before it are no longer
+    // kept here) marks nothing either.
+    played.sent.drain(..5);
+    played.key("r");
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    // ↓ marks the first row, for everyone to see, and its link is shown.
+    played.key("Down");
+    assert_eq!(marked(&played.screen), ["▸ 10.00 cfe to bob number 5"]);
+    assert_eq!(link_shown(&played.screen), link_of(&here(), 5));
+    assert_eq!(played.hint, SENT_KEYS);
+}
+
+/// A READ THAT WAS OUT WHEN THE TRANSFER WAS SENT, and does not show it,
+/// leaves it wanted: the read that began after the send marks it.
+#[test]
+fn a_read_that_was_out_when_a_transfer_was_sent_leaves_it_wanted() {
+    let mut played = Played {
+        sent: (0..20).map(|seq| progress(seq, state::SENT)).collect(),
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    let out = played.loads + 1;
+    played.hold_load = Some(out);
+    played.key("Enter");
+    // The read that was out comes, and the one that began after the
+    // send is held back in its turn. The first does not show the
+    // transfer (it is the twenty-first): nothing is marked.
+    played.let_go_until(out + 1);
+    assert_eq!(played.loads, out + 1);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    // Meanwhile transfers before it are no longer kept here. The read
+    // that began after the send shows the one sent, and marks it.
+    played.sent.drain(..5);
+    played.let_go();
+    assert_eq!(marked(&played.screen), ["▸ 10.00 cfe to bob number 20"]);
+    assert_eq!(link_shown(&played.screen), link_of(&here(), 20));
+}
+
+/// KEYS IN FLIGHT on that screen: a row the person marks before the read
+/// comes keeps the mark, and t acts on that one.
+#[test]
+fn a_transfer_marked_before_the_read_that_shows_the_one_sent_keeps_the_mark() {
+    let mut played = Played {
+        sent: vec![progress(0, state::SENT), progress(1, state::SENT)],
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    played.key("Down");
+    assert_eq!(marked(&played.screen), ["▸ 10.00 cfe to bob number 0"]);
+    played.let_go();
+    assert_eq!(marked(&played.screen), ["▸ 10.00 cfe to bob number 0"]);
+    assert_eq!(link_shown(&played.screen), link_of(&here(), 0));
+    played.asked();
+    played.key("t");
+    assert_eq!(
+        played.asked(),
+        [said("take_back", &format!("{}|0", there()))]
     );
 }
 
