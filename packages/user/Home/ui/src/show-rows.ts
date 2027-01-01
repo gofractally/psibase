@@ -1,0 +1,363 @@
+// STORED ACTIONS THAT AN APP'S PAGE HAS SHOWN: HOME'S ROWS UNDER THAT PAGE. This file is the rule, with no document
+// and no clock, so that it is tested without a page (show-rows.test.ts). NOTHING OF HOME'S PAGE CALLS IT YET.
+//
+// WHAT IT IS FOR. An app that keeps other apps' actions for later cannot say what one of them does: the words would
+// be the asking app's own, about an action that is another app's. So its plugin has them SHOWN, and the supervisor
+// tells Home, for the page that asked, one packed record (packages/shared-ui/lib/show-record.ts): for each stored
+// action a ticket, the app the action belongs to, and whether that app says what its stored actions are. Nothing of
+// an action is in the record.
+//
+// THE RULE OF THE SHOW: A STORED ACTION IS SHOWN ONLY IN ITS OWN APP'S PAGE. Under the page that asked Home draws
+// ROWS, one a stored action, in the record's order. A row says WHERE a page of the owning app opens: that app's
+// picture and Home's own name for it. A press opens the owning app's own page in a frame in the row, and that page
+// says what the action does. HOME NEVER LISTS, NAMES OR DESCRIBES AN ACTION: every word of a row is one of the fixed
+// sentences below (`ROW_WORDS`), filled with an account's name and the name its listing gives.
+//
+// A FRAME ONLY BY HOME'S ONE RULE FOR FRAMING (main.ts `mayShow`: arrive.ts `mayFrame`). The owning app's page is
+// entered as the account like any page under the dock, so a stored action is no way around "only an app the person
+// has added is framed": a row whose owner Home may not frame opens nothing, and says so.
+//
+// ONE OPEN AT A TIME, AND BY THE PERSON'S PRESS. A press on a closed row opens it and closes every other row of the
+// page; a press on the open row closes it. A LIST OF ONE IS OPEN FROM THE START, with no press, only where the page
+// that asked is in front and Home drew no list for that app less than `ASK_AGAIN_MS` before (`showCame`): an app's
+// page decides when it shows, and may not have an added app's page loaded again and again with no press.
+//
+// EACH EVENT IS "STATE IN, STATE OUT" (`showCame`, `rowPressed`, `pageGreeted`, `pageFailed`, `showOver`,
+// `pageGone`, `ruledAgain`). What is drawn, and which frames there are, is read from the state (`pictureOf`,
+// `framesOf`): a frame is made and taken away only to match that list, and nothing else decides that one exists.
+import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import type { Show } from "../../../../shared-ui/lib/show-record.ts";
+import { ASK_AGAIN_MS, type AskedOf, namedApp, nextAsking, waitsForList } from "./arrive";
+
+/**
+ * THE MOST ROWS HOME DRAWS FOR ONE PAGE: the most stored actions the broker holds open for the shows of one asking
+ * app (rust/psibase_broker/src/show.rs `MAX_OPEN_TICKETS_OF_ONE_APP`). A record of more is not the broker's.
+ */
+export const MOST_ROWS = 32;
+
+/**
+ * THE HEIGHT OF A ROW'S FRAME (px). The page in it is another app's, of another origin: Home cannot measure it, so
+ * the page says how tall it is and the frame is made that tall, held between these two. A page taller than the most
+ * scrolls inside its frame. (The form of the approval sheet's height: ask-sheet.ts.)
+ */
+export const ROW_FRAME = { least: 120, most: 480 } as const;
+
+/** What a page said its height is, as the frame's: a finite number above nought, up to a whole pixel, within the bounds. Undefined: anything else, which leaves the frame as it is. */
+export const frameHeight = (said: unknown): number | undefined =>
+    typeof said === "number" && Number.isFinite(said) && said > 0 ? Math.min(Math.max(Math.ceil(said), ROW_FRAME.least), ROW_FRAME.most) : undefined;
+
+/**
+ * THE PATH OF THE OWNING APP'S PAGE THAT SHOWS ONE STORED ACTION, at that app's own origin. HOME'S OWN: a fixed page
+ * and the ticket's number, every digit of it (a ticket is a whole number of 64 bits, more than a page's number holds
+ * exactly). Nothing a page said is in it.
+ */
+export const showPath = (ticket: bigint): string => `/show.html?ticket=${ticket.toString(10)}`;
+
+/**
+ * THE SENTENCES OF A ROW, Home's own. `named`: the app as Home's sentences name it, the account first (arrive.ts
+ * `namedApp`); `app`: its account alone.
+ */
+export const ROW_WORDS = {
+    /** A row's place in a list of several. A list of one has none. */
+    place: (i: number, n: number): string => `Action ${i} of ${n}`,
+    /** Between the place and what follows it. */
+    then: " · ",
+    doesNotSay: (named: string): string => `${named} does not say what this does.`,
+    notYours: (app: string): string => `@${app} is not one of your apps, so its page is not opened here.`,
+    /** Home could not ask the store or the chain about the app: nothing is concluded, so "is not one of your apps" is not said. */
+    unchecked: (app: string): string => `Home could not check @${app} just now, so its page is not opened here.`,
+    noName: "This action belongs to an account Home cannot name. Nothing says what it does.",
+    /** Under the label of an open row whose page never came up, or left. */
+    failed: (app: string): string => `@${app} could not show this here.`,
+    /** The frame's title: read out, not drawn. */
+    title: (app: string): string => `@${app}'s own page: what this action does`,
+} as const;
+
+/**
+ * WHAT HOME KNOWS OF AN OWNER NOW. "may": it may frame a page of it. "may-not": it may not, and nothing is left to
+ * ask. "not-known": it may not as things are, and the account's list is not read yet or a question about the app is
+ * still open (the store's, then the chain's: arrive.ts `nextAsking`). NOT KNOWN IS NOT "MAY": no frame is made.
+ */
+export type Knows = "may" | "may-not" | "not-known";
+export const knowsOf = (app: string, now: { listRead: boolean; mayShow: (app: string) => boolean; said: AskedOf }): Knows =>
+    waitsForList(app, now.listRead) ? "not-known" : now.mayShow(app) ? "may" : nextAsking(app, now.said) ? "not-known" : "may-not";
+
+/** One stored action as the record says it: its ticket; its owner's account name, "" where the number spells none; whether the owner says what a stored action is. */
+export type RowRead = { ticket: bigint; app: string; says: boolean };
+
+/**
+ * THE ROWS OF A RECORD, in its order. An owner is named through the tree's one codec, and only a name an app's
+ * account can have is one (as everywhere an app is framed): any other number spells none.
+ * UNDEFINED: THE RECORD IS NOT THE BROKER'S AND IS DROPPED WHOLE: it holds more rows than `MOST_ROWS`, or one ticket
+ * twice (a ticket is the broker's own and never used twice; a row is known by it).
+ */
+export const rowsRead = (show: Pick<Show, "items">): RowRead[] | undefined => {
+    if (show.items.length > MOST_ROWS) return undefined;
+    const rows = show.items.map((item) => {
+        const name = accountName(item.app);
+        return { ticket: item.ticket, app: appNamePattern.test(name) ? name : "", says: item.says };
+    });
+    return new Set(rows.map((row) => row.ticket)).size === rows.length ? rows : undefined;
+};
+
+/**
+ * WHAT A ROW IS, decided in this order: the number spells no name; the owner does not say what its stored actions
+ * are; Home may not frame the owner ("unchecked": and nothing is concluded, it could not ask); else IT OPENS.
+ * Only a row that opens ever has a frame.
+ */
+export type RowIs = "no-name" | "does-not-say" | "not-yours" | "unchecked" | "opens";
+const isOf = (row: RowRead, knows: (app: string) => Knows): RowIs => {
+    if (!row.app) return "no-name";
+    if (!row.says) return "does-not-say";
+    const known = knows(row.app);
+    return known === "may" ? "opens" : known === "not-known" ? "unchecked" : "not-yours";
+};
+
+/**
+ * A row as Home keeps it. `open`: the row is open; none: it is closed (and a row that does not open never has one).
+ * `load`: which opening it is, counted over every row: each opening is a load of its own, in a frame of its own.
+ * `at`: its page has not said hello yet ("waiting": nothing of it is drawn), is shown, or "failed" (its wait ran out,
+ * or it left: nothing of it is drawn again, and no frame is kept for it).
+ */
+export type Row = RowRead & { is: RowIs; open?: { load: number; at: "waiting" | "shown" | "failed" } };
+/** One page's show: the page that asked (Home's number for it), its app, the channel the show came on, the rows. */
+export type Shown = { page: number; app: string; channel: string; rows: Row[] };
+/**
+ * EVERYTHING HOME KEEPS OF SHOWS. `pages`: ONE SHOW FOR A PAGE, THE LATEST. `drew`: when Home last drew a list,
+ * KEPT BY THE ASKING APP (a page that loads itself anew is a new page, and is the same app). `loads`: how many times
+ * a row was opened.
+ */
+export type ShowRows = { pages: Shown[]; drew: Record<string, number>; loads: number };
+export const noRows = (): ShowRows => ({ pages: [], drew: {}, loads: 0 });
+
+const closed = (row: Row): Row => ({ ticket: row.ticket, app: row.app, says: row.says, is: row.is });
+
+/** A show as it comes: the page that asked, its app, the channel, the rows as read (`rowsRead`). */
+export type ShowCame = { page: number; app: string; channel: string; rows: RowRead[] };
+
+/**
+ * A SHOW COMES. The page's rows ARE these: what it had is gone. No rows: the page has none.
+ * ONE ROW, AND IT OPENS: it is open from the start IF the page that asked is in front (`inFront`: a page the person
+ * is not looking at has no other app's page loaded for it) AND Home drew no list for that APP less than
+ * `ASK_AGAIN_MS` before. Otherwise every row is closed. Two times compared at the event; nothing runs on a clock.
+ * THE TIME OF THIS DRAW IS KEPT wherever the list is not empty, also where its one row was drawn closed: a page that
+ * shows every second never gets an open row.
+ */
+export const showCame = (state: ShowRows, show: ShowCame, now: { knows: (app: string) => Knows; at: number; inFront: boolean }): ShowRows => {
+    const others = state.pages.filter((one) => one.page !== show.page);
+    if (!show.rows.length) return { ...state, pages: others };
+    const last = state.drew[show.app];
+    const rows: Row[] = show.rows.map((row) => ({ ...row, is: isOf(row, now.knows) }));
+    const byItself = rows.length === 1 && rows[0].is === "opens" && now.inFront && !(last !== undefined && now.at - last < ASK_AGAIN_MS);
+    const loads = byItself ? state.loads + 1 : state.loads;
+    if (byItself) rows[0] = { ...rows[0], open: { load: loads, at: "waiting" } };
+    return { pages: [...others, { page: show.page, app: show.app, channel: show.channel, rows }], drew: { ...state.drew, [show.app]: now.at }, loads };
+};
+
+/**
+ * A ROW IS PRESSED. A row that does not open: nothing. The open row: closed. A closed row: it is open, as a new
+ * load, AND EVERY OTHER ROW OF THE PAGE IS CLOSED.
+ */
+export const rowPressed = (state: ShowRows, page: number, ticket: bigint): ShowRows => {
+    const shown = state.pages.find((one) => one.page === page);
+    const row = shown?.rows.find((one) => one.ticket === ticket);
+    if (!shown || !row || row.is !== "opens") return state;
+    const opens = !row.open;
+    const loads = opens ? state.loads + 1 : state.loads;
+    const rows = shown.rows.map((one): Row => (one === row && opens ? { ...closed(one), open: { load: loads, at: "waiting" } } : closed(one)));
+    return { ...state, loads, pages: state.pages.map((one) => (one === shown ? { ...shown, rows } : one)) };
+};
+
+/** Every row, with the one of that load changed. */
+const withLoad = (state: ShowRows, load: number, change: (open: NonNullable<Row["open"]>) => NonNullable<Row["open"]>): ShowRows => ({
+    ...state,
+    pages: state.pages.map((shown) => ({ ...shown, rows: shown.rows.map((row) => (row.open?.load === load ? { ...row, open: change(row.open) } : row)) })),
+});
+
+/** THE OPEN ROW'S PAGE SAID HELLO (slot.ts decided that it did): it is shown. Only a page that waits is. */
+export const pageGreeted = (state: ShowRows, load: number): ShowRows => withLoad(state, load, (open) => (open.at === "waiting" ? { ...open, at: "shown" } : open));
+
+/** ITS WAIT RAN OUT, OR IT LEFT (slot.ts): failed, also where it was shown before. The row stays open, and says so. */
+export const pageFailed = (state: ShowRows, load: number): ShowRows => withLoad(state, load, (open) => ({ ...open, at: "failed" }));
+
+/** THE SHOW IS OVER on a channel (the page closed it; its host is another): the page's rows go WHERE THEY ARE THAT CHANNEL'S. */
+export const showOver = (state: ShowRows, page: number, channel: string): ShowRows => ({ ...state, pages: state.pages.filter((one) => !(one.page === page && one.channel === channel)) });
+
+/** THE PAGE THAT ASKED IS GONE: it has no rows. */
+export const pageGone = (state: ShowRows, page: number): ShowRows => ({ ...state, pages: state.pages.filter((one) => one.page !== page) });
+
+/**
+ * WHAT HOME MAY FRAME CHANGED (the account's list was read again; an answer about an app was kept): EACH ROW IS WHAT
+ * IT IS NOW. An open row that no longer opens is closed; one that opens now is closed until it is pressed.
+ */
+export const ruledAgain = (state: ShowRows, knows: (app: string) => Knows): ShowRows => ({
+    ...state,
+    pages: state.pages.map((shown) => ({
+        ...shown,
+        rows: shown.rows.map((row): Row => {
+            const is = isOf(row, knows);
+            return is === "opens" && row.is === "opens" ? row : { ...closed(row), is };
+        }),
+    })),
+});
+
+/** A frame there is: for which opening, under which page, whose page it is, the ticket, the path Home starts and the frame's title. */
+export type ShowFrame = { load: number; page: number; app: string; ticket: bigint; path: string; title: string };
+/**
+ * THE FRAMES THERE ARE: one for each open row whose page waits or is shown, and none else. A row whose page failed
+ * has none: a document that never greeted, or left, is not kept running under a row.
+ */
+export const framesOf = (state: ShowRows): ShowFrame[] =>
+    state.pages.flatMap((shown) =>
+        shown.rows.flatMap((row) => (row.open && row.open.at !== "failed" ? [{ load: row.open.load, page: shown.page, app: row.app, ticket: row.ticket, path: showPath(row.ticket), title: ROW_WORDS.title(row.app) }] : [])),
+    );
+
+/**
+ * A ROW AS IT IS DRAWN. `app`: the owner, for its picture as Home draws an app; "" where Home cannot name it.
+ * `line`: the row's ONE line: its place in a list of several, then the app as Home names it (a row that opens) or the
+ * sentence that says why nothing opens; a list of one has no place. `at`: a row that opens is "closed", or open with
+ * its page waiting, shown or failed; none: the row opens nothing, is no button, and is drawn as not offered.
+ * `under`: what stands under the line of an open row whose page failed. `load`: the open row's frame (`framesOf`).
+ */
+export type RowPicture = { ticket: bigint; app: string; line: string; at?: "closed" | "waiting" | "shown" | "failed"; under?: string; load?: number };
+/** THE ROWS OF ONE PAGE, as drawn. `name`: what the app's listing calls it, as Home knows it ("": it knows none). */
+export const pictureOf = (state: ShowRows, page: number, name: (app: string) => string): RowPicture[] => {
+    const rows = state.pages.find((one) => one.page === page)?.rows ?? [];
+    return rows.map((row, i) => {
+        const place = rows.length > 1 ? `${ROW_WORDS.place(i + 1, rows.length)}${ROW_WORDS.then}` : "";
+        if (row.is === "no-name") return { ticket: row.ticket, app: "", line: `${place}${ROW_WORDS.noName}` };
+        if (row.is === "does-not-say") return { ticket: row.ticket, app: row.app, line: `${place}${ROW_WORDS.doesNotSay(namedApp(row.app, name(row.app)))}` };
+        if (row.is === "not-yours") return { ticket: row.ticket, app: row.app, line: `${place}${ROW_WORDS.notYours(row.app)}` };
+        if (row.is === "unchecked") return { ticket: row.ticket, app: row.app, line: `${place}${ROW_WORDS.unchecked(row.app)}` };
+        const line = `${place}${namedApp(row.app, name(row.app))}`;
+        if (!row.open) return { ticket: row.ticket, app: row.app, line, at: "closed" };
+        if (row.open.at === "failed") return { ticket: row.ticket, app: row.app, line, at: "failed", under: ROW_WORDS.failed(row.app) };
+        return { ticket: row.ticket, app: row.app, line, at: row.open.at, load: row.open.load };
+    });
+};
+
+/** What `showWaits` is handed. `S`: the store's answer about one app; `C`: the chain's about one account. */
+export type WaitDoings<S, C> = {
+    /** Whether the account's own list is read since Home started as it (arrive.ts `waitsForList`). */
+    listRead(): boolean;
+    /** Whether Home may frame `app` NOW (main.ts `mayShow`). */
+    mayShow(app: string): boolean;
+    /** What the store and the chain have said of an app, as kept NOW (arrive.ts `nextAsking`). */
+    said(): AskedOf;
+    /** THE STORE IS ASKED whether it lists `app`. `{ answer }`, which may be "it does not"; undefined: it could not be asked. The one asking a page's would be, whoever else wants it. */
+    askStore(app: string): Promise<{ answer: S } | undefined>;
+    /** The store's answer is kept, as a page's asking keeps it. */
+    keepStore(app: string, answer: S): void;
+    /** THE CHAIN IS ASKED where the account of `app` stands. Undefined: it could not be asked. */
+    askChain(app: string): Promise<{ answer: C } | undefined>;
+    keepChain(app: string, answer: C): void;
+    /** An answer was kept: what waited for it is decided (main.ts `settle`). */
+    settle(): void;
+    /** THE SHOW WAITS: nothing of it is drawn yet, and the page's rows of before are taken away (the broker ended their tickets when this show came). */
+    held(show: ShowCame): void;
+    /** THE SHOW IS DRAWN, by what Home knows now (`showCame`). */
+    draw(show: ShowCame): void;
+};
+
+/**
+ * THE WAIT BEFORE A SHOW IS DRAWN. Whether a row opens rests on what Home may frame, and for an app outside the
+ * account's list that rests on two answers Home has only once somebody asked: the store's, whether it lists the app,
+ * and the chain's, where its account stands. Drawn at once, such a row would say "is not one of your apps" of a page
+ * of the network's own, by the order of what the person did before. So `take(show)`:
+ *
+ *   - waits for the account's list to be read, as a frame does (`listRead()` says that it is);
+ *   - then asks about each DISTINCT owner of a row that says and has a name, which Home may not frame now and about
+ *     which a question is still open: the store, then the chain, the same two questions in the same order as for a
+ *     page, each answer kept as for a page, and then what waited is settled;
+ *   - and then has the show drawn. A SHOW WHOSE OWNERS ARE ALL KNOWN IS DRAWN AT THE EVENT, with no wait, and so is a
+ *     show of nothing.
+ *
+ * WHILE IT WAITS nothing of the new show is drawn (`held`). A NEWER SHOW FOR THE PAGE, THE PAGE GONE, ITS SHOW OVER,
+ * ANOTHER ACCOUNT: the waiting one draws nothing. An answer that comes for it is still kept (it is the network's
+ * word about the account), except after `clear`: it is kept for nobody then.
+ * COULD NOT BE ASKED: nothing is kept and nothing concluded; the show is drawn by what is known, and the owner's row
+ * says that Home could not check (`knowsOf`: its question is still open). Nothing asks again by itself: the page's
+ * next show asks anew.
+ */
+export const showWaits = <S, C>(d: WaitDoings<S, C>) => {
+    /** The show of each page that waits, the newest for the page. `forList`: it waits for the account's list to be read, and nobody is asked for it yet. */
+    const waiting = new Map<number, { show: ShowCame; forList: boolean }>();
+    /** The load of Home the askings are for: another after `clear`. */
+    let load = 0;
+    /** The owners whose page a row could open: of the rows that say and have a name, each once. */
+    const owners = (show: ShowCame): string[] => [...new Set(show.rows.filter((row) => row.says && row.app).map((row) => row.app))];
+    /** One question. Undefined: it could not be asked (an asking that fails is that), or the answer is for a load that is over. */
+    const put = async <A>(mine: number, question: () => Promise<{ answer: A } | undefined>): Promise<{ answer: A } | undefined> => {
+        let said: { answer: A } | undefined;
+        try {
+            said = await question();
+        } catch {
+            said = undefined;
+        }
+        return mine === load ? said : undefined;
+    };
+    /** The two questions about one owner. Whether anything was kept. */
+    const ask = async (app: string, mine: number): Promise<boolean> => {
+        let kept = false;
+        // THE STORE, THEN THE CHAIN: at most the two questions. `next`: the one that is still open.
+        for (let turn = 0; turn < 2; turn++) {
+            const next = nextAsking(app, d.said());
+            if (!next) break;
+            if (next === "store") {
+                const said = await put(mine, () => d.askStore(app));
+                if (!said) break;
+                d.keepStore(app, said.answer);
+            } else {
+                const said = await put(mine, () => d.askChain(app));
+                if (!said) break;
+                d.keepChain(app, said.answer);
+            }
+            kept = true;
+        }
+        return kept;
+    };
+    /** The list is read: the show is drawn, at once where nothing is left to ask, else when its owners were asked about. */
+    const go = (show: ShowCame): void => {
+        const open = owners(show).filter((app) => !d.mayShow(app) && nextAsking(app, d.said()) !== undefined);
+        if (!open.length) {
+            waiting.delete(show.page);
+            return d.draw(show);
+        }
+        // (A show that waited for the list is held already.)
+        if (waiting.get(show.page)?.show !== show) d.held(show);
+        waiting.set(show.page, { show, forList: false });
+        const mine = load;
+        void Promise.all(open.map((app) => ask(app, mine))).then((kept) => {
+            // (Nothing is settled for a load that is over: what was kept in it was kept before it ended.)
+            if (mine !== load) return;
+            if (kept.some((one) => one)) d.settle();
+            if (waiting.get(show.page)?.show !== show) return;
+            waiting.delete(show.page);
+            d.draw(show);
+        });
+    };
+    return {
+        /** A show comes for a page: the one that waited for the page waits no longer, and draws nothing. */
+        take: (show: ShowCame): void => {
+            if (!owners(show).some((app) => waitsForList(app, d.listRead()))) return go(show);
+            waiting.set(show.page, { show, forList: true });
+            d.held(show);
+        },
+        /** The account's list is read: the shows that waited for it go on. */
+        listRead: (): void => {
+            for (const one of [...waiting.values()]) if (one.forList) go(one.show);
+        },
+        /** The page that asked is gone: its waiting show draws nothing. */
+        gone: (page: number): void => void waiting.delete(page),
+        /** The show is over on a channel: the page's waiting show draws nothing where it came on that channel. */
+        over: (page: number, channel: string): void => {
+            if (waiting.get(page)?.show.channel === channel) waiting.delete(page);
+        },
+        /** Another account, or nobody: nothing waits, and an answer that comes late is kept for nobody. */
+        clear: (): void => {
+            waiting.clear();
+            load++;
+        },
+    };
+};
