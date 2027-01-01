@@ -570,6 +570,17 @@ mod tests {
             .unwrap()
     }
 
+    /// The origins whose pages may read `reply` (every
+    /// `Access-Control-Allow-Origin` of it).
+    fn allowed_origins(reply: &HttpReply) -> Vec<String> {
+        reply
+            .headers
+            .iter()
+            .filter(|h| h.matches("Access-Control-Allow-Origin"))
+            .map(|h| String::from_utf8_lossy(h.value.as_bytes()).into_owned())
+            .collect()
+    }
+
     /// `POST /pql` of this service as `token` (none: as nobody).
     fn pql_door(chain: &psibase::Chain, request: &[u8], token: &str) -> HttpReply {
         chain
@@ -682,13 +693,11 @@ mod tests {
             (reply.status, reply.contentType.as_str()),
             (200, "application/octet-stream")
         );
-        let allowed: Vec<String> = reply
-            .headers
-            .iter()
-            .filter(|h| h.matches("Access-Control-Allow-Origin"))
-            .map(|h| String::from_utf8_lossy(h.value.as_bytes()).into_owned())
-            .collect();
-        assert_eq!(allowed, ["*"], "who may read the schema from another origin");
+        assert_eq!(
+            allowed_origins(&reply),
+            ["*"],
+            "who may read the schema from another origin"
+        );
         let mut schema = psio::graphql::GqlSchema::from_bytes(&reply.body).expect("a schema");
 
         // The descriptions: in the text, and the text is of this schema.
@@ -1072,11 +1081,22 @@ mod tests {
         let schema = schema_door(&chain, &guest);
         assert_eq!(schema.status, 200, "the schema, to a guest");
         assert!(schema.body == file, "a guest is answered the schema of the file");
+        // The host that asks is a page of another origin (the supervisor's).
+        assert_eq!(
+            allowed_origins(&schema),
+            ["*"],
+            "the schema, to a guest's page"
+        );
         let reply = pql_door(&chain, &request, &guest);
         assert_eq!(
             (reply.status, hex(&reply.body)),
             (200, answer),
             "the prepared query, to a guest"
+        );
+        assert_eq!(
+            allowed_origins(&reply),
+            ["*"],
+            "the answer, to a guest's page"
         );
 
         assert_eq!(schema_door(&chain, "").status, 401, "the schema, to nobody");
