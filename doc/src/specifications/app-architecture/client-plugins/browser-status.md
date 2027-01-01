@@ -187,18 +187,20 @@ tables are the plugin library's store (`rust/psicl/src/driver.rs`).
 Before any host is handed a table call, the broker reads it once and holds it to its mosts
 (`rust/psibase_broker/src/table_bounds.rs`). The call's packed arguments are together at
 most 33,554,432 bytes (32 MiB), which is held first, by their length alone. Then: a table's
-name is at most 64 bytes, a key at most 1024 bytes (the plugin library's figure), a row at
-most 8,388,608 bytes (the value a write puts, and the value it expects), and at most 1024
-writes are applied together. A call over one of them is refused whole to the plugin, in
-words that name the most and its figure
-(`host: table_apply: a row is at most 8388608 bytes`), and no host is handed it; so is a call
-whose bytes are not the call's record as the plugin library packs it
-(`host: <method>: unreadable arguments`). Which words a key over its most is refused in
-follows from where the key is: a `table_get`'s key is an argument by itself and is refused
-in the library's words (`host: table_get: a table's key is at most 1024 bytes`); a bound of
-a `table_scan` and the key of a write are members of the library's records, which do not
-read with a longer key, so such a call is refused as unreadable
-(`host: table_scan: unreadable arguments`, `host: table_apply: unreadable arguments`). The
+name is at most 64 bytes, a key at most 1024 bytes and a row at most 8,388,608 bytes (the
+plugin library's two figures; a row is the value a write puts, and the value it expects),
+and at most 1024 writes are applied together. A call over one of them is refused whole to
+the plugin, and no host is handed it; so is a call whose bytes are not the call's record as
+the plugin library packs it (`host: <method>: unreadable arguments`). Which words a call
+over a most is refused in follows from where the bounded thing is. A table's name and the
+count of a group's writes are held by the broker's own figures, in words that name the most
+and its figure (`host: table_apply: a table's name is at most 64 bytes`). A `table_get`'s
+key is an argument by itself and is refused in the library's words
+(`host: table_get: a table's key is at most 1024 bytes`). A bound of a `table_scan`, the key
+of a write and the two values of a write (the row it puts, the row it expects) are members
+of the library's records, which do not read with a longer one, so such a call is refused as
+unreadable (`host: table_scan: unreadable arguments`,
+`host: table_apply: unreadable arguments`). The
 terminal's host is behind the same broker, so both hosts refuse the same call with the same
 words. The mosts bound one call and one page: nothing bounds what one app has kept
 altogether.

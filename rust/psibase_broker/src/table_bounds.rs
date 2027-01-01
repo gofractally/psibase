@@ -4,8 +4,10 @@
 //! a plugin has anything kept on the device, and what a host keeps it in is
 //! one store for every app. So the call is read HERE, once, by the broker,
 //! before any host is handed it: one that is over a most is refused whole,
-//! to the module that made it, in words that name the most and its figure
-//! and nothing of the call. No host is handed it, so nothing of it is
+//! to the module that made it, in words that hold nothing of the call
+//! (they name the most and its figure where a figure or a function holds
+//! it, and say that the arguments do not read where a record's type does:
+//! which is which, below). No host is handed it, so nothing of it is
 //! written. Every host is behind the broker, so every host refuses the
 //! same call with the same words.
 //!
@@ -21,22 +23,22 @@
 //! otherwise by a host, and nothing here would then have bounded what that
 //! host wrote.
 //!
-//! A KEY'S MOST IS THE PLUGIN LIBRARY'S (`page::MAX_KEY`), and no figure
-//! for it is here. The library's `Table` refuses a longer key before it
-//! sends a call, but a module need not be built on the library, so the
-//! broker's check is the check. Which function refuses where:
-//!   - a scan's two bounds and a write's key are members of the library's
-//!     records, whose types carry the most: psio refuses a longer one at
-//!     the unpack (in `strict`), and the call is refused as every call
-//!     that does not read is;
+//! A KEY'S MOST AND A ROW'S MOST ARE THE PLUGIN LIBRARY'S (`page::MAX_KEY`,
+//! `page::MAX_VALUE`), and no figure for either is here. The library's
+//! `Table` refuses a longer key or row before it sends a call, but a
+//! module need not be built on the library, so the broker's check is the
+//! check. Which function refuses where:
+//!   - a scan's two bounds, a write's key, the value a write puts and the
+//!     value a write expects to find are members of the library's records,
+//!     whose types carry the most (a row's most is of EACH of a write's
+//!     two values, not of them together): psio refuses a longer one at the
+//!     unpack (in `strict`), and the call is refused as every call that
+//!     does not read is;
 //!   - a get's key is an argument by itself, which no type holds: the
 //!     library's `page::key_out_of_bounds` is asked in [`refusal`], and
 //!     the refusal is in its words.
 //!
 //! THE OTHER FIGURES are this module's own:
-//!   - a row, [`MAX_ROW`]: of EACH value a write puts and of each value a
-//!     write expects to find, not of them together. It is the figure of
-//!     the most a chain holds a service's row to (`maxValueSize`);
 //!   - a table's name, [`MAX_TABLE_NAME`]: its LENGTH alone is held here
 //!     (a name of no bytes passes, and so does every character). It is the
 //!     figure of the longest name an app has data sealed under (the plugin
@@ -64,9 +66,6 @@ use psibase_client_plugin::page::key_out_of_bounds;
 pub(crate) const MAX_CALL: usize = 32 << 20;
 /// The most bytes of a table's name.
 const MAX_TABLE_NAME: usize = 64;
-/// The most bytes of a row: of the value a write puts, and of the value a
-/// write expects to find.
-const MAX_ROW: usize = 8 << 20;
 /// The most writes that are applied together.
 const MAX_WRITES: usize = 1024;
 
@@ -75,7 +74,6 @@ enum Over {
     Name,
     /// A key that no type holds: the plugin library's words for it.
     Key(&'static str),
-    Row,
     Writes,
 }
 
@@ -87,15 +85,12 @@ fn name(table: &str) -> Option<Over> {
     over(table.len(), MAX_TABLE_NAME, Over::Name)
 }
 
-fn row(row: &Option<Vec<u8>>) -> Option<Over> {
-    over(row.as_ref().map_or(0, Vec::len), MAX_ROW, Over::Row)
-}
-
 /// WHY THE TABLE CALL `method` WITH THE PACKED ARGUMENTS `body` IS NOT
 /// HANDED TO A HOST, in words for the module that made it. `None`: it is
 /// handed on, as every call that is no table call is (none of those is
-/// looked at here). The words name the call, the most and its figure, and
-/// hold nothing the module passed.
+/// looked at here). The words name the call and either the most with its
+/// figure or that the arguments do not read, and hold nothing the module
+/// passed.
 pub fn refusal(method: &str, body: &[u8]) -> Option<String> {
     // The whole call's most, by the length alone: nothing of a call that
     // is over it is read.
@@ -110,13 +105,8 @@ pub fn refusal(method: &str, body: &[u8]) -> Option<String> {
             .map(|get| name(&get.table).or(key_out_of_bounds(&get.key).map(Over::Key))),
         "table_scan" => strict::<args::table_scan>(body).map(|scan| name(&scan.table)),
         "table_apply" => strict::<args::table_apply>(body).map(|apply| {
-            over(apply.writes.len(), MAX_WRITES, Over::Writes).or_else(|| {
-                apply.writes.iter().find_map(|write| {
-                    name(&write.table)
-                        .or(row(&write.value))
-                        .or(row(&write.expect))
-                })
-            })
+            over(apply.writes.len(), MAX_WRITES, Over::Writes)
+                .or_else(|| apply.writes.iter().find_map(|write| name(&write.table)))
         }),
         _ => return None,
     };
@@ -124,7 +114,6 @@ pub fn refusal(method: &str, body: &[u8]) -> Option<String> {
         Ok(None) => return None,
         Ok(Some(Over::Name)) => format!("a table's name is at most {MAX_TABLE_NAME} bytes"),
         Ok(Some(Over::Key(words))) => words.to_string(),
-        Ok(Some(Over::Row)) => format!("a row is at most {MAX_ROW} bytes"),
         Ok(Some(Over::Writes)) => format!("at most {MAX_WRITES} writes are applied together"),
         Err(_) => "unreadable arguments".to_string(),
     };
@@ -134,7 +123,7 @@ pub fn refusal(method: &str, body: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use psibase_client_plugin::page::{ScanPage, MAX_KEY};
+    use psibase_client_plugin::page::{ScanPage, MAX_KEY, MAX_VALUE};
     use psibase_client_plugin::store::Write;
 
     fn get(table: usize, key: usize) -> Vec<u8> {
@@ -186,7 +175,6 @@ mod tests {
     #[test]
     fn one_over_a_most_is_refused_in_words_that_name_the_most_and_nothing_of_the_call() {
         let name = |method: &str| format!("{method}: a table's name is at most 64 bytes");
-        let row = "table_apply: a row is at most 8388608 bytes".to_string();
         let cases: Vec<(&str, &str, Vec<u8>, String)> = vec![
             ("a get's table", "table_get", get(65, 1), name("table_get")),
             (
@@ -206,18 +194,6 @@ mod tests {
                 "table_apply",
                 apply(vec![small(), write(65, 1, Some(1), None)]),
                 name("table_apply"),
-            ),
-            (
-                "the row a write puts",
-                "table_apply",
-                apply(vec![small(), write(1, 1, Some((8 << 20) + 1), None)]),
-                row.clone(),
-            ),
-            (
-                "the row a write expects",
-                "table_apply",
-                apply(vec![small(), write(1, 1, None, Some((8 << 20) + 1))]),
-                row,
             ),
             (
                 "the writes of a group",
@@ -266,6 +242,33 @@ mod tests {
                 ("the key a page is after", unreadable("table_scan")),
                 ("the key a page is before", unreadable("table_scan")),
                 ("a write's key", unreadable("table_apply")),
+            ]
+        );
+    }
+
+    /// A ROW IS HELD BY THE RECORD'S TYPE TOO: one byte over a row's most,
+    /// the value a write puts and the value a write expects to find (each
+    /// in a write that is not the first of its group) do not read, and the
+    /// call is refused as every call that does not read is. (A row of
+    /// exactly the most is handed on: the case below.)
+    #[test]
+    fn a_row_a_write_puts_or_expects_one_byte_over_a_rows_most_does_not_read() {
+        let unreadable = Some("table_apply: unreadable arguments".to_string());
+        let one = |write: Write| refusal("table_apply", &apply(vec![small(), write]));
+        assert_eq!(
+            [
+                (
+                    "the row a write puts",
+                    one(write(1, 1, Some(MAX_VALUE + 1), None))
+                ),
+                (
+                    "the row a write expects",
+                    one(write(1, 1, None, Some(MAX_VALUE + 1)))
+                ),
+            ],
+            [
+                ("the row a write puts", unreadable.clone()),
+                ("the row a write expects", unreadable),
             ]
         );
     }
@@ -352,7 +355,7 @@ mod tests {
         };
         let unreadable = |method: &str| Some(format!("{method}: unreadable arguments"));
         assert_eq!(
-            (exactly.len(), one_over.len(), left <= MAX_ROW),
+            (exactly.len(), one_over.len(), left <= MAX_VALUE),
             (MAX_CALL, MAX_CALL + 1, true)
         );
         let mut said = vec![

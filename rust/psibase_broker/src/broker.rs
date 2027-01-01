@@ -9263,11 +9263,12 @@ mod tests {
     /// A TABLE CALL IS HELD TO ITS MOSTS BEFORE ANY HOST IS HANDED IT. Of
     /// the calls a plugin makes in one turn the host is handed the one that
     /// is exactly at a most, as the plugin packed it, and nothing of the
-    /// others: so nothing of them is written. A group with a row one byte
-    /// over is refused to the plugin in the most's words; a call whose bytes
-    /// are no record of it is refused in words too; a notification over a
-    /// most is answered nothing. Each of the three is counted. (Each most
-    /// by itself: table_bounds.rs.)
+    /// others: so nothing of them is written. A group whose table's name
+    /// is one byte over is refused to the plugin in the most's words; a
+    /// call whose bytes are no record of it is refused in words too; a
+    /// notification over a most is answered nothing. Each of the three is
+    /// counted. The call handed on is at two mosts: its table's name, and
+    /// its row. (Each most by itself: table_bounds.rs.)
     #[test]
     fn a_table_call_over_a_most_or_that_does_not_read_is_refused_and_no_host_is_handed_it() {
         let mut broker = Broker::new("alice", "c");
@@ -9275,12 +9276,14 @@ mod tests {
         broker.add_plugin("tokens", Box::new(tokens.clone()));
         broker.pump();
         let before = broker.counters.refused;
-        let a_row_of = |len: usize| {
+        // A row of exactly a row's most, in a table whose name is `name`
+        // bytes.
+        let a_row_in = |name: usize| {
             psio::to_pssz(&args::table_apply {
                 writes: vec![psibase_client_plugin::store::Write {
-                    table: "t".to_string(),
+                    table: "t".repeat(name),
                     key: vec![7],
-                    value: Some(vec![0xcd; len]),
+                    value: Some(vec![0xcd; 8 << 20]),
                     check: false,
                     expect: None,
                 }],
@@ -9293,11 +9296,11 @@ mod tests {
             body,
             ..Envelope::default()
         };
-        let at_the_most = a_row_of(8 << 20);
-        tokens.send_next(to_host("table_apply", 5, a_row_of((8 << 20) + 1)));
+        let at_the_most = a_row_in(64);
+        tokens.send_next(to_host("table_apply", 5, a_row_in(65)));
         tokens.send_next(to_host("table_apply", 6, at_the_most.clone()));
         tokens.send_next(to_host("table_get", 7, vec![7]));
-        tokens.send_next(to_host("table_apply", 0, a_row_of((8 << 20) + 1)));
+        tokens.send_next(to_host("table_apply", 0, a_row_in(65)));
         let calls = poke(&mut broker, "tokens");
         assert_eq!(
             (
@@ -9313,7 +9316,7 @@ mod tests {
                 vec![("table_apply", true)],
                 (
                     ERROR.to_string(),
-                    "host: table_apply: a row is at most 8388608 bytes".to_string()
+                    "host: table_apply: a table's name is at most 64 bytes".to_string()
                 ),
                 (
                     ERROR.to_string(),
