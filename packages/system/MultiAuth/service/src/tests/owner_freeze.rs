@@ -63,7 +63,7 @@ pub(super) fn decider_of(chain: &Chain, account: AccountNumber) -> AccountNumber
 
 /// `account`, which is on `auth-any` and has no owner, takes `key` as its
 /// owner.
-fn open_account_takes_owner(chain: &Chain, account: AccountNumber, key: &SigningKey) {
+pub(super) fn open_account_takes_owner(chain: &Chain, account: AccountNumber, key: &SigningKey) {
     ok(push(
         chain,
         vec![accounts::Wrapper::pack_from(account).claimOwner(claim(chain, key))],

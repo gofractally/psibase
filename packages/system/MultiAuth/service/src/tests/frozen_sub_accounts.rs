@@ -1,8 +1,9 @@
 use super::frozen_address::request;
-use super::owner::{as_owner, holders_of, module_of};
+use super::owner::{as_owner, holders_of, module_of, owner_key};
 use super::owner_change::{alice_and_her_owner, each_once, told, Told};
 use super::owner_freeze::{
-    by_its_code, decider_of, freeze, frozen, given_code, hold, is_frozen, row_of, NOT_THE_ACCOUNT,
+    by_its_code, decider_of, freeze, frozen, given_code, hold, is_frozen, open_account_takes_owner,
+    row_of, NOT_THE_ACCOUNT,
 };
 use super::*;
 use psibase::services::accounts::{NewAccountMode, OWNER_FROZEN};
@@ -875,7 +876,14 @@ fn the_owners_two_actions_land_where_nothing_runs_code(
     Ok(())
 }
 
-#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "Merkle"
+))]
 fn the_owners_two_actions_land_with_code_under_every_name(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
@@ -884,6 +892,14 @@ fn the_owners_two_actions_land_with_code_under_every_name(
     let (hash, version) = (stored.codeHash, stored.vmVersion);
     let holders_before = holders_of(&chain, &stored);
     let names: Vec<AccountNumber> = names_under(ALICE).collect();
+    for some in names[1..].chunks(64) {
+        ok(push(
+            &chain,
+            some.iter().map(|sub| makes(*sub, ALICE)).collect(),
+            &[&a],
+        ));
+    }
+    assert!(exists(&chain, names[255]));
     for some in names.chunks(64) {
         let as_alice = || setcode::Wrapper::pack_from(ALICE);
         let consent_and_code = |name: &AccountNumber| {
@@ -900,7 +916,15 @@ fn the_owners_two_actions_land_with_code_under_every_name(
     }
     assert_eq!(holders_of(&chain, &stored), holders_before + 256);
 
-    ok(push(&chain, the_owners_two_actions(ALICE), &[&owner]));
+    chain.cut_runs(true);
+    let under_the_run_limit = push(&chain, the_owners_two_actions(ALICE), &[&owner]);
+    chain.cut_runs(false);
+    let by_setcode = vec![setcode::SERVICE; 256];
+    let proven = called(&under_the_run_limit, account!("merkle"), "emit");
+    let told_to_accounts = called(&under_the_run_limit, accounts::SERVICE, "codeChanged");
+    ok(under_the_run_limit);
+    assert_eq!(proven, by_setcode);
+    assert_eq!(told_to_accounts, by_setcode);
     assert!(is_frozen(&chain, ALICE));
     assert!(nothing_runs_code_under(&chain, ALICE));
     assert_eq!(holders_of(&chain, &stored), holders_before);
@@ -1023,5 +1047,166 @@ fn the_administrations_hold_does_not_reach_a_sub_account(
     assert_eq!(decider_of(&chain, CAROLS), auth_sig::SERVICE);
     assert!(!is_frozen(&chain, CAROLS));
     given_code(&chain, CAROLS, &carols);
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn an_account_whose_number_is_near_is_none_of_the_256_names(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (first, near) = (account!("street-no-1"), account!("street-no-2"));
+    assert_eq!(
+        (first.value, near.value),
+        (0x2783_e7f1_4d5f_1d00, 0x2783_e7f1_4d5f_2900),
+        "{near} lies above the 256 names of {first} and among the 65536 numbers that a bound one byte too wide would take"
+    );
+    let (the_last, owner) = (first.with_subaccount(Subaccount(255)), owner_key());
+    let code = the_test_services_code(&chain);
+    for account in [first, near, ASKER] {
+        open_account(&chain, account);
+    }
+    open_account_takes_owner(&chain, first, &owner);
+    ok(push(
+        &chain,
+        vec![
+            sets(near, near, &code),
+            consents(first, the_last, &code),
+            sets(first, the_last, &code),
+        ],
+        &[],
+    ));
+    let near_runs = code_row_of(&chain, near);
+    assert!(near_runs.is_some());
+    refused(
+        push(&chain, vec![as_owner(freeze(first))], &[&owner]),
+        &a_sub_account_runs_code(the_last),
+    );
+
+    ok(push(
+        &chain,
+        vec![as_owner(removes_all_code(first))],
+        &[&owner],
+    ));
+    assert!(nothing_runs_code_under(&chain, first));
+    assert_eq!(code_row_of(&chain, near), near_runs);
+
+    ok(push(&chain, vec![as_owner(freeze(first))], &[&owner]));
+    assert!(is_frozen(&chain, first));
+    assert!(!is_frozen(&chain, near));
+    assert_eq!(code_row_of(&chain, near), near_runs);
+    ok(push(&chain, vec![by_its_code(near, mint(near, 1211))], &[]));
+    assert_eq!(issuer_of(&chain, 1211), Some(near));
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_held_sub_account_of_a_frozen_account_is_refused_as_held(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (_, owner, [alices, _]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let (as_frozen, as_held) = (sends_nothing(ALICES), format!("{ALICES} is held"));
+    let sends = || push(&chain, vec![mint(ALICES, 1221)], &[&alices]);
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    refused(sends(), &as_frozen);
+
+    hold(&chain, ALICES, true);
+    refused(sends(), &as_held);
+    assert!(is_frozen(&chain, ALICES));
+
+    hold(&chain, ALICES, false);
+    refused(sends(), &as_frozen);
+    assert_eq!(issuer_of(&chain, 1221), None);
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_freeze_and_the_removal_reach_the_sub_accounts_of_a_long_name(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let spelled: AccountName = "a-name-of-many-letters".parse().unwrap();
+    let long = spelled.number();
+    assert_eq!(long.value, 0xfc11_79c3_214c_f400);
+    assert!(long.is_hashed());
+    let (made, unmade) = (
+        long.with_subaccount(Subaccount(1)),
+        long.with_subaccount(Subaccount(255)),
+    );
+    let owner = owner_key();
+    let code = the_test_services_code(&chain);
+    chain.new_account(spelled).unwrap();
+    open_account(&chain, ASKER);
+    open_account_takes_owner(&chain, long, &owner);
+    ok(push(&chain, vec![makes(made, long)], &[]));
+    ok(push(&chain, vec![mint(made, 1231)], &[]));
+    ok(push(
+        &chain,
+        vec![
+            sets(made, made, &code),
+            consents(long, unmade, &code),
+            sets(long, unmade, &code),
+        ],
+        &[],
+    ));
+    refused(
+        push(&chain, vec![as_owner(freeze(long))], &[&owner]),
+        &a_sub_account_runs_code(made),
+    );
+
+    ok(push(&chain, the_owners_two_actions(long), &[&owner]));
+    assert!(is_frozen(&chain, long));
+    assert!(is_frozen(&chain, made));
+    assert!(nothing_runs_code_under(&chain, long));
+    refused(
+        push(&chain, vec![mint(made, 1232)], &[]),
+        &sends_nothing(made),
+    );
+    assert_eq!(issuer_of(&chain, 1232), None);
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn removing_all_code_leaves_a_flagged_row_as_set_code_with_no_code_leaves_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, _, _, _], _, [alices, _]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let code = the_test_services_code(&chain);
+    let as_setcode = || setcode::Wrapper::pack_from(setcode::SERVICE);
+    ok(push(
+        &chain,
+        vec![
+            as_setcode().setFlags(ALICES, CodeRow::ALLOW_SUBJECTIVE_MODE),
+            as_setcode().setDefaultVmVersion(VM_VERSION_TAIL_CALLS),
+        ],
+        &[],
+    ));
+    let row = || chain.kv_get_bytes(DbId::Native, &psio::to_key(&code_key(ALICES)));
+    let row_with_code = || {
+        ok(push(
+            &chain,
+            vec![setcode::Wrapper::pack_from(ALICES).setCode(
+                ALICES,
+                0,
+                VM_VERSION_PERFORMANCE,
+                code.size,
+                code.bytes.clone().into(),
+            )],
+            &[&alices],
+        ));
+        row()
+    };
+
+    let with_code = row_with_code();
+    ok(push(
+        &chain,
+        vec![psibase::remove_code_action(ALICES)],
+        &[&alices],
+    ));
+    let as_set_code_leaves_it = row();
+    assert!(as_set_code_leaves_it.is_some());
+    assert_ne!(as_set_code_leaves_it, with_code);
+
+    assert_eq!(row_with_code(), with_code);
+    ok(push(&chain, vec![removes_all_code(ALICE)], &[&a]));
+    assert_eq!(row(), as_set_code_leaves_it);
     Ok(())
 }
