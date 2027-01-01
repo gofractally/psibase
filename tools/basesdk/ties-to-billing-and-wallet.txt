@@ -16,10 +16,10 @@ cut      AuthSig named VirtualServer (for its plugin's import, below). AuthSig i
          Minimal's closure through Host and Producers: the closure reached billing by it too
 cut      Supervisor named Nft. The package is site files only: no service and no
          install script, so nothing of it asks Nft at an install
-cut      packages/system/Credentials/Cargo.toml named VirtualServer. The service asks
-         `transact` which account bills and calls that one (BY NAME, ON THE INVITE ROAD,
-         below); the package names Tokens and Nft still. A chain has credentials, and so
-         invites, with no billing service on it
+cut      Credentials' own manifest named VirtualServer. The service asked `transact` which
+         account bills and called that one (BY NAME, ON THE INVITE ROAD, below). The
+         package, with its folder, is not of this tree any more
+         (tools/basesdk/removed-paths.txt)
 cut      VirtualServer's own manifest named Tokens. The package, with its folder, is not
          of this tree any more (tools/basesdk/removed-paths.txt): no package here bills
 cut      TestDefault, DevDefault, ProdDefault, PrivDefault and Explorer's list named
@@ -32,8 +32,8 @@ stays    Explorer's list names Tokens and fifteen more: the list it had before i
          Ipfs), less VirtualServer. Not of the closure. Tests that boot with Explorer have
          the others through this list (WHAT A BOOT OR A TEST INSTALLS BY NAME, below): it
          is cut when each names what it needs (gofractally/psibase#3646)
-stays    TestUsers :1988, and by their manifests AppStore, Bridge, Credentials, Hosts,
-         MultiAuth: each names one or more; none is in the closure
+stays    TestUsers :1988, and by their manifests AppStore, Bridge, Hosts, MultiAuth: each
+         names one or more; none is in the closure
 With the four cuts Minimal's closure is 37 packages (40 less VirtualServer, Tokens, Nft). No
 package of the closure names AppStore. (`check-tree.py --sets Minimal` prints the 37.)
 
@@ -77,10 +77,11 @@ no tie   StagedTx (nft), the transact plugin (tokens), Events (vserver): text of
 no tie   no install or boot script of a package of the closure calls one of the four
 
 BY NAME, ON THE INVITE ROAD (not of the closure: Credentials, the invite service, x-signup)
-cut      packages/system/Credentials/service/src/lib.rs called `vserver` by its name
+cut      the credentials service (not of this tree any more: it left with its package,
+         tools/basesdk/removed-paths.txt) called `vserver` by its name
          (`is_billing_enabled` and `bill_to_sub` for a credential's transaction,
-         `del_res_sub` when a credential is consumed). It calls the account `transact`
-         names (`getBillingService`), and none where `transact` names nobody
+         `del_res_sub` when a credential is consumed). It called the account `transact`
+         names (`getBillingService`), and none where `transact` named nobody
          (gofractally/psibase#3553, #3559)
 cut      c++: the invite service (not of this tree: psinet carries it, with this cut,
          which is commit 9487e79d54) called `vserver` by its name in its two C++ services
@@ -129,8 +130,8 @@ stays    src/trace.rs reads the `endTransaction` that `transact` sends in a trac
 WHAT A BOOT OR A TEST INSTALLS BY NAME
 stays    rust/psibase/src/main.rs:1551: `psibase boot` with no package named takes DevDefault
 stays    rust/psibase/src/tester.rs:183, :235 and the test_case macro: TestDefault
-c++      libraries/psibase/tester/src/DefaultTestChain.cpp names Nft, Tokens, Credentials
-         and Explorer, and no billing package. Transact's tests about billing name a
+c++      libraries/psibase/tester/src/DefaultTestChain.cpp names Nft, Tokens and
+         Explorer, and no billing package. Transact's tests about billing name a
          stand-in (`addStandIn`), and the service-count vectors are of a chain that names
          no billing service, with one member for a chain that names the stand-in;
          tester/include/psibase/tester.hpp includes no header of a billing service
@@ -146,7 +147,7 @@ stays    more boot lists name Explorer and are not run with its list at the four
          state_delta_merge_live.py:86 and sync_live.py's eight) and
          packages/psibase_tests/programs/generate_verify_with_call.cpp:21
 no tie   the node's Rust tests boot from the stored modules (tools/check-stored-modules.py
-         --list, 18 rows): none is of the four
+         --list, 19 rows): none is of the four
 stays    rust/node/psinode-difftest/fixtures/single/meta.json:23-26: a recording, as it was
 stays    the node's own services (packages/local): x-admin's Create page boots one of the
          three larger sets and pays its opening in `tokens`; x-signup asks whichever

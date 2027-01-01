@@ -660,41 +660,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "credentials"
-version = "0.29.0"
-dependencies = [
- "credentials-pkg",
- "p256",
- "psibase",
- "psibase-system-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "credentials-pkg"
-version = "0.29.0"
-dependencies = [
- "credentials",
- "credentials-plugin",
- "psibase-system-workspace-hack",
-]
-
-[[package]]
-name = "credentials-plugin"
-version = "0.29.0"
-dependencies = [
- "credentials",
- "psibase",
- "psibase-system-workspace-hack",
- "psio",
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "crypto-bigint"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4198,15 +4163,6 @@ name = "wit-bindgen"
 version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
-
-[[package]]
-name = "wit-bindgen-rt"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2de7a3b06b9725d129b5cbd1beca968feed919c433305a23da46843185ecdd6"
-dependencies = [
- "bitflags 2.11.0",
-]
 
 [[package]]
 name = "writeable"

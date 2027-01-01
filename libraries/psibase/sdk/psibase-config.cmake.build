@@ -57,7 +57,6 @@ function(add_libs suffix)
         @ROOT_SOURCE_DIR@/packages/system/AuthNone/include
         @ROOT_SOURCE_DIR@/packages/system/AuthSig/include
         @ROOT_SOURCE_DIR@/packages/system/CpuLimit/include
-        @ROOT_SOURCE_DIR@/packages/system/Credentials/service/cpp/include
         @ROOT_SOURCE_DIR@/packages/system/Db/include
         @ROOT_SOURCE_DIR@/packages/system/HttpServer/include
         @ROOT_SOURCE_DIR@/packages/system/Producers/include

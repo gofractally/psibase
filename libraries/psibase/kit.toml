@@ -30,7 +30,6 @@ services = [
     "packages/system/AuthNone/include",
     "packages/system/AuthSig/include",
     "packages/system/CpuLimit/include",
-    "packages/system/Credentials/service/cpp/include",
     "packages/system/Db/include",
     "packages/system/Producers/include",
     "packages/system/HttpServer/include",
