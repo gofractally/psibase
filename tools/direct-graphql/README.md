@@ -219,7 +219,9 @@ The numbers began at 42 pages, 47 plugins and 5 doors, 94 in all: the first list
 once, when the string `graphql` alone began to be counted. That found two places the tree held
 already, one of pages (`packages/shared-ui/lib/plugins/authorized-graphql-plugin.ts`) and one of
 plugins (the old sender's own endpoint, `packages/user/Host/plugin/http/src/lib.rs`), so the ceiling
-became 43, 48 and 5: 96 in all.
+became 43, 48 and 5: 96 in all. They were lowered when five old plugins stopped handing GraphQL text
+on for their callers (those of Accounts, Registry, SetCode, Sites and Transact, a place each): 43,
+43 and 5 now, 91 in all, in 48 files.
 
 **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
 fails. To hold a change to the list it started from:
@@ -318,7 +320,7 @@ The check reads lines of text. It does not follow a value or a call.
   then `lib.graphql(...)`) or by `await import(...)`, its calls are not counted.
 - **GraphQL text handed to an old plugin's `graphql` function as a member.** Where the function is
   named by the string `graphql` it is counted. Where it is reached as a member of a plugin's object
-  (`plugins.registry.authorized.graphql`, called or handed to a hook) nothing is counted: the one
+  (`plugins.invite.authorized.graphql`, called or handed to a hook) nothing is counted: the one
   string behind all such members is in
   `packages/shared-ui/lib/plugins/authorized-graphql-plugin.ts`, and it is one place however many
   pages use it.

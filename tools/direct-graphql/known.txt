@@ -52,7 +52,6 @@ packages/user/Vault/ui/src/cli-login/chain-record.ts 1
 package-templates/basic-01/{{project-name | upper_camel_case}}/plugin/src/lib.rs 1
 # packages/system/Accounts (an old plugin)
 packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs 1
-packages/system/Accounts/plugin/accounts/src/interfaces/api.rs 1
 packages/system/Accounts/plugin/query/src/lib.rs 1
 # packages/system/AuthDelegate (an old plugin)
 packages/system/AuthDelegate/plugin/src/lib.rs 2
@@ -62,10 +61,6 @@ packages/system/AuthDyn/plugin/src/lib.rs 1
 packages/system/AuthSig/plugin/src/helpers.rs 2
 # packages/system/MultiAuth (an old plugin)
 packages/system/MultiAuth/plugin/src/lib.rs 1
-# packages/system/SetCode (an old plugin)
-packages/system/SetCode/plugin/src/lib.rs 1
-# packages/system/Transact (an old plugin)
-packages/system/Transact/plugin/transact/src/lib.rs 1
 # packages/system/VirtualServer (an old plugin)
 packages/system/VirtualServer/plugin/src/lib.rs 1
 packages/system/VirtualServer/plugin/src/query.rs 4
@@ -75,10 +70,6 @@ packages/user/Branding/plugin/src/lib.rs 1
 packages/user/Host/plugin/http/src/lib.rs 2
 # packages/user/Packages (an old plugin)
 packages/user/Packages/plugin/src/lib.rs 3
-# packages/user/Registry (an old plugin)
-packages/user/Registry/plugin/src/lib.rs 1
-# packages/user/Sites (an old plugin)
-packages/user/Sites/plugin/src/lib.rs 1
 # packages/user/Tokens (an old plugin)
 packages/user/Tokens/plugin/src/plugin.rs 20
 # rust/psibase_plugin (the old plugin library)
