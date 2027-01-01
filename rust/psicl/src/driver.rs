@@ -1918,6 +1918,17 @@ pub struct Unattended {
     pub approve: bool,
 }
 
+/// THE MOST PRESENTATIONS ONE APP HAS QUEUED AT ONE TERMINAL
+/// ([`Terminal::presentations`]). A plugin's `present` queues one for the
+/// terminal whose view's request it serves, and one delivery of a module
+/// is bounded in its bytes and not in how many calls it makes. ONE MORE
+/// IS NOT QUEUED: it is ended undecided, as where nobody is there to be
+/// shown it, and nothing that is queued is pushed out. It is a count of
+/// what is queued now: what the terminal took, and what was ended, is not
+/// in it. PER APP AND TERMINAL: with a most for the terminal alone, one
+/// app that fills it has every other app's presentation refused there.
+pub const MOST_QUEUED: usize = 64;
+
 /// What is ONE terminal's in a driver: its screen (what its views drew),
 /// what its views asked the client for, the questions asked of the person
 /// at it, and what that person gave beforehand (`--yes`, the passphrase,
@@ -1947,7 +1958,8 @@ pub struct Terminal {
     /// The questions asked of whoever sits here, the open one first.
     pub questions: VecDeque<Question>,
     /// Views to bring to the front for a decision, and decisions made,
-    /// until the terminal acts on them.
+    /// until the terminal acts on them. (Of one app at most
+    /// [`MOST_QUEUED`] presentations are queued, and a request once.)
     pub presentations: VecDeque<Presentation>,
     pub dismissed: VecDeque<Presentation>,
     /// Apps whose client plugin was started again because it changed
@@ -4526,8 +4538,18 @@ impl Driver {
                         .get(seat)
                         .map_or(false, |terminal| terminal.can_present)
                 });
-                let Some(seat) = seat else {
-                    // Nobody is there to be shown it. The request is on
+                // WHAT THE APP HAS QUEUED THERE: whether this request is
+                // among it, and how many there are.
+                let (queued, own) = seat.map_or((false, 0), |seat| {
+                    let own = self.term(seat).presentations.iter();
+                    let own = own.filter(|queued| queued.app == presentation.app);
+                    own.fold((false, 0), |(queued, own), other| {
+                        (queued || other.request == presentation.request, own + 1)
+                    })
+                });
+                let Some(seat) = seat.filter(|_| queued || own < MOST_QUEUED) else {
+                    // Nobody is there to be shown it, OR THE APP HAS ITS
+                    // MOST QUEUED THERE ([`MOST_QUEUED`]). The request is on
                     // the plugin's record; the user decides it in that app
                     // whenever they open it. (Never shown: a caller that
                     // was parked for it already is answered with the
@@ -4544,7 +4566,14 @@ impl Driver {
                         )
                     ));
                 };
-                self.terminal(seat).presentations.push_back(presentation);
+                // A REQUEST THAT IS QUEUED THERE ALREADY IS QUEUED ONCE: the
+                // broker has one record for it, however many askings wait
+                // for it, and it is shown once. (So the app's most is not
+                // asked of it: a refusal would end that record, and with
+                // it the one that is queued.)
+                if !queued {
+                    self.terminal(seat).presentations.push_back(presentation);
+                }
                 // The request of a view at the root of this waits for the
                 // user now. The broker tells its members (`held`) and
                 // nobody outside it: a view this process runs is told
@@ -8831,6 +8860,170 @@ pub(crate) mod tests {
         );
     }
 
+    // -----------------------------------------------------------------
+    // The most presentations an app has queued at a terminal
+
+    /// THE FIGURE, written here and not read from the client: a case that
+    /// read the client's own would hold for any figure.
+    pub(crate) const QUEUED_MOST: u64 = 64;
+
+    /// The presentations queued for `seat`, in their order: each one's
+    /// app and request.
+    pub(crate) fn queued_at(driver: &Driver, seat: SeatId) -> Vec<String> {
+        let queued = driver.term(seat).presentations.iter();
+        queued
+            .map(|queued| format!("{} {}", queued.app, queued.request))
+            .collect()
+    }
+
+    /// A DECISION IS ASKED FOR, AS AN APP WITH A VIEW DOES IT: `seat`'s
+    /// view of `app` asks its plugin for something (the view's request
+    /// `number`), and the plugin has the app's view presented for the
+    /// decision `request` (its call `number` to the host) and refuses the
+    /// asking as the person's to decide first ([`decide_in`]). The broker
+    /// keeps such an asking while the presentation is open.
+    pub(crate) fn a_decision_is_asked_for(
+        driver: &mut Driver,
+        plugin: &Fake,
+        view: &Fake,
+        seat: SeatId,
+        app: &str,
+        request: &str,
+        number: u64,
+    ) {
+        let serving = a_view_asks(driver, plugin, view, seat, app, number);
+        a_plugin_needs_a_decision(driver, plugin, app, serving, request, number);
+    }
+
+    /// What a plugin is answered whose presentation is queued.
+    pub(crate) fn is_queued() -> Vec<String> {
+        vec!["ok: []".to_string()]
+    }
+
+    /// ONE MORE PRESENTATION THAN AN APP MAY HAVE QUEUED AT A TERMINAL IS
+    /// REFUSED AND ENDED UNDECIDED, AND THOSE THAT ARE QUEUED STAY. Shop's
+    /// view at terminal 1 asks 65 times, and each time shop's plugin has
+    /// the view presented for a decision of another name and refuses the
+    /// asking as the person's to decide first. The first 64 are queued,
+    /// in their order, and the plugin is told so of each. The 65th is
+    /// not queued: the plugin is refused in the words it hears where no
+    /// view can be shown, and the asking that waited for it is answered
+    /// with the plugin's own refusal as it was. The askings of the 64
+    /// wait on.
+    ///
+    /// FAULTS CAUGHT: no most (65 are queued); the oldest pushed out for
+    /// the one more; the one more dropped and its plugin told that it is
+    /// queued; the one more refused and not ended (its asking waits for a
+    /// view that is never shown).
+    #[test]
+    fn one_more_presentation_than_an_app_may_have_queued_at_a_terminal_is_ended_undecided() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("queued-most");
+        driver.terminal(1).can_present = true;
+        for number in 1..=QUEUED_MOST + 1 {
+            let request = format!("r{number}");
+            a_decision_is_asked_for(&mut driver, &plugin, &one, 1, "shop", &request, number);
+        }
+        // THE 64 STAY, in their order.
+        let stay = (1..=QUEUED_MOST).map(|number| format!("shop r{number}"));
+        assert_eq!(queued_at(&driver, 1), stay.collect::<Vec<_>>());
+        // THE PLUGIN IS TOLD: each of the 64 is queued, and the one more is not shown.
+        let told = (1..=QUEUED_MOST).all(|number| answered(&plugin, number) == is_queued());
+        let one_more = format!("r{}", QUEUED_MOST + 1);
+        assert_eq!(
+            (told, answered(&plugin, QUEUED_MOST + 1)),
+            (true, not_shown(&one_more))
+        );
+        // ITS ASKING IS ANSWERED with the plugin's refusal as it was; the others wait.
+        let wait = (1..=QUEUED_MOST).all(|number| failures_of(&one, number).is_empty());
+        assert_eq!(
+            (wait, failures_of(&one, QUEUED_MOST + 1)),
+            (true, vec![decide_in("shop", &one_more)])
+        );
+    }
+
+    /// AN APP AT ITS MOST AT ONE TERMINAL SHUTS OUT NEITHER ANOTHER APP
+    /// THERE NOR ITSELF AT ANOTHER TERMINAL. Shop has 64 presentations
+    /// queued at terminal 1. Mall's view there asks, and mall's first is
+    /// queued behind them: it comes up in its turn. Shop's view at
+    /// terminal 2 asks, and shop's first there is queued there. And one
+    /// more of shop's at terminal 1 is not queued.
+    ///
+    /// FAULTS CAUGHT: a most for the terminal, whichever app queued (with
+    /// one app at it, another app's is refused there); a most for the
+    /// app, whichever terminal (at it at one terminal, the app's is
+    /// refused at another).
+    #[test]
+    fn an_app_at_its_most_at_a_terminal_shuts_out_no_other_app_there_and_not_itself_elsewhere() {
+        let (mut driver, shop, one, two, _home) = two_terminals("queued-most-others");
+        driver.terminal(1).can_present = true;
+        driver.terminal(2).can_present = true;
+        let (mall, malls) = (a_mall(&mut driver), Fake::default());
+        driver.open_view(1, "mall", Box::new(malls.clone()));
+        driver.settle();
+        for number in 1..=QUEUED_MOST {
+            let request = format!("r{number}");
+            a_decision_is_asked_for(&mut driver, &shop, &one, 1, "shop", &request, number);
+        }
+        let (there, again) = (QUEUED_MOST + 1, QUEUED_MOST + 2);
+        a_decision_is_asked_for(&mut driver, &mall, &malls, 1, "mall", "m1", 1);
+        a_decision_is_asked_for(&mut driver, &shop, &two, 2, "shop", "t1", there);
+        a_decision_is_asked_for(&mut driver, &shop, &one, 1, "shop", "r65", again);
+        // ANOTHER APP'S FIRST is queued behind the 64, and nothing more of shop's is.
+        let stay = (1..=QUEUED_MOST).map(|number| format!("shop r{number}"));
+        let stay: Vec<String> = stay.chain(["mall m1".to_string()]).collect();
+        assert_eq!(
+            (queued_at(&driver, 1), answered(&mall, 1)),
+            (stay, is_queued())
+        );
+        // THE APP'S OWN FIRST AT ANOTHER TERMINAL is queued there.
+        assert_eq!(
+            (queued_at(&driver, 2), answered(&shop, there)),
+            (vec!["shop t1".to_string()], is_queued())
+        );
+    }
+
+    /// A REQUEST PRESENTED AGAIN WHILE IT IS QUEUED IS QUEUED ONCE, AND
+    /// AT ITS APP'S MOST IT STAYS AS IT IS. Shop's view asks twice for
+    /// the decision `r1`: it is queued once, the plugin is told both
+    /// times that it is queued, and both askings wait for it. With 64 of
+    /// shop's queued the view asks for `r1` a third time: nothing is
+    /// refused and nothing is ended, and the three askings wait. (One
+    /// record in the broker stands for a request's presentation, however
+    /// many askings wait for it: a refusal of the third would end it for
+    /// the two that are queued.)
+    ///
+    /// FAULTS CAUGHT: a request queued as often as it is presented; the
+    /// app's most asked before whether the request is queued already (at
+    /// the most the third is refused, and the three askings are answered
+    /// with the plugin's refusal though the request is still queued).
+    #[test]
+    fn a_request_presented_again_while_it_is_queued_is_queued_once_and_stays_at_its_apps_most() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("queued-once");
+        driver.terminal(1).can_present = true;
+        let again = |driver: &mut Driver, number: u64| {
+            a_decision_is_asked_for(driver, &plugin, &one, 1, "shop", "r1", number);
+        };
+        again(&mut driver, 1);
+        again(&mut driver, 2);
+        assert_eq!(
+            (queued_at(&driver, 1), answered(&plugin, 2)),
+            (vec!["shop r1".to_string()], is_queued())
+        );
+        // SHOP IS AT ITS MOST, and `r1` is presented once more.
+        for number in 2..=QUEUED_MOST {
+            let request = format!("r{number}");
+            a_decision_is_asked_for(&mut driver, &plugin, &one, 1, "shop", &request, number + 1);
+        }
+        let third = QUEUED_MOST + 2;
+        again(&mut driver, third);
+        let stay = (1..=QUEUED_MOST).map(|number| format!("shop r{number}"));
+        let answers = [1, 2, third].map(|asking| failures_of(&one, asking));
+        assert_eq!(
+            (queued_at(&driver, 1), answered(&plugin, third), answers),
+            (stay.collect::<Vec<_>>(), is_queued(), Default::default())
+        );
+    }
+
     /// What a module makes of a refusal.
     fn as_error(text: String) -> psibase_client_plugin::Error {
         psibase_client_plugin::Error::new(text)
@@ -12716,6 +12909,20 @@ pub(crate) mod tests {
         request: &str,
         number: u64,
     ) {
+        a_plugin_needs_a_decision(driver, plugin, "shop", serving, request, number);
+    }
+
+    /// The same of `app`'s plugin: `present` is its call `number` to the
+    /// host, and its answer to what it serves is the refusal
+    /// [`decide_in`].
+    fn a_plugin_needs_a_decision(
+        driver: &mut Driver,
+        plugin: &Fake,
+        app: &str,
+        serving: u64,
+        request: &str,
+        number: u64,
+    ) {
         plugin.will_say(Envelope {
             instance: plugin.instance(),
             request: number,
@@ -12729,11 +12936,17 @@ pub(crate) mod tests {
             instance: plugin.instance(),
             in_reply_to: Some(serving),
             method: ERROR.to_string(),
-            body: psio::to_pssz(&format!("needs-user: shop {request}: decide in shop")),
+            body: psio::to_pssz(&decide_in(app, request)),
             ..Envelope::default()
         });
-        driver.broker.notify("shop", "poke", vec![]);
+        driver.broker.notify(app, "poke", vec![]);
         driver.settle();
+    }
+
+    /// What such a plugin refuses an asking with: the person decides
+    /// `request` first, in `app`'s view.
+    fn decide_in(app: &str, request: &str) -> String {
+        format!("needs-user: {app} {request}: decide in {app}")
     }
 
     /// The failures a view was answered to its request 7.
@@ -12810,7 +13023,12 @@ pub(crate) mod tests {
     }
 
     fn failures(view: &Fake) -> Vec<String> {
-        view.replies(7)
+        failures_of(view, 7)
+    }
+
+    /// The failures a view was answered to its request `number`.
+    fn failures_of(view: &Fake, number: u64) -> Vec<String> {
+        view.replies(number)
             .into_iter()
             .filter(|(method, _)| method == ERROR)
             .map(|(_, body)| psio::from_pssz::<String>(&body).unwrap())
@@ -13119,7 +13337,7 @@ pub(crate) mod tests {
     }
 
     /// What the plugin was answered to its request `number`, in words.
-    fn answered(plugin: &Fake, number: u64) -> Vec<String> {
+    pub(crate) fn answered(plugin: &Fake, number: u64) -> Vec<String> {
         plugin
             .replies(number)
             .into_iter()

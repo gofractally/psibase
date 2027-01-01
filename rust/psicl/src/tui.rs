@@ -4337,6 +4337,76 @@ mod tests {
         );
     }
 
+    /// AN APP'S MOST AT A TERMINAL IS OF WHAT IT HAS QUEUED THERE NOW, AND
+    /// ANOTHER APP'S FIRST COMES UP IN ITS TURN. Shop has its most queued
+    /// at the terminal (one more was refused) and bank's first is queued
+    /// behind. THE TERMINAL'S TURN takes them in their order: bank's, the
+    /// last, is the one that is shown, and nothing is queued. WHAT THE
+    /// TERMINAL TOOK MADE ROOM: shop's next is queued. It is shown in the
+    /// next turn, shop's most is queued behind it, and THE HOME KEY ends
+    /// them all: nothing is shown and nothing is queued. WHAT THE HOME
+    /// KEY ENDED MADE ROOM: shop's next is queued.
+    ///
+    /// FAULTS CAUGHT: a most for the terminal, whichever app queued
+    /// (bank's is refused, and shop's last is the one that is shown); a
+    /// count of what an app ever queued there (shop's next after the
+    /// terminal's turn is refused); such a count lowered only by what the
+    /// terminal takes in its turn (shop's next after the home key is
+    /// refused).
+    #[test]
+    fn an_apps_most_at_a_terminal_is_of_what_it_has_queued_now_and_another_apps_comes_up_in_its_turn(
+    ) {
+        use crate::driver::tests::{
+            a_decision_is_asked_for, answered, is_queued, queued_at, QUEUED_MOST,
+        };
+        let (mut driver, shops, _home, mut app, shop, bank) = at_two_views("tui-queued-now");
+        let banks = Fake::default();
+        assert!(driver.broker.add_plugin("bank", Box::new(banks.clone())));
+        driver.settle();
+        // (Shop's view asks for `count` decisions more, each of a name of its own: the last one's number.)
+        let mut asked = 0;
+        let mut shop_asks = |driver: &mut Driver, count: u64| {
+            for _ in 0..count {
+                asked += 1;
+                let request = format!("r{asked}");
+                a_decision_is_asked_for(driver, &shops, &shop, 1, "shop", &request, asked);
+            }
+            asked
+        };
+        // SHOP AT ITS MOST, one more, and BANK'S FIRST behind.
+        shop_asks(&mut driver, QUEUED_MOST + 1);
+        a_decision_is_asked_for(&mut driver, &banks, &bank, 1, "bank", "b1", 1);
+        // THE TERMINAL'S TURN.
+        app.settle(&mut driver);
+        assert_eq!(
+            (shown(&app).as_deref(), queued_at(&driver, 1).len()),
+            (Some("bank b1"), 0)
+        );
+        // WHAT THE TERMINAL TOOK MADE ROOM.
+        let next = shop_asks(&mut driver, 1);
+        assert_eq!(
+            (queued_at(&driver, 1), answered(&shops, next)),
+            (vec![format!("shop r{next}")], is_queued())
+        );
+        // It is shown, shop's most is queued behind it, and THE HOME KEY ends them all.
+        app.settle(&mut driver);
+        let first = shop_asks(&mut driver, QUEUED_MOST) - QUEUED_MOST;
+        let before = (shown(&app), queued_at(&driver, 1).len() as u64);
+        press(&mut app, &mut driver, &["F1"]);
+        let after = (shown(&app), queued_at(&driver, 1).len());
+        // WHAT THE HOME KEY ENDED MADE ROOM.
+        let next = shop_asks(&mut driver, 1);
+        assert_eq!(
+            (before, after, queued_at(&driver, 1), answered(&shops, next)),
+            (
+                (Some(format!("shop r{first}")), QUEUED_MOST),
+                (None, 0),
+                vec![format!("shop r{next}")],
+                is_queued()
+            )
+        );
+    }
+
     /// AN APP IS OPENED FOR A VIEW ONLY WHEN THAT VIEW IS IN FRONT AND THE
     /// PERSON'S LAST KEY WENT TO IT (gofractally/psibase#3106): as a link
     /// that a person followed. An `open` with no key of theirs, and one from

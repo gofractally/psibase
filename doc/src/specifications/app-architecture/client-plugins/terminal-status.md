@@ -32,6 +32,14 @@ The terminal is `rust/psicl`. Its `Command` enum in `src/main.rs` includes `open
   Accounts can only be created in the browser with a passkey. Where a chain's `www` has no client plugin
   and terminal view yet, psicl shows its own list of apps as before.
 - A caller's wait while a presentation is open: held, as described in [Asking the user](permissions.md).
+- A terminal's queue of presentations has a most: an app has at most 64 queued at one terminal
+  (`MOST_QUEUED` in `rust/psicl/src/driver.rs`). One more is not queued: it is ended undecided, as
+  where no view can be shown (its plugin's `present` is refused in those words, and a caller that
+  waited for it is answered with the plugin's refusal as it was), and nothing that is queued is
+  pushed out. The most is per app and terminal: with a most for the terminal alone, one app that
+  fills it would have every other app's presentation refused there. It counts what is queued now:
+  what the terminal took, and what was ended, makes room. A request that is presented again while
+  it is queued is queued once.
 
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `psicl key
