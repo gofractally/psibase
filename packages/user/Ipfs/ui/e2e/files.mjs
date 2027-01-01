@@ -8,13 +8,12 @@
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<its CA>/ca.pem \
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
-//   BUILD=<build dir> CHAIN_DIR=<the node's directory> \
+//   CHAIN_DIR=<the node's directory> \
 //   node files.mjs <port>
 //
-// BUILD and CHAIN_DIR are for the one thing no page does: on a chain that
-// bills, a new account's fuel does not pay for a transaction of 2 MiB, and
-// the script gives the account fuel from the treasury (../../live/fuel.sh)
-// when the page says so, then presses Continue.
+// CHAIN_DIR is for what curl asks over the node's own socket: the headers
+// of the compressed file's reply, as a command-line client has them.
+// Without it that part of its step is left out.
 //
 // SHOTS=<dir> is where pictures go (default /tmp/ipfs-ui/shots). Every step
 // prints "ok" or "FAIL"; the first failure ends the run.
@@ -237,28 +236,20 @@ await step("a file of 3 MiB: the strip shows it going and finishing", async () =
     const strip = page.locator('[data-testid="upload-row"][data-name="big.bin"]');
     await strip.waitFor({ state: "visible", timeout: T });
     const seen = new Set();
-    let fuelled = false;
     const started = Date.now();
     while (Date.now() - started < 240000) {
         const state = await strip.getAttribute("data-state").catch(() => null);
         if (state) seen.add(`${state}: ${(await strip.innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 60)}`);
         if (state === "done") break;
         const text = (await strip.innerText().catch(() => "")).replace(/\s+/g, " ");
-        if (/Could not finish: Your account does not have enough fuel to pay for this\./.test(text) && !fuelled) {
-            // Said in plain words, in the strip, with Continue: the account is given fuel, and it goes on.
-            fuelled = true;
-            check(process.env.BUILD && process.env.CHAIN_DIR, "the account has too little fuel for a large file, and BUILD and CHAIN_DIR are not set to give it more");
-            execFileSync(path.join(import.meta.dirname, "../../live/fuel.sh"), [process.env.BUILD, process.env.CHAIN_DIR, A], { encoding: "utf8" });
-            await page.waitForTimeout(1500);
-            await strip.locator("button", { hasText: "Continue" }).click();
-        } else check(!(/Could not finish/.test(text) && /Continue/.test(text)), text); // (failed AGAIN: Continue is offered again. The words of the first failure may still show while the upload is going.)
+        check(!(/Could not finish/.test(text) && /Continue/.test(text)), text); // (it failed: Continue is offered.)
         await page.waitForTimeout(250);
     }
     await shot("3-big-done");
     check((await strip.getAttribute("data-state")) === "done", `the upload did not finish: ${[...seen].join(" | ")}`);
     await listed("big.bin");
     check(/big\.bin 3\.0 MB file/.test((await row("big.bin").innerText()).replace(/\s+/g, " ")), "the row does not read 3.0 MB");
-    return `${Math.round((Date.now() - started) / 1000)} s; ${[...seen].length} states seen${fuelled ? "; sign-up fuel was not enough: the strip said so, fuel was given, Continue finished it" : ""}`;
+    return `${Math.round((Date.now() - started) / 1000)} s; ${[...seen].length} states seen`;
 });
 
 await step("Download of the large file, part by part: the same bytes", async () => {
@@ -276,15 +267,9 @@ await step("a text file of 3 MiB is stored compressed (more than 1 MiB of it), a
     const strip = page.locator('[data-testid="upload-row"][data-name="data.txt"]');
     await strip.waitFor({ state: "visible", timeout: T });
     const started = Date.now();
-    let fuelled = false;
     while (Date.now() - started < 240000 && (await strip.getAttribute("data-state").catch(() => null)) !== "done") {
         const text = (await strip.innerText().catch(() => "")).replace(/\s+/g, " ");
-        if (/Could not finish: Your account does not have enough fuel to pay for this\./.test(text) && !fuelled) {
-            fuelled = true;
-            execFileSync(path.join(import.meta.dirname, "../../live/fuel.sh"), [process.env.BUILD, process.env.CHAIN_DIR, A], { encoding: "utf8" });
-            await page.waitForTimeout(1500);
-            await strip.locator("button", { hasText: "Continue" }).click();
-        } else check(!(/Could not finish/.test(text) && /Continue/.test(text)), text); // (failed AGAIN: Continue is offered again. The words of the first failure may still show while the upload is going.)
+        check(!(/Could not finish/.test(text) && /Continue/.test(text)), text); // (it failed: Continue is offered.)
         await page.waitForTimeout(250);
     }
     const done = (await strip.innerText()).replace(/\s+/g, " ");
