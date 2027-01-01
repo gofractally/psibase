@@ -304,8 +304,8 @@ import { readTransaction } from "../../../CommonApi/common/packages/common-lib/s
 import { HOST_TABLES_DB, HOST_TABLES_ROWS, HOST_TABLES_VERSION } from "../src/host/storage-keys.ts";
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
 const { methods } = JSON.parse(fs.readFileSync(path.join(here, "../src/host/transaction.fixture.json"), "utf8"));
-const METHOD = { transfer: BigInt(methods.transfer), refresh_res: BigInt(methods.refresh_res) };
-const SERVICES = Object.fromEntries(["tokens", "vserver", "transact", "accounts", "auth-sig"].map((name) => [accountNumber(name), name]));
+const METHOD = { transfer: BigInt(methods.transfer) };
+const SERVICES = Object.fromEntries(["tokens", "transact", "accounts", "auth-sig"].map((name) => [accountNumber(name), name]));
 /** Every transaction pushed by any page, frame or worker of this browser, in order. */
 const pushes = [];
 context.on("request", (request) => {
@@ -357,8 +357,7 @@ const told = (a, user) => {
     const method = Object.entries(METHOD).find(([, n]) => n === a.method)?.[0] ?? `method#${a.method}`;
     if (service !== "tokens" || method !== "transfer") return `${service}.${method}`;
     const t = transferArgs(a.data);
-    const fuel = t.to.trustee === accountNumber("vserver") && t.to.beneficiary === accountNumber(user) && t.to.kind === 31;
-    return `tokens.transfer(${fuel ? `to ${user}'s own fuel` : "to another account"}, ${t.amount} units, memo "${t.memo}")`;
+    return `tokens.transfer(to another account, ${t.amount} units, memo "${t.memo}")`;
 };
 
 let failed = 0;
@@ -997,7 +996,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
         /**
          * Puts an app on the chain: the account, funded as a sign-up is, with psicl's test plugin as its /client/client-plugin.wasm.
          * ONCE for a chain and a plugin: a run on a chain where an earlier run of this script put the same app with the
-         * same plugin's bytes changes nothing there (no second welcome, no more fuel, no second upload). What says so
+         * same plugin's bytes changes nothing there (no second welcome, no second upload). What says so
          * is a file of this script's own in the system's temporary directory, named by the chain's id, the app and the
          * plugin's hash, written when the upload has been applied: nothing can be asked of the node about an app's
          * files without a token (it answers 401 to that, whether the file is there or not).
@@ -1016,11 +1015,6 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             } catch (e) {
                 throw new Error(`${app} could not be funded (was the chain booted by demo-chain.sh?): ${String(e.stderr ?? e).slice(0, 300)}`);
             }
-            // Its page's files are paid from its own fuel: more of it, from the treasury (as tools/tokens-demo/fuel.sh).
-            const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
-            const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "0" };
-            const fuel = { trustee: "vserver", beneficiary: app, kind: 31, tag: "0" };
-            P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
             P(["upload", "-S", app, "-t", "application/wasm", shopPlugin, "/client/client-plugin.wasm"]);
             const served = await context.request.get(`https://${app}.${root}/client/client-plugin.wasm`);
             // (A network that lets nobody in unidentified answers 401 to a request with no token: the file is there.)

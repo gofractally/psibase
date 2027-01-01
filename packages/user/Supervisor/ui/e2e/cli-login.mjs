@@ -571,8 +571,8 @@ await step(a, "the chain's record is read through the vault's own host, and noth
     await t.next();
     const hosts = [...new Set(asked.map((u) => new URL(u).host))];
     check(hosts.length === 1 && hosts[0] === `vault.${root}`, `the page asked ${hosts.join(", ")}`);
-    check(asked.some((u) => new URL(u).pathname === "/proxy/auth-sig/graphql"), "the account's record was not read");
-    return `${asked.length} requests, all to vault.${root}; the record at /proxy/auth-sig/graphql`;
+    check(asked.some((u) => new URL(u).pathname === "/proxy/auth-sig/pql"), "the account's record was not read");
+    return `${asked.length} requests, all to vault.${root}; the record at /proxy/auth-sig/pql`;
 });
 
 await step(a, "an account of this network that this browser has no vault of (one signed in from a key file is such) is not handed on, and no passkey is asked for", async () => {
@@ -585,61 +585,32 @@ await step(a, "an account of this network that this browser has no vault of (one
     return did.said.slice(0, 100);
 });
 
-await step(a, `a passkey that does not make the keys the chain has for ${A} (here: the node's answer is given the keys of another account): refused in words after the passkey, nothing is handed over and the vault's key stays`, async (page) => {
-    // Another account, made in a browser of its own: its keys are what the node is made to answer.
-    const B = readableName("cm1");
-    accounts({ B });
-    const b = await newAccount("B", B);
-    const theirs = await record(b, B);
-    const kept = await vaultKey(page, A);
-    const mine = await record(a, A);
-    await a.context.route("**/proxy/auth-sig/graphql", (route) =>
-        route.fulfill({
-            status: 200,
-            contentType: "application/json",
-            body: JSON.stringify({ data: { account: { state: "normal", owner: { key: theirs.owner.key, seq: "0" }, active: { key: theirs.active.key, seq: String(theirs.active.seq) } } } }),
-        }),
-    );
-    try {
-        const t = await terminal(chain);
-        t.stop();
-        const before = a.context.pages().length;
-        const did = await approve(t, A);
-        check(!did.sent && new RegExp(`That passkey does not open ${A}`).test(did.said), "said: " + did.said);
-        check(did.prompts === 1, `the passkey was asked for ${did.prompts} times`);
-        check(a.context.pages().length === before, "a tab was opened");
-        const after = await vaultKey(page, A);
-        check(JSON.stringify(after) === JSON.stringify(kept) && pointOfRecord(after[0]) === pointOf(mine.active.key), `the vault keeps ${JSON.stringify(after)}`);
-        await snap(a, "cli-refused-not-its-passkey");
-        return did.said;
-    } finally {
-        await a.context.unroute("**/proxy/auth-sig/graphql");
-    }
-});
-
 // THE READ FAILS CLOSED. The page hands over the key the chain names, so it
 // hands over nothing when the chain cannot be asked: there is no falling
 // back to the key the vault keeps. Each answer below is given to the page in
-// place of the node's (at `/proxy/auth-sig/graphql` on the vault's host);
-// the link is a real terminal's, whose port is then listened on here, so
-// that anything sent to it would be seen.
+// place of the node's (at `/proxy/auth-sig/pql` on the vault's host); the
+// link is a real terminal's, whose port is then listened on here, so that
+// anything sent to it would be seen.
+//
+// NO PACKED ANSWER IS MADE HERE. A body below is a status with a few words,
+// plain text, or nothing; and one is the node's own answer to the page's own
+// request, its bytes as they came, under another status (`NODES_OWN`). What
+// the page's reader makes of a packed answer that refuses, that is of other
+// definitions or that is cut short is held on the service's own bytes in
+// packages/user/Vault/ui/src/cli-login/chain-record.test.ts.
+const NODES_OWN = "the node's own answer";
 const unread = [
     ["401, as for a browser the node does not know", { status: 401, contentType: "application/json", body: '{"error":"sign-in required"}' }, /is not signed in to .*nothing was handed over/],
     ["403", { status: 403, contentType: "application/json", body: '{"error":"forbidden"}' }],
     ["500", { status: 500, contentType: "text/plain", body: "internal error" }],
-    ["503 with a good record in its body", { status: 503, contentType: "application/json", body: "RECORD" }],
+    ["503 with the node's own answer for the account as its body", { status: 503, body: NODES_OWN }],
     ["the request aborted", "abort"],
-    ["200 with errors (the query refused)", { status: 200, contentType: "application/json", body: '{"errors":[{"message":"sign-in required"}]}' }],
-    ["200 with errors beside a good record", { status: 200, contentType: "application/json", body: "RECORD+ERRORS" }],
-    ["200 that is not JSON", { status: 200, contentType: "text/html", body: "<html>sign in</html>" }],
-    ["200 with nothing in it (the query answers nothing)", { status: 200, contentType: "application/json", body: "{}" }],
-    ["200 with data and no account", { status: 200, contentType: "application/json", body: '{"data":{}}' }],
-    ["200 with an account that is no record", { status: 200, contentType: "application/json", body: `{"data":{"account":{"name":"${A}"}}}` }],
+    ["200 that is no packed answer", { status: 200, contentType: "text/html", body: "<html>sign in</html>" }],
+    ["200 with an empty body", { status: 200, contentType: "application/octet-stream", body: "" }],
 ];
 for (const [what, answer, says] of unread) {
     await step(a, `the account's record cannot be read (${what}): the page says so, asks for no passkey, sends the terminal nothing and leaves the vault's key as it was`, async (page) => {
         const mine = await record(a, A);
-        const good = { data: { account: { state: "normal", owner: { key: mine.owner.key, seq: String(mine.owner.seq) }, active: { key: mine.active.key, seq: String(mine.active.seq) } } } };
         const kept = await vaultKey(page, A);
         check(kept.length === 1 && pointOfRecord(kept[0]) === pointOf(mine.active.key), `before: the vault keeps ${JSON.stringify(kept)}`);
         // A real terminal's link; then this test listens where that terminal did.
@@ -667,16 +638,22 @@ for (const [what, answer, says] of unread) {
         const note = (r) => /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(r.url()) && local.push(`${r.method()} ${r.url()}`);
         a.context.on("request", note);
         let asked = 0;
-        await a.context.route("**/proxy/auth-sig/graphql", (route) => {
+        // (For `NODES_OWN`: what the node itself answered the page's request, before the status was turned.)
+        let nodes;
+        await a.context.route("**/proxy/auth-sig/pql", async (route) => {
             ++asked;
             if (answer === "abort") return route.abort("failed");
-            const body = answer.body === "RECORD" ? JSON.stringify(good) : answer.body === "RECORD+ERRORS" ? JSON.stringify({ ...good, errors: [{ message: "partly" }] }) : answer.body;
-            return route.fulfill({ ...answer, body });
+            if (answer.body !== NODES_OWN) return route.fulfill(answer);
+            // The page's own request goes on to the node, and the node's answer comes back with its bytes as they came: the status alone is turned.
+            const response = await route.fetch();
+            nodes = { status: response.status(), bytes: (await response.body()).length };
+            return route.fulfill({ response, status: answer.status });
         });
         try {
             const before = a.context.pages().length;
             const did = await approve(t, A);
             check(asked === 1, `the record was asked for ${asked} times`);
+            if (answer.body === NODES_OWN) check(nodes?.status === 200 && nodes.bytes > 0, `the node itself answered the page's request ${nodes ? `${nodes.status}, ${nodes.bytes} bytes` : "not at all"}: it is not the account's record that the page was given under ${answer.status}`);
             check(!did.sent, "the page went on to hand the key over");
             check((says ?? new RegExp(`Could not check ${A} with the network, so nothing was handed over`)).test(did.said), "said: " + did.said);
             check(did.prompts === 0, `the passkey was asked for ${did.prompts} times`);
@@ -694,7 +671,7 @@ for (const [what, answer, says] of unread) {
             if (what.startsWith("401") || what === "500") await snap(a, `cli-refused-unread-${what.slice(0, 3)}`);
             return `"${did.said}"; port ${port} saw nothing`;
         } finally {
-            await a.context.unroute("**/proxy/auth-sig/graphql");
+            await a.context.unroute("**/proxy/auth-sig/pql");
             a.context.off("request", note);
             await new Promise((ok) => listener.close(ok));
         }

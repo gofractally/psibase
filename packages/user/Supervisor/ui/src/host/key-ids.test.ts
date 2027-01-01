@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { type Checker, NO_CHECKERS_HERE, readCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
-import { recordRequest } from "../auth-record";
+import { recordRequest } from "../../../../Vault/ui/src/auth-record";
 import { hashText, storedChecker } from "../stored-checker";
 import { NO_RECORD_READ, keyClaimHashes, readCodeHash, readKeyHashes } from "./key-ids";
 

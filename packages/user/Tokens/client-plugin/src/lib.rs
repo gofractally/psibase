@@ -7,9 +7,8 @@
 //!
 //! - [`state`]: the tables, and keeping them current. One query on the
 //!   node's event socket is answered at a block and followed by the
-//!   service's events; `logic` (the legacy plugin's, reused unchanged)
-//!   folds them into a `View`, and what changed is written to the tables
-//!   and told to the views.
+//!   service's events; `logic` folds them into a `View`, and what
+//!   changed is written to the tables and told to the views.
 //! - [`plugin`]: the methods of the interface (`tokens-client-api`).
 //! - [`named`]: the accounts of a live query's answer by their names,
 //!   from one table of which members are accounts.
@@ -24,15 +23,19 @@
 //!   are given, with no host, so that every view says the same and
 //!   `tests/view-cases.json` can write it down.
 //!
-//! What needs no host is `logic.rs`, included by path from `../plugin/src`
-//! so that there is one copy of the query text, the parsing and the fold.
+//! What needs no host is `logic.rs`. The legacy plugin's crate
+//! (`../plugin`) includes it by path from here, with `errors.rs` and
+//! `standing.rs`, so that there is one copy of the query text, the
+//! parsing and the fold.
 
-#[path = "../../plugin/src/errors.rs"]
 pub mod errors;
-#[path = "../../plugin/src/logic.rs"]
 pub mod logic;
-/// The rules of a standing permission: the legacy plugin's, unedited.
-#[path = "../../plugin/src/standing.rs"]
+/// The tests of `logic`. Declared here and not in `logic.rs`, which the
+/// legacy plugin's crate includes by path: they are this crate's alone.
+#[cfg(test)]
+#[path = "logic/tests.rs"]
+mod logic_tests;
+/// The rules of a standing permission.
 pub mod standing;
 
 pub mod callers;

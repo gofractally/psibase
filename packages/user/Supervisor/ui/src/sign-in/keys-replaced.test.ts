@@ -7,7 +7,8 @@ import { resolve } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { recordRequest, requestsRequest } from "../auth-record";
+import { recordRequest } from "../../../../Vault/ui/src/auth-record";
+import { requestsRequest } from "../auth-requests";
 import { type DeviceEntry, type KeysNow, fetchRecord, keptKeyReplaced, keysReplaced, loadDevice, recheckDevice } from "./device";
 import { keyKeptNow, onceMore, refusedWords, sentBack } from "./once-more";
 

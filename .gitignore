@@ -31,8 +31,10 @@ Makefile
 node_modules
 temp
 dist
-# A page's prepared queries (web-apps.cmake, psibase_page_queries): build outputs
+# A page's prepared queries (web-apps.cmake, psibase_page_queries): build outputs,
+# and what a step that was stopped between its write and its rename leaves behind
 *.pql.ts
+*.pql.ts.*.new
 vite.config.*.timestamp-*.mjs
 .pnpm-store
 .env

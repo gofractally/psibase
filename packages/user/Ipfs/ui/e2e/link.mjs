@@ -240,9 +240,6 @@ const psibase = (body) => {
 };
 /** The Files app answers someone with no session, or does not (`setPublic`, by the app's own account). */
 const filesArePublic = (isPublic) => {
-    const { BUILD, CHAIN_DIR } = process.env;
-    // (The app's account pays for its own transaction: fuel from the treasury, as ../../live/fuel.sh.)
-    execFileSync("bash", [path.join(import.meta.dirname, "../../live/fuel.sh"), BUILD, CHAIN_DIR, "ipfs", "10000000"], { env: process.env, stdio: "ignore" });
     psibase([{ sender: "ipfs", service: "http", method: "setPublic", data: { isPublic } }]);
 };
 

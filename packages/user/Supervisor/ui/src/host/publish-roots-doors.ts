@@ -4,7 +4,7 @@ import { type Refusal, readRefusal, refusalWords } from "../../../../CommonApi/c
 import { siblingUrl } from "@psibase/common-lib/rpc";
 import { fetchHead } from "@psibase/common-lib/tapos";
 
-import { AUTH_SERVICE, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../auth-record";
+import { AUTH_SERVICE, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../../../../Vault/ui/src/auth-record";
 import { answeredBytes, sameBytes } from "./app-keys";
 import { bytesOfCall } from "./call-bytes";
 import { failure } from "./failure";
@@ -156,7 +156,7 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             return (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind }));
         },
         activeKey: async (account) => {
-            // (The record's prepared query, answered in bytes: ../auth-record.ts. No record, and an answer that is none, are both "could not be read".)
+            // (The record's prepared query, answered in bytes: the Vault page's auth-record.ts. No record, and an answer that is none, are both "could not be read".)
             const res = await fetch(siblingUrl(null, AUTH_SERVICE, RECORD_PATH), {
                 method: "POST",
                 cache: "no-store",
