@@ -2,6 +2,7 @@
 """The direct-GraphQL check: what the source tree still holds of direct GraphQL use, held to a list.
 
     check-direct-graphql.py <tree> [--known FILE] [--base FILE] [--write-known FILE] [--places]
+                            [--pages DIR]... [--built NAME]... [--client-plugins DIR]...
 
 THE RULE IT KEEPS: queries go through client plugins. A page does not fetch `/graphql` itself, and a
 plugin does not send GraphQL text. What the tree still holds of either is listed
@@ -21,11 +22,22 @@ too, until the list is lowered); a file without a line has none; the list's tota
 below, and within --base FILE (an older list) when one is given. It prints the table and the totals,
 and exits 0 when the rule holds, 1 when it does not, 2 on an argument or a list it cannot read.
 --write-known FILE writes the list the tree would hold to (nothing is judged then). --places prints
-every counted line. Exactly what is and is not counted, and what the check cannot see, is in
-tools/direct-graphql/README.md.
+every counted line.
+
+For a tree laid out otherwise, each of these may be given more than once. A DIR is a folder by its
+path from the top of the tree (`.` is the tree itself), and one that is not there is an argument the
+check cannot read:
+
+  --pages DIR            its sources are read as page sources, beside the built-in folders
+  --built NAME           a folder of this name is never read, beside the built-in names
+  --client-plugins DIR   its sources are read as a client plugin's, beside the built-in rule
+
+With none of them, what is read is what the constants below say. Exactly what is and is not counted,
+and what the check cannot see, is in tools/direct-graphql/README.md.
 
 Python 3, standard library only (run it with -I).
 """
+import collections
 import os
 import re
 import subprocess
@@ -96,12 +108,18 @@ CLIENT_FOLDERS = {"client-plugin", "cli-view"}
 CLIENT_FOLDER_ENDINGS = ("-client-plugin", "-cli-view")
 CLIENT_OTHER = ("packages/local/XFiles/client/",)
 
+# What the switches add to what is read: more folders of page sources (--pages), more names of folders
+# that are never read (--built), more folders of client plugin sources (--client-plugins). A folder is
+# kept as the beginning its files' paths have: `home/ui/`, and "" for the tree itself.
+Also = collections.namedtuple("Also", "pages built client_plugins")
+NOTHING_MORE = Also((), (), ())
 
-def kind_of(path):
+
+def kind_of(path, also=NOTHING_MORE):
     """(group, what kind of source) of a file by its path from the top of the tree; None: not read."""
     parts = path.split("/")
     folders, name = parts[:-1], parts[-1]
-    if any(f in LEFT_OUT_FOLDERS or f in TEST_FOLDERS for f in folders):
+    if any(f in LEFT_OUT_FOLDERS or f in TEST_FOLDERS or f in also.built for f in folders):
         return None
     if TEST_NAME.search(name) or LEFT_OUT_NAME.search(name):
         return None
@@ -112,16 +130,61 @@ def kind_of(path):
             return PLUGINS, "the old plugin library"
         if path.startswith(CLIENT_LIBRARY):
             return PLUGINS, "the client plugin library"
-        if any(f in CLIENT_FOLDERS or f.endswith(CLIENT_FOLDER_ENDINGS) for f in folders) or path.startswith(CLIENT_OTHER):
+        if any(f in CLIENT_FOLDERS or f.endswith(CLIENT_FOLDER_ENDINGS) for f in folders):
+            return PLUGINS, "a client plugin"
+        if path.startswith(CLIENT_OTHER + also.client_plugins):
             return PLUGINS, "a client plugin"
         if "plugin" in folders:
             return PLUGINS, "an old plugin"
         return None
-    if name.endswith(PAGE_ENDINGS) and path.startswith(PAGE_ROOTS):
+    if name.endswith(PAGE_ENDINGS) and path.startswith(PAGE_ROOTS + also.pages):
         if path in DOOR_PAGE_FILES:
             return DOORS, "a host"
         return PAGES, "a page"
     return None
+
+
+def folder_of(tree, given):
+    """A folder given by its path from the top of the tree, as the beginning its files' paths have
+    ("" for `.`, the tree itself); ValueError for what is no folder of the tree."""
+    parts = [p for p in given.replace(os.sep, "/").split("/") if p not in ("", ".")]
+    if not given or os.path.isabs(given) or ".." in parts or not os.path.isdir(os.path.join(tree, *parts)):
+        raise ValueError("`%s` is not a folder of the tree, by its path from the top of %s" % (given, tree))
+    return "/".join(parts) + "/" if parts else ""
+
+
+def name_of(given):
+    """The name of a folder, as given; ValueError for what is a path or no name."""
+    if not given or "/" in given or os.sep in given or given in (".", ".."):
+        raise ValueError("`%s` is not the name of a folder: a name, not a path" % given)
+    return given
+
+
+def switches_of(also):
+    """The switches that gave `also`, as the words of a command line."""
+    out = []
+    for folder in also.pages:
+        out += ["--pages", folder.rstrip("/") or "."]
+    for name in also.built:
+        out += ["--built", name]
+    for folder in also.client_plugins:
+        out += ["--client-plugins", folder.rstrip("/") or "."]
+    return out
+
+
+def said_of(also):
+    """What the switches added, as lines under the table's first; none where no switch was given."""
+    def folders(given):
+        return ", ".join(folder.rstrip("/") or ". (the whole tree)" for folder in given)
+
+    lines = []
+    if also.pages:
+        lines.append("  also read as page sources: %s" % folders(also.pages))
+    if also.client_plugins:
+        lines.append("  also read as client plugins: %s" % folders(also.client_plugins))
+    if also.built:
+        lines.append("  also never read: a folder named %s" % " or ".join(also.built))
+    return lines
 
 
 def owner_of(path):
@@ -314,12 +377,12 @@ def door_places(path, lines):
 PLACES = {PAGES: page_places, PLUGINS: plugin_places, DOORS: door_places}
 
 
-def survey(tree):
+def survey(tree, also=NOTHING_MORE):
     """({path: [(line number, what)]} of the files that hold something, how the files were found)."""
     paths, how = files_of(tree)
     found = {}
     for path in paths:
-        kind = kind_of(path)
+        kind = kind_of(path, also)
         file = os.path.join(tree, path)
         if kind is None or not os.path.isfile(file):
             continue
@@ -351,21 +414,21 @@ def read_known(path):
     return known
 
 
-def totals(counts):
+def totals(counts, also=NOTHING_MORE):
     """{group: total} of {path: count}; a path that is not read by the check is in no group."""
     out = {group: 0 for group in GROUPS}
     for path, count in counts.items():
-        kind = kind_of(path)
+        kind = kind_of(path, also)
         if kind:
             out[kind[0]] += count
     return out
 
 
-def judge(found, known, ceiling=None, base=None):
+def judge(found, known, ceiling=None, base=None, also=NOTHING_MORE):
     """What breaks the result rule, as sentences; none when it holds.
 
     found: {path: [(line, what)]}. known, base: {path: count} (base None: not checked against a base).
-    ceiling: {group: total} the list must be within."""
+    ceiling: {group: total} the list must be within. also: what the switches added to what is read."""
     broken = []
 
     def lines_of(path):
@@ -373,7 +436,7 @@ def judge(found, known, ceiling=None, base=None):
 
     for path in sorted(set(found) | set(known)):
         has, listed = len(found.get(path, [])), known.get(path, 0)
-        if path in known and kind_of(path) is None:
+        if path in known and kind_of(path, also) is None:
             broken.append("%s is on the list, and the check does not read such a file: delete its line" % path)
         elif not listed:
             broken.append("%s is not on the list and holds %d: a file that is not listed has none (line %s)" % (path, has, lines_of(path)))
@@ -383,7 +446,7 @@ def judge(found, known, ceiling=None, base=None):
             broken.append("%s holds %d and its line says %d: fewer than the list says, so lower the list (%s)" % (
                 path, has, listed, "its line becomes `%s %d`" % (path, has) if has else "delete its line"))
     if ceiling is not None:
-        for group, total in totals(known).items():
+        for group, total in totals(known, also).items():
             if total > ceiling.get(group, 0):
                 broken.append("the list totals %d of %s: more than the check's CEILING of %d, and the list only shrinks" % (
                     total, TITLE[group], ceiling.get(group, 0)))
@@ -396,24 +459,24 @@ def judge(found, known, ceiling=None, base=None):
     return broken
 
 
-def grouped(found):
+def grouped(found, also=NOTHING_MORE):
     """[(group, [(kind of source, owner folder, [paths])])] in the order the table and the list show."""
     out = []
     for group in GROUPS:
         sections = {}
         for path in sorted(found):
-            kind = kind_of(path)
+            kind = kind_of(path, also)
             if kind and kind[0] == group:
                 sections.setdefault((KINDS.index(kind[1]), owner_of(path)), []).append(path)
         out.append((group, [(KINDS[kind], owner, paths) for (kind, owner), paths in sorted(sections.items())]))
     return out
 
 
-def table(found, how):
-    lines = ["direct GraphQL use, read from %s" % how, ""]
+def table(found, how, also=NOTHING_MORE):
+    lines = ["direct GraphQL use, read from %s" % how] + said_of(also) + [""]
     width = max([len(p) for p in found] + [40]) + 2
     sums = {}
-    for group, sections in grouped(found):
+    for group, sections in grouped(found, also):
         lines.append("%-*s %s" % (width, "== %s ==" % TITLE[group], "address  calls  count" if group == PAGES else "               count"))
         address = calls = 0
         for kind, owner, paths in sections:
@@ -423,7 +486,8 @@ def table(found, how):
                 n = len(found[path])
                 address, calls = address + a, calls + n - a
                 shown = "%7d %6d %6d" % (a, n - a, n) if group == PAGES else "%20d" % n
-                lines.append("%-*s %s" % (width, "    " + path[len(owner) + 1:], shown))
+                # (A file at the top of the tree has no folder: it is shown by its whole name.)
+                lines.append("%-*s %s" % (width, "    " + (path if owner == "." else path[len(owner) + 1:]), shown))
         sums[group] = (address, calls)
         total = address + calls
         lines.append("%-*s %s" % (width, "  total", "%7d %6d %6d" % (address, calls, total) if group == PAGES else "%20d" % total))
@@ -434,7 +498,7 @@ def table(found, how):
     return lines
 
 
-def written(found):
+def written(found, also=NOTHING_MORE):
     """The list the tree holds to, as the text of a file."""
     lines = [
         "# The direct GraphQL use the tree still holds: a line a file, `path count`.",
@@ -442,7 +506,9 @@ def written(found):
         "# A file has exactly the count its line says, and a file without a line has none.",
         "# The list only shrinks: when a place goes, lower its line, and delete a line that reaches none.",
     ]
-    for group, sections in grouped(found):
+    if switches_of(also):
+        lines.append("# Read with %s: a tree is held to this list with the same switches." % " ".join(switches_of(also)))
+    for group, sections in grouped(found, also):
         lines += ["", "# == %s ==" % TITLE[group]] + ["# " + said for said in SAID[group]]
         for kind, owner, paths in sections:
             lines.append("# %s (%s)" % (owner, kind))
@@ -458,6 +524,11 @@ def main(argv):
             options[a] = next(it, None)
             if options[a] is None:
                 return usage()
+        elif a in ("--pages", "--built", "--client-plugins"):
+            given = next(it, None)
+            if given is None:
+                return usage()
+            options.setdefault(a, []).append(given)
         elif a == "--places":
             options[a] = True
         elif a.startswith("-"):
@@ -471,11 +542,15 @@ def main(argv):
         print("no source tree at %s" % tree, file=sys.stderr)
         return 2
     try:
-        found, how = survey(tree)
-    except OSError as e:
+        also = Also(
+            tuple(folder_of(tree, given) for given in options.get("--pages", [])),
+            tuple(name_of(given) for given in options.get("--built", [])),
+            tuple(folder_of(tree, given) for given in options.get("--client-plugins", [])))
+        found, how = survey(tree, also)
+    except (OSError, ValueError) as e:
         print(str(e), file=sys.stderr)
         return 2
-    lines = table(found, how)
+    lines = table(found, how, also)
     if "--places" in options:
         lines += [""] + ["%s:%d: %s" % (path, line, what) for path in sorted(found) for line, what in found[path]]
 
@@ -483,7 +558,7 @@ def main(argv):
         # The first list, for a person to review. Nothing is judged: a list is being made.
         try:
             with open(options["--write-known"], "w", encoding="utf-8") as f:
-                f.write(written(found))
+                f.write(written(found, also))
         except OSError as e:
             print(str(e), file=sys.stderr)
             return 2
@@ -497,7 +572,7 @@ def main(argv):
     except (OSError, ValueError) as e:
         print(str(e), file=sys.stderr)
         return 2
-    broken = judge(found, known, CEILING, base)
+    broken = judge(found, known, CEILING, base, also)
     lines += ["", "only shrink: within the check's CEILING; " + ("within the base given" if base is not None else "NOT CHECKED AGAINST A BASE (no --base)")]
     lines += ["", "RESULT: " + ("the result rule holds" if not broken else "%d thing(s) break the result rule:" % len(broken))] + ["  " + b for b in broken]
     print("\n".join(lines))

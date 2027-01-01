@@ -82,6 +82,11 @@ pub async fn rows() -> Result<String> {
     host::query("{ rows }").await
 }
 """
+# A plugin that posts to the address itself: once.
+POSTS = """pub async fn other() -> Result<Vec<u8>> {
+    ask(Request { path: "/graphql".to_string(), body }).await
+}
+"""
 # A host's door for a plugin's read: the address, once.
 DOOR_TEXT = """async fn send_query(&self, service: &str, content_type: &str, body: Vec<u8>) -> Result<Stamped> {
     self.client.post(self.url(service, "/graphql")?).header("Content-Type", content_type).body(body)
@@ -120,8 +125,8 @@ class Check(unittest.TestCase):
             status = check.main([self.tree] + (["--known", self.known] if known else []) + list(more))
         return status, said.getvalue()
 
-    def holds(self):
-        status, said = self.run_check()
+    def holds(self, *more):
+        status, said = self.run_check(*more)
         self.assertEqual(status, 0, said)
         self.assertIn("RESULT: the result rule holds", said)
         return said
@@ -323,15 +328,14 @@ class Check(unittest.TestCase):
 
     def test_a_folder_whose_name_ends_as_a_client_plugins_does_is_one(self):
         # Read through the host: none. Posted by the plugin itself: counted, as a client plugin's.
-        posts = "pub async fn other() -> Result<Vec<u8>> {\n    ask(Request { path: \"/graphql\".to_string(), body }).await\n}\n"
         self.put("rust/shop-client-plugin/src/lib.rs", CLIENT_TEXT)
         self.put("rust/shop-cli-view/src/lib.rs", CLIENT_TEXT)
         # Not such a name: it does not END so, or it is no folder's name.
-        self.put("rust/shop-client-plugin-notes/src/lib.rs", posts)
-        self.put("rust/shopclient-pluginx/src/shop-client-plugin.rs", posts)
+        self.put("rust/shop-client-plugin-notes/src/lib.rs", POSTS)
+        self.put("rust/shopclient-pluginx/src/shop-client-plugin.rs", POSTS)
         self.assertIn(TOTAL, self.holds())
-        self.put("rust/shop-client-plugin/src/lib.rs", CLIENT_TEXT + posts)
-        self.put("rust/shop-cli-view/src/lib.rs", posts)
+        self.put("rust/shop-client-plugin/src/lib.rs", CLIENT_TEXT + POSTS)
+        self.put("rust/shop-cli-view/src/lib.rs", POSTS)
         # (A folder named `plugin` inside one is the client plugin's still, not an old plugin.)
         self.put("apps/shop-client-plugin/plugin/src/lib.rs", "fn a() -> Result<String, Error> {\n    post_graphql_get_json(\"{ a }\")\n}\n")
         said = self.broken(
@@ -356,6 +360,130 @@ class Check(unittest.TestCase):
         self.assertIn("TOTAL 8: pages that ask /graphql themselves 3 (the address 2, calls of helpers 1); plugins that send GraphQL text 2; a host's door for a plugin's read 3", said)
         self.assertEqual(check.kind_of("packages/user/Supervisor/ui/src/host/deps.ts"), (check.DOORS, "a host"))
         self.assertEqual(check.kind_of("packages/user/Supervisor/ui/src/host/frame.ts"), (check.PAGES, "a page"))
+
+    # -- a tree laid out otherwise: the switches
+
+    def test_with_no_switch_only_the_built_in_folders_are_read(self):
+        self.assertEqual(check.PAGE_ROOTS, ("packages/", "examples/", "package-templates/"))
+        self.assertEqual(check.NOTHING_MORE, check.Also((), (), ()))
+        for page in ("packages/user/Shop/ui/src/a.ts", "examples/todo/ui/a.ts", "package-templates/basic-01/ui/src/a.ts"):
+            self.assertEqual(check.kind_of(page), (check.PAGES, "a page"), page)
+        # Pages of another layout and a client plugin under another name: none is read.
+        for elsewhere in ("home/ui/src/main.ts", "ui/main.ts", "src/app.tsx", "pwa/sw.js", "main.js"):
+            self.put(elsewhere, ONE_MORE_FETCH)
+            self.assertIsNone(check.kind_of(elsewhere), elsewhere)
+        self.put("rust/client/src/lib.rs", POSTS)
+        self.assertIsNone(check.kind_of("rust/client/src/lib.rs"))
+        # A folder named `site` is not among what is never read: here it holds sources.
+        self.assertEqual(check.kind_of("packages/user/Shop/ui/site/main.js"), (check.PAGES, "a page"))
+        said = self.holds()
+        self.assertIn(TOTAL, said)
+        # (Nothing is said of a switch where none was given.)
+        self.assertEqual(said.split("\n")[:2], ["direct GraphQL use, read from every file under it (not the top of a git checkout)", ""])
+        self.assertNotIn("also ", said)
+
+    def test_pages_names_a_folder_read_as_page_sources(self):
+        for page in ("home/ui/src/main.ts", "fuel/ui/src/main.ts"):
+            self.put(page, ONE_MORE_FETCH)
+        # Still not read there: a test, what was fetched, what is no page source, a folder whose name only begins so.
+        for not_read in ("home/ui/src/main.test.ts", "home/ui/node_modules/lib/index.js", "home/ui/e2e/walk.mjs", "home/uix/src/main.ts"):
+            self.put(not_read, ONE_MORE_FETCH)
+        self.put("home/ui/service/src/lib.rs", POSTS)
+        said = self.broken(
+            "1 thing(s) break",
+            "home/ui/src/main.ts is not on the list and holds 1: a file that is not listed has none (line 2 the address)",
+            more=["--pages", "home/ui"])
+        self.assertIn("\n  also read as page sources: home/ui\n\n", said)
+        self.assertIn("  home/ui (a page)\n    src/main.ts ", said)
+        self.assertIn("TOTAL 6: pages that ask /graphql themselves 3 (the address 2, calls of helpers 1); plugins that send GraphQL text 2;", said)
+        # Given twice, and spelled as a shell may leave it.
+        said = self.broken(
+            "2 thing(s) break", "fuel/ui/src/main.ts is not on the list and holds 1", "home/ui/src/main.ts is not on the list and holds 1",
+            more=["--pages", "home/ui", "--pages", "./fuel/ui/"])
+        self.assertIn("\n  also read as page sources: home/ui, fuel/ui\n\n", said)
+
+    def test_pages_dot_is_the_whole_tree(self):
+        pages = ("main.js", "ui/main.ts", "src/app.tsx", "client/a.mjs", "pwa/sw.js", "shared/lib.ts")
+        for page in pages:
+            self.put(page, ONE_MORE_FETCH)
+        for not_read in ("node_modules/lib/index.js", "dist/main.js", "e2e/walk.mjs", "ui/main.test.ts", "ui/env.d.ts"):
+            self.put(not_read, ONE_MORE_FETCH)
+        said = self.broken("6 thing(s) break", *["\n  %s is not on the list and holds 1: " % page for page in pages], more=["--pages", "."])
+        self.assertIn("\n  also read as page sources: . (the whole tree)\n\n", said)
+        # A file at the top of the tree is shown by its whole name.
+        self.assertIn("  . (a page)\n    main.js ", said)
+        # What is a plugin or a host's door stays one.
+        self.assertIn("TOTAL 11: pages that ask /graphql themselves 8 (the address 7, calls of helpers 1); plugins that send GraphQL text 2; a host's door for a plugin's read 1", said)
+
+    def test_built_names_one_more_folder_that_is_never_read(self):
+        bundle = "packages/user/Shop/ui/site/bundle.js"
+        kept = "packages/user/Shop/plugin/out/lib.rs"
+        self.put(bundle, ONE_MORE_FETCH)
+        self.put(kept, "fn a() -> Result<String, Error> {\n    post_graphql_get_json(\"{ a }\")\n}\n")
+        # With no switch both are sources like any other.
+        self.broken("2 thing(s) break", bundle + " is not on the list and holds 1", kept + " is not on the list and holds 1")
+        said = self.broken("1 thing(s) break", kept + " is not on the list and holds 1", more=["--built", "site"])
+        self.assertIn("\n  also never read: a folder named site\n\n", said)
+        self.assertNotIn("bundle.js", said)
+        said = self.holds("--built", "site", "--built", "out")
+        self.assertIn(TOTAL, said)
+        self.assertIn("\n  also never read: a folder named site or out\n\n", said)
+
+    def test_client_plugins_names_a_folder_read_as_a_client_plugin(self):
+        self.put("rust/client/src/lib.rs", CLIENT_TEXT + POSTS)
+        self.put("rust/clients/src/lib.rs", POSTS)
+        self.put("rust/view/plugin/src/lib.rs", "fn a() -> Result<String, Error> {\n    post_graphql_get_json(\"{ a }\")\n}\n")
+        # With no switch: the first two are read as nothing, the third as an old plugin.
+        said = self.broken("1 thing(s) break", "rust/view/plugin/src/lib.rs is not on the list and holds 1")
+        self.assertIn("  rust/view (an old plugin)\n", said)
+        said = self.broken(
+            "2 thing(s) break",
+            "rust/client/src/lib.rs is not on the list and holds 1: a file that is not listed has none (line 7 the address)",
+            "rust/view/plugin/src/lib.rs is not on the list and holds 1",
+            more=["--client-plugins", "rust/client"])
+        self.assertIn("\n  also read as client plugins: rust/client\n\n", said)
+        self.assertIn("  rust/client (a client plugin)\n", said)
+        self.assertNotIn("rust/clients", said)
+        # Given twice: the second folder's sources are a client plugin's now, its `plugin` folder and all.
+        said = self.broken("2 thing(s) break", more=["--client-plugins", "rust/client", "--client-plugins", "rust/view"])
+        self.assertIn("\n  also read as client plugins: rust/client, rust/view\n\n", said)
+        self.assertIn("  rust/view (a client plugin)\n", said)
+        self.assertNotIn("rust/view (an old plugin)", said)
+
+    def test_a_list_written_with_switches_says_them_and_holds_with_them(self):
+        self.put("main.js", ONE_MORE_FETCH)
+        self.put("site/bundle.js", ONE_MORE_FETCH)
+        self.put("rust/client/src/lib.rs", POSTS)
+        made = os.path.join(self.folder, "made.txt")
+        switches = ["--pages", ".", "--built", "site", "--client-plugins", "rust/client"]
+        status, said = self.run_check("--write-known", made, *switches, known=False)
+        self.assertEqual(status, 0, said)
+        with open(made, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("\n# Read with --pages . --built site --client-plugins rust/client: a tree is held to this list with the same switches.\n", text)
+        self.assertEqual([line for line in text.split("\n") if line and not line.startswith("#")], [
+            "main.js 1", "%s 1" % PAGE, "%s 1" % CALLER, "%s 2" % PLUGIN, "rust/client/src/lib.rs 1", "%s 1" % DOOR])
+        status, said = self.run_check("--known", made, *switches, known=False)
+        self.assertEqual(status, 0, said)
+        # Without the switches the list names files the check does not read.
+        status, said = self.run_check("--known", made, known=False)
+        self.assertEqual(status, 1, said)
+        self.assertIn("2 thing(s) break", said)
+        self.assertIn("main.js is on the list, and the check does not read such a file: delete its line", said)
+        self.assertIn("rust/client/src/lib.rs is on the list, and the check does not read such a file: delete its line", said)
+
+    def test_a_switch_that_names_no_folder_of_the_tree_is_2(self):
+        def status(*arguments):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return check.main([self.tree, "--known", self.known] + list(arguments))
+        self.put("home/ui/src/main.ts", "export {};\n")
+        self.assertEqual(status("--pages", "home/ui", "--client-plugins", "home", "--built", "no-folder-has-this-name"), 0)
+        for not_read in (
+                ["--pages", "home/nowhere"], ["--pages", os.path.join(self.tree, "home", "ui")], ["--pages", "../tree/home/ui"],
+                ["--pages", "home/ui/src/main.ts"], ["--pages", ""], ["--pages"],
+                ["--client-plugins", "rust/nowhere"], ["--client-plugins", ""], ["--client-plugins"],
+                ["--built", "ui/site"], ["--built", ".."], ["--built", ""], ["--built"]):
+            self.assertEqual(status(*not_read), 2, not_read)
 
     # -- only shrink
 
@@ -399,6 +527,7 @@ class Check(unittest.TestCase):
             "%s 1" % PAGE, "%s 1" % CALLER, "%s 1" % template, "%s 2" % PLUGIN, "%s 1" % DOOR])
         for group in check.GROUPS:
             self.assertIn("# == %s ==" % check.TITLE[group], text)
+        self.assertNotIn("# Read with", text)
         self.assertIn("# NOT a page that went round its client plugin.", text)
         status, said = self.run_check("--known", made, known=False)
         self.assertEqual(status, 0, said)

@@ -10,6 +10,7 @@ The check keeps that rule for what exists: it counts the places, holds them to t
 
 ```sh
 python3 -I tools/check-direct-graphql.py <tree> [--known FILE] [--base FILE] [--write-known FILE] [--places]
+                                         [--pages DIR]... [--built NAME]... [--client-plugins DIR]...
 ```
 
 `<tree>` is the top of the source tree. It exits 0 when the rule holds, 1 when it does not, 2 on an
@@ -26,12 +27,15 @@ A file is read by its path from the top of the tree:
 
 | Read as | Files |
 | --- | --- |
-| a page source | `.ts` `.tsx` `.js` `.jsx` `.mjs` `.cjs` under `packages/`, `examples/` and `package-templates/` |
+| a page source | `.ts` `.tsx` `.js` `.jsx` `.mjs` `.cjs` under `packages/`, `examples/` and `package-templates/`, and under each folder given with `--pages` |
 | an old plugin | `.rs` under a folder named `plugin` |
 | the old plugin library | `.rs` under `rust/psibase_plugin/` |
-| a client plugin | `.rs` under a folder named `client-plugin` or `cli-view`, or whose name ends in `-client-plugin` or `-cli-view`; and under `packages/local/XFiles/client/` |
+| a client plugin | `.rs` under a folder named `client-plugin` or `cli-view`, or whose name ends in `-client-plugin` or `-cli-view`; under `packages/local/XFiles/client/`; and under each folder given with `--client-plugins` |
 | the client plugin library | `.rs` under `rust/psibase_client_plugin/` |
 | a host | `.rs` under `rust/psicl/` and `rust/psibase_broker/`; of the page host, the three files `deps.ts`, `events.ts` and `pql.ts` of `packages/user/Supervisor/ui/src/host/` |
+
+For a `.rs` file a host is tried first, then the two libraries, then a client plugin, then an old
+plugin. So a folder named `plugin` inside a client plugin's folder is the client plugin's.
 
 Never read:
 
@@ -39,12 +43,37 @@ Never read:
   `__mocks__`; a file named `*.test.*`, `*.spec.*`, `tests.rs`, `test.rs`, `*_test.rs` or `*_tests.rs`;
   in a Rust file, a `mod` under `#[cfg(test)]`, to the `}` that closes it.
 - What is built, fetched or kept from before: a folder named `node_modules`, `dist`, `build`, `target`,
-  `external`, `archived`, `vendor`, `vendored`, `third_party`, `generated` or `pkg`; a file named
-  `*.d.ts`, `*.min.js`, `.pnp.*` or `bindings.rs`.
+  `external`, `archived`, `vendor`, `vendored`, `third_party`, `generated` or `pkg`, and a folder of each
+  name given with `--built`; a file named `*.d.ts`, `*.min.js`, `.pnp.*` or `bindings.rs`.
 - A line that is only comment (`//`, and a `/* */` that begins its line), and the end of a line from a
   `//` that is outside a string.
 - Everything else: services and query services (they answer `/graphql`), the node, command-line tools
   and their drivers, documents.
+
+## A tree laid out otherwise
+
+The folders above are this tree's. Three switches say what another tree's are; each may be given more
+than once, and with none of them the check reads exactly what the tables above say.
+
+| Switch | What it adds |
+| --- | --- |
+| `--pages DIR` | the sources under `DIR` are read as page sources, beside the built-in folders |
+| `--built NAME` | a folder named `NAME` is never read, wherever it lies, beside the built-in names |
+| `--client-plugins DIR` | the `.rs` sources under `DIR` are read as a client plugin's, beside the built-in rule |
+
+A `DIR` is a folder by its path from the top of the tree: `home/ui`, `rust/client`. `.` is the tree
+itself, for a tree that is one app with its pages at the top or in folders of its own naming:
+`--pages .` reads every page source of the tree. What is never read is still left out under a folder
+that was given. A `DIR` that is not a folder of the tree, and a `NAME` that is a path, are arguments
+the check cannot read (exit 2): a folder that was renamed must not be passed over in silence.
+
+`site` is not among the built-in names, though a tree may keep a built bundle in a folder so named.
+This tree keeps sources in folders of that name (`packages/system/AuthSig/ui/site`,
+`packages/system/MultiAuth/ui/site`), and they would go unread. A tree whose `site` is built says
+`--built site`.
+
+The table's first lines say which switches were given, and so does a list written with them: a tree is
+held to such a list with the same switches.
 
 ## What is counted
 
