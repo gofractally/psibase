@@ -866,10 +866,9 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     // IS A SERVICE that answers what the model's handler answers
     // (`fuzz::handler`; on the chain the code of `ti-fuzz`, put on each
     // account). The token service's own account is left as it is, and
-    // so is `vserver`'s (the node itself calls a service on that name at
-    // every block): a token one of those issued and proxied asks an
-    // account that has no handler, which is a refusal on both sides, in
-    // each side's own words.
+    // `vserver` is given no code: a token one of those issued and proxied
+    // asks an account that has no handler, which is a refusal on both
+    // sides, in each side's own words.
     let fuzz_code = wasm_of(&chain, account!("ti-fuzz"));
     for account in users.into_iter().chain([exchange, other]) {
         chain.deploy_service(account, &fuzz_code)?;
@@ -6639,13 +6638,12 @@ fn who_bills(chain: &Chain, user: AccountNumber) -> serde_json::Value {
 }
 
 /// WHERE `transact` NAMES NO BILLING SERVICE, NONE IS ANSWERED. THE TEST
-/// MAKES THAT STATE ITSELF, and takes it from no package set: a test
-/// chain is booted with the tester's own set before the packages named
-/// here are added, and that set installs the base's billing service,
-/// whose install has `transact` name it. So `transact` is first told that
-/// nobody bills (the null account, by a transaction the producer stages
-/// as `transact`), it is checked that `transact` then answers the null
-/// account, and only then is the query side asked: the field is null, not
+/// MAKES THAT STATE ITSELF, and takes it from no package set: `transact`
+/// is first told that nobody bills (the null account, by a transaction
+/// the producer stages as `transact`; the tester's own set installs no
+/// billing service, so on it this changes nothing), it is checked that
+/// `transact` then answers the null account, and only then is the query
+/// side asked: the field is null, not
 /// an account without a name. The field takes no argument and is an
 /// account or nothing in the schema. (The fault this catches: an account
 /// answered without `transact` being asked, or the null account answered

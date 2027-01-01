@@ -24,14 +24,14 @@ MOST = 13               # the deepest nest(n) applied, traces on or off
 # only with the node program written in C++ built (PSIBASE_BUILD_CPP_NODE).
 # nesta .. nestl, the 12 copies of Nest that the build makes (the root
 # CMakeLists.txt): nest(n, width) calls n of them, so no transaction of
-# this shape reaches more, and PEERS is their number. It was MOST while
-# MOST was 12, and is no longer. The first nest(n) refused
-# with the limit at 16 and the first with it at 17 must both be among
-# nest(0) .. nest(PEERS), and which they are follows from how many names
-# the chain's own services take in a transaction. With 10 copies there
-# was room for both and none to spare, and the chain takes one name fewer
-# since billing keeps its price adjusters itself (gofractally/psibase#2599;
-# doc/consensus/service-count.md, "The usable number").
+# this shape reaches more, and PEERS is their number. The first nest(n)
+# refused with the limit at 16 and the first with it at 17 must both be
+# among nest(0) .. nest(PEERS), and which they are follows from how many
+# names the chain's own services take in a transaction: 5 with the
+# service called, and 1 more after the action
+# (doc/consensus/service-count.md, "The usable number"). So nest(11) is
+# the first refused at 16 and nest(12) the first at 17: there is room for
+# both among 12 copies and none to spare.
 PEERS = 12
 
 def action_depth(trace):

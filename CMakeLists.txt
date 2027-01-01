@@ -2268,16 +2268,13 @@ psibase_package(
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/site-settings/_spa /_spa
     DEPENDS ${Explorer_js_DEP} ClientPlugins
     DEPENDS wasm
-    # THE LIST HEAD HAD, not the four packages Explorer needs since its page moved onto its
-    # client plugin (Accounts Host HttpServer Ipfs). Tests that boot with Explorer have
-    # VirtualServer through this list and lean on it (gofractally/psibase#3646). Shown for
-    # two: the C++ tester's default chain (t-psibase-tests and t-Transact-test came up with
-    # no billing in force; that list names VirtualServer itself now) and
-    # rust/node/psinode/live/delta_join_live.py (its first wait ends at its limit). The
-    # other boot lists that name Explorer are counted in
+    # THE LIST HEAD HAD, less the billing package, which is not of the base: not the four
+    # packages Explorer needs since its page moved onto its client plugin (Accounts Host
+    # HttpServer Ipfs). Tests that boot with Explorer have the others through this list
+    # (gofractally/psibase#3646). The boot lists that name Explorer are counted in
     # tools/basesdk/ties-to-billing-and-wallet.txt and not yet run with the four. The list
     # is cut when each of them names what it needs.
-    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -2605,7 +2602,7 @@ psibase_package(
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db Merkle Relay
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
 )
 
@@ -2629,7 +2626,7 @@ psibase_package(
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
 )
 
@@ -2646,7 +2643,7 @@ psibase_package(
     # network adds its own setup package to it.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact Home AppStore
 )
 
 # BaseNames: THE ACCOUNTS THAT CODE OF THE BASE ANSWERS TO BY NAME. A plugin lets a caller of
@@ -2733,11 +2730,12 @@ psibase_package(
     NAME Minimal
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Minimum packages for a functional chain"
-    # NO BILLING SERVICE AND NO WALLET: neither this set nor any package it
-    # names, itself or through what that names, installs VirtualServer,
-    # Tokens or Nft. A chain of this set bills nothing: the transaction
-    # service calls a billing service only where its own row says to, and
-    # nothing here sets that row. A network that bills adds the packages.
+    # NO BILLING SERVICE AND NO WALLET: the base has no billing service, and
+    # neither this set nor any package it names, itself or through what
+    # that names, installs Tokens or Nft. A chain of this set bills
+    # nothing: the transaction service calls a billing service only where
+    # its own row says to, and nothing here sets that row. A network that
+    # bills adds its own package for that, and the wallet's.
     PACKAGE_DEPENDS Accounts AuthDelegate AuthAny AuthNone CpuLimit CommonApi Db Packages Producers HttpServer
                     SetCode Transact BaseNames
 )
@@ -2747,12 +2745,13 @@ psibase_package(
     NAME TestDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Packages used in the tester"
-    # VirtualServer, Tokens, Nft: not of the smallest set, and named here
-    # one by one. Tests of what a launched network adds are still booted
-    # with this set and use them (the wallet's own tests and Relay's use
-    # the account `vserver`). VirtualServer was here through Minimal until
-    # Minimal stopped naming it: this set installs what it did before.
-    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens VirtualServer
+    # Tokens, Nft: not of the smallest set, and named here one by one.
+    # Tests of what a launched network adds are still booted with this set
+    # and use them. NO BILLING SERVICE: the base has none, and a chain of
+    # this set names none. A test about billing gives an account a
+    # stand-in and has the transaction service name it
+    # (packages/system/Transact/test/Transact-test.cpp, `addStandIn`).
+    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens
 )
 
 psibase_package(

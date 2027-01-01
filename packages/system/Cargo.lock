@@ -317,7 +317,6 @@ dependencies = [
  "serde_json",
  "t-definer",
  "test-definer-pkg",
- "virtual-server",
 ]
 
 [[package]]

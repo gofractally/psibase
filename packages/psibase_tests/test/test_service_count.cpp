@@ -7,6 +7,7 @@
 #include <psibase/DefaultTestChain.hpp>
 
 #include <psibase/serviceEntry.hpp>
+#include <psibase/storedCode.hpp>
 #include <psibase/testerApi.hpp>
 
 #include <services/system/Accounts.hpp>
@@ -54,8 +55,8 @@ namespace
       std::vector<VectorTransaction> transactions;
    };
    PSIO_REFLECT(Case, name, room, limit, transactions)
-   // What the default test chain itself calls in every transaction, pinned:
-   // both testers must find these names and these numbers.
+   // What a chain itself calls in every transaction, pinned: both testers
+   // must find these names and these numbers.
    struct Pinned
    {
       // The chain's services the trace of a transaction shows up to the
@@ -98,12 +99,17 @@ namespace
                 callbackNeeds)
    struct Vectors
    {
-      std::string       description;
-      Pinned            chain;
+      std::string description;
+      // The default test chain, which names no billing service: the cases
+      // are run on it
+      Pinned chain;
+      // The same chain once its transaction service names a billing
+      // service
+      Pinned            billed;
       Texts             texts;
       std::vector<Case> cases;
    };
-   PSIO_REFLECT(Vectors, description, chain, texts, cases)
+   PSIO_REFLECT(Vectors, description, chain, billed, texts, cases)
 
    std::string fill(std::string text, std::string_view mark, std::uint64_t value)
    {
@@ -117,7 +123,7 @@ namespace
       return psio::from_ijson<Vectors>(readWholeFile("service-count.json"));
    }
 
-   // The services the vectors name: callsa .. callsz, callsaa and
+   // The services the vectors name: callsa .. callsz, callsaa, callsab and
    // callsnone. (The account `calls` is the test's own: see `first` below.)
    bool isTestService(AccountNumber service)
    {
@@ -200,15 +206,15 @@ namespace
          order(child, out);
    }
    // The default test chain with the test's services: calls, callsa ..
-   // callsz and callsaa (one program) and alice, who sends.
+   // callsz, callsaa and callsab (one program) and alice, who sends.
    struct CountChain
    {
-      // How many names the program has beside `calls`. 27: at the default
-      // limit of 32 the chain leaves a transaction's actions 26 names
-      // before those it calls after them (the vectors' `pre` is 6), and the
+      // How many names the program has beside `calls`. 28: at the default
+      // limit of 32 the chain leaves a transaction's actions 27 names
+      // before those it calls after them (the vectors' `pre` is 5), and the
       // case of the vectors at that limit needs one name more than fit.
       // The cases below that say 26 name the first 26 of them.
-      static constexpr std::uint32_t peerCount = 27;
+      static constexpr std::uint32_t peerCount = 28;
 
       DefaultTestChain t;
       AccountNumber    alice;
@@ -257,6 +263,109 @@ namespace
          result.push_back(s.str());
       return result;
    }
+
+   // What a chain's own services do in every transaction, as the node
+   // under test has it
+   struct Measured
+   {
+      // before: the services called up to the end of the test's own
+      // action, with it; after: those first called after it. Each as a
+      // set, and in the order of their first call.
+      std::set<AccountNumber>    before, after;
+      std::vector<AccountNumber> beforeInOrder, afterInOrder;
+      // How many names are counted before and during the actions, and how
+      // many more after them
+      std::uint32_t pre = 0, post = 0;
+   };
+
+   Measured measure(CountChain& c)
+   {
+      auto&    t = c.t;
+      Measured m;
+      // The services every transaction calls on this chain, whatever its
+      // actions: the transaction service, and those that authorize, meter
+      // and record it.
+      t.startBlock();
+      auto baseline = c.push({});
+      REQUIRE(!baseline.error);
+      auto baseSeen = read(baseline);
+      REQUIRE(baseSeen.counted.empty());
+      {
+         auto action = std::ranges::find_if(
+             baseSeen.calls, [](const auto& call) { return call.first == Calls::service; });
+         REQUIRE(action != baseSeen.calls.end());
+         auto end = action + 1;
+         while (end != baseSeen.calls.end() && end->second > action->second)
+            ++end;
+         for (auto i = baseSeen.calls.begin(); i != end; ++i)
+            if (m.before.insert(i->first).second)
+               m.beforeInOrder.push_back(i->first);
+         for (auto i = end; i != baseSeen.calls.end(); ++i)
+            if (!m.before.contains(i->first) && m.after.insert(i->first).second)
+               m.afterInOrder.push_back(i->first);
+      }
+      // How many of those are counted cannot be read from a trace: a trace
+      // does not say which calls the chain's own services make in another
+      // run mode (where a billing service is named `cpu-limit` is asked
+      // so), and those are not counted. So the two numbers are found with
+      // the rule itself: the first of sixteen services refused at a limit
+      // of 16 says how many names were counted before them, and the
+      // smallest limit at which eleven services are applied says how many
+      // are counted after. (Eleven: a chain that counts 5 names before
+      // them would with ten be asked for a limit of 15, which is under the
+      // least the setter takes.)
+      {
+         c.setLimit(16);
+         std::vector<CallNode> sixteen;
+         for (std::uint32_t i = 0; i < 16; ++i)
+            sixteen.push_back(CallNode{.service = Calls::peer(i)});
+         t.startBlock();
+         auto probe = c.push(sixteen);
+         REQUIRE(probe.error);
+         auto seen = read(probe);
+         REQUIRE(seen.error == "service limit exceeded: at most 16 services in one transaction");
+         REQUIRE(seen.failed);
+         REQUIRE(isTestService(*seen.failed));
+         m.pre = 16 - static_cast<std::uint32_t>(seen.counted.size());
+         std::vector<CallNode> eleven(sixteen.begin(), sixteen.begin() + 11);
+         for (;; ++m.post)
+         {
+            REQUIRE(m.post < 8);
+            c.setLimit(m.pre + 11 + m.post);
+            t.startBlock();
+            if (!c.push(eleven).error)
+               break;
+         }
+      }
+      // No more than the trace shows
+      REQUIRE(m.pre <= m.before.size());
+      REQUIRE(m.post <= m.after.size());
+      return m;
+   }
+
+   // Pinned: the node under test has measured these itself, so two nodes
+   // that counted differently would each pass everything that follows
+   // from them. The file says what the chain calls, by name, and how many
+   // are counted; both testers are held to it.
+   void heldTo(const Measured& m, const Pinned& pinned)
+   {
+      CAPTURE(psio::to_ijson(names(m.beforeInOrder)), psio::to_ijson(names(m.afterInOrder)));
+      CHECK(names(m.beforeInOrder) == pinned.before);
+      CHECK(names(m.afterInOrder) == pinned.after);
+      CHECK(m.pre == pinned.pre);
+      CHECK(m.post == pinned.post);
+      // Every name the trace shows is counted, but for those a chain
+      // service only calls in another run mode
+      std::size_t uncountedBefore = 0, uncountedAfter = 0;
+      for (const auto& name : pinned.otherModeOnly)
+      {
+         uncountedBefore += m.before.contains(AccountNumber{name});
+         uncountedAfter += m.after.contains(AccountNumber{name});
+      }
+      CHECK(uncountedBefore + uncountedAfter == pinned.otherModeOnly.size());
+      CHECK(m.pre == m.before.size() - uncountedBefore);
+      CHECK(m.post == m.after.size() - uncountedAfter);
+   }
 }  // namespace
 
 TEST_CASE("the service count of a transaction, from the shared vectors", "[service-count]")
@@ -269,91 +378,18 @@ TEST_CASE("the service count of a transaction, from the shared vectors", "[servi
    auto       push     = [&](const std::vector<CallNode>& actions) { return c.push(actions); };
    auto       setLimit = [&](std::uint32_t limit) { c.setLimit(limit); };
 
-   // The services every transaction calls on this chain, whatever its
-   // actions: the transaction service, and those that authorize, meter and
-   // record it.
-   t.startBlock();
-   auto baseline = push({});
-   REQUIRE(!baseline.error);
-   auto baseSeen = read(baseline);
-   REQUIRE(baseSeen.counted.empty());
-   // before: those called up to the end of the test's own action, with it;
-   // after: those first called after it.
-   std::set<AccountNumber>    before, after;
-   std::vector<AccountNumber> beforeInOrder, afterInOrder;
-   {
-      auto action = std::ranges::find_if(
-          baseSeen.calls, [](const auto& c) { return c.first == Calls::service; });
-      REQUIRE(action != baseSeen.calls.end());
-      auto end = action + 1;
-      while (end != baseSeen.calls.end() && end->second > action->second)
-         ++end;
-      for (auto i = baseSeen.calls.begin(); i != end; ++i)
-         if (before.insert(i->first).second)
-            beforeInOrder.push_back(i->first);
-      for (auto i = end; i != baseSeen.calls.end(); ++i)
-         if (!before.contains(i->first) && after.insert(i->first).second)
-            afterInOrder.push_back(i->first);
-   }
-   // How many of those are counted cannot be read from a trace: a trace
-   // does not say which calls the chain's own services make in another run
-   // mode (`cpu-limit` is asked so), and those are not counted. So the two
-   // numbers are found with the rule itself: the first of sixteen services
-   // refused at a limit of 16 says how many names were counted before
-   // them, and the smallest limit at which ten services are applied says
-   // how many are counted after. Every expectation below then follows from
-   // the file.
-   std::uint32_t pre = 0, post = 0;
-   {
-      setLimit(16);
-      std::vector<CallNode> sixteen;
-      for (std::uint32_t i = 0; i < 16; ++i)
-         sixteen.push_back(CallNode{.service = Calls::peer(i)});
-      t.startBlock();
-      auto probe = push(sixteen);
-      REQUIRE(probe.error);
-      auto seen = read(probe);
-      REQUIRE(seen.error == "service limit exceeded: at most 16 services in one transaction");
-      REQUIRE(seen.failed);
-      REQUIRE(isTestService(*seen.failed));
-      pre = 16 - static_cast<std::uint32_t>(seen.counted.size());
-      std::vector<CallNode> ten(sixteen.begin(), sixteen.begin() + 10);
-      for (;; ++post)
-      {
-         REQUIRE(post < 8);
-         setLimit(pre + 10 + post);
-         t.startBlock();
-         if (!push(ten).error)
-            break;
-      }
-   }
-   // No more than the trace shows
-   REQUIRE(pre <= before.size());
-   REQUIRE(post <= after.size());
+   // What the chain's own services do in every transaction: measured with
+   // the node under test and held to the file's `chain` (the default test
+   // chain, which names no billing service). Every expectation below then
+   // follows from the file.
+   const auto  measured = measure(c);
+   const auto& before   = measured.before;
+   const auto& after    = measured.after;
+   const auto  pre      = measured.pre;
+   const auto  post     = measured.post;
    INFO("every transaction counts " << pre << " services of the chain's before and during "
                                     << "its actions and " << post << " more after them");
-   // Pinned: the node under test has measured these itself, so two nodes
-   // that counted differently would each pass everything below. The file
-   // says what the default test chain calls, by name, and how many are
-   // counted; both testers are held to it.
-   CAPTURE(psio::to_ijson(names(beforeInOrder)), psio::to_ijson(names(afterInOrder)));
-   CHECK(names(beforeInOrder) == vectors.chain.before);
-   CHECK(names(afterInOrder) == vectors.chain.after);
-   CHECK(pre == vectors.chain.pre);
-   CHECK(post == vectors.chain.post);
-   {
-      // Every name the trace shows is counted, but for those a chain
-      // service only calls in another run mode
-      std::size_t uncountedBefore = 0, uncountedAfter = 0;
-      for (const auto& name : vectors.chain.otherModeOnly)
-      {
-         uncountedBefore += before.contains(AccountNumber{name});
-         uncountedAfter += after.contains(AccountNumber{name});
-      }
-      CHECK(uncountedBefore + uncountedAfter == vectors.chain.otherModeOnly.size());
-      CHECK(pre == before.size() - uncountedBefore);
-      CHECK(post == after.size() - uncountedAfter);
-   }
+   heldTo(measured, vectors.chain);
 
    for (const auto& c : vectors.cases)
    {
@@ -439,6 +475,71 @@ TEST_CASE("the service count of a transaction, from the shared vectors", "[servi
    }
    // The limit as it was, by a transaction that runs within the last one
    setLimit(ConfigRow::defaultServicesPerTransaction);
+}
+
+// WHERE THE TRANSACTION SERVICE NAMES A BILLING SERVICE (the file's
+// `billed`): the chain then counts one name more before a transaction's
+// actions, the billing service, and the transaction service asks
+// `cpu-limit` for the time the run took, in another run mode, which is not
+// counted. The default test chain names none, so this case names one.
+namespace
+{
+   // A billing service that answers every call and calls no service, as
+   // its bytes. Mirrored: the stand-in `storesInItsEnd` of
+   // packages/system/Transact/test/Transact-test.cpp, byte for byte (its
+   // text is beside the bytes there).
+   // clang-format off
+   const unsigned char storesInItsEnd[] = {
+       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1d, 0x04, 0x60,
+       0x06, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7e, 0x60, 0x02, 0x7f,
+       0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x05, 0x7e, 0x7e, 0x7e,
+       0x7f, 0x7f, 0x00, 0x02, 0x1d, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x05, 0x6b,
+       0x76, 0x50, 0x75, 0x74, 0x00, 0x00, 0x03, 0x65, 0x6e, 0x76, 0x09, 0x73,
+       0x65, 0x74, 0x52, 0x65, 0x74, 0x76, 0x61, 0x6c, 0x00, 0x01, 0x03, 0x03,
+       0x02, 0x02, 0x03, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x23, 0x03, 0x06,
+       0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0d, 0x70, 0x73, 0x69,
+       0x62, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02,
+       0x06, 0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x00, 0x03, 0x0a, 0x32, 0x02,
+       0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x2a, 0x00, 0x20, 0x02, 0x42, 0x80,
+       0x80, 0x80, 0x80, 0x80, 0xd8, 0xb1, 0xb6, 0x0a, 0x51, 0x04, 0x40, 0x41,
+       0x00, 0x41, 0x10, 0x41, 0x06, 0x41, 0x80, 0x02, 0x41, 0xe4, 0x00, 0x41,
+       0x00, 0x10, 0x00, 0x1a, 0x0b, 0x41, 0x84, 0x07, 0x41, 0x01, 0x10, 0x01,
+       0x0b, 0x0b, 0x0c, 0x01, 0x00, 0x41, 0x10, 0x0b, 0x06, 0x73, 0x74, 0x6f,
+       0x72, 0x65, 0x64};
+   // clang-format on
+   static_assert(sizeof(storesInItsEnd) == 183);
+}  // namespace
+
+TEST_CASE("what a chain that names a billing service calls in every transaction, from the "
+          "shared vectors",
+          "[service-count]")
+{
+   auto       vectors = readVectors();
+   CountChain c;
+   auto&      t = c.t;
+   // (The fault this holds off: a node that counts the billing service's
+   // name, or the name asked in another run mode, otherwise than the
+   // other node does. Both are measured on the default chain only while
+   // nothing is named there.)
+   auto       biller = t.addAccount("biller"_a);
+   const auto stated = notCompressed(storesInItsEnd);
+   REQUIRE(t.from(biller)
+               .to<SetCode>()
+               .setCode(biller, 0, 0, stated.inflatedSize, stated.code)
+               .succeeded());
+   REQUIRE(c.asTransact().setBillingService(biller).succeeded());
+   t.finishBlock();
+
+   const auto measured = measure(c);
+   INFO("every transaction counts " << measured.pre << " services of the chain's before and "
+                                    << "during its actions and " << measured.post
+                                    << " more after them");
+   heldTo(measured, vectors.billed);
+   // One name more than where nothing bills, and one asked in another run
+   // mode
+   CHECK(vectors.billed.pre == vectors.chain.pre + 1);
+   CHECK(vectors.billed.post == vectors.chain.post);
+   CHECK(vectors.billed.otherModes == vectors.chain.otherModes + 1);
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -629,13 +730,17 @@ TEST_CASE("numExecutionMemories has a range the node keeps", "[service-count]")
    CHECK(setMemories(c, transactionWasmConfigTable, 1).succeeded());
    c.t.finishBlock();
    c.t.startBlock();
-   // (the chain's own services call one name in another run mode in every
-   // transaction, which is all there is room for)
-   REQUIRE(vectors.chain.otherModes == 1);
+   // (on this chain none of the chain's own services calls a name in
+   // another run mode, so the one there is room for is a transaction's
+   // own)
+   REQUIRE(vectors.chain.otherModes == 0);
    CHECK(!c.push({}).error);
    c.t.startBlock();
    CallNode one{.service = Calls::peer(0), .calls = {CallNode{.service = Calls::peer(1), .mode = "rpc"}}};
-   auto     two = c.push({one});
+   CHECK(!c.push({one}).error);
+   c.t.startBlock();
+   one.calls[0].calls.push_back(CallNode{.service = Calls::peer(2)});
+   auto two = c.push({one});
    REQUIRE(two.error);
    CHECK(two.error->find(vectors.texts.otherModes) != std::string::npos);
 }
@@ -668,8 +773,9 @@ TEST_CASE("calls in another run mode are bounded by numExecutionMemories, not by
    for (std::string mode : {"rpc", "callback"})
    {
       INFO(mode);
-      // The chain's own services call names in another run mode too
-      // (`cpu-limit` is asked so), which share the bound
+      // Names the chain's own services call in another run mode share
+      // the bound (where a billing service is named `cpu-limit` is asked
+      // so; this chain names none)
       const auto room = bound - vectors.chain.otherModes;
       // At the bound, with the transaction at its limit: applied
       auto at = inMode(mode, room);
