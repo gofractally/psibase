@@ -126,12 +126,16 @@ set_tests_properties(secret-text-vectors-current wif-vectors-current PROPERTIES 
 
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
-# It reads built artefacts only (the .psi files of the packages directory,
-# and what a package's own chain test wrote under client-state/), so it
-# needs the packages built, as every test of a build does; it builds
-# nothing and takes about a second. A package's site files are
-# brotli-compressed: with no `brotli` program the checks that read a
-# plugin's wasm are shown as not run, never as passed.
+# It reads built artefacts only (the .psi files of the packages directory
+# that this build declares, which the root CMakeLists.txt lists in
+# declared-packages.txt, and what a package's own chain test wrote under
+# client-state/), so it needs the packages built, as every test of a build
+# does; it builds nothing and takes about a second. A .psi of the directory
+# that this build does not declare is not read and fails the entry: the
+# file of a package that left the tree, which cmake/RetiredPackages.cmake
+# removes at a configure once the package is in its list. A package's site
+# files are brotli-compressed: with no `brotli` program the checks that
+# read a plugin's wasm are shown as not run, never as passed.
 # -unit is the tool's own tests, on made-up artefacts: it needs no build.
 find_program(PSIBASE_BROTLI brotli)
 set(CLIENT_STATE_AUDIT_BROTLI)
@@ -140,7 +144,7 @@ if(PSIBASE_BROTLI)
 endif()
 add_test(
     NAME client-state-audit
-    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/client-state-audit ${CMAKE_BINARY_DIR} ${CLIENT_STATE_AUDIT_BROTLI}
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/client-state-audit ${CMAKE_BINARY_DIR} --declared ${CMAKE_BINARY_DIR}/declared-packages.txt ${CLIENT_STATE_AUDIT_BROTLI}
 )
 add_test(
     NAME client-state-audit-unit
