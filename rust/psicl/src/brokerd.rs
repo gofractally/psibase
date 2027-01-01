@@ -2556,6 +2556,58 @@ mod tests {
         tokio::task::LocalSet::new().run_until(outside).await;
     }
 
+    /// A PLUGIN THAT GOES ROUND WITH THE HOST DOES NOT KEEP A BROKER
+    /// PROCESS FROM ENDING AFTER ITS GRACE. No terminal is attached. An
+    /// app's plugin, played, asks the host one thing after another of
+    /// its own accord, each answered at once (whose account a spelling
+    /// is that is no name: the node is asked nothing), and it has no
+    /// end: every burst of the driver's leaves work, so no step of the
+    /// driver waits, and each says that something happened. THE LOOP
+    /// LOOKS AT ITS GRACE AT THE TOP OF EVERY TURN, whatever the step
+    /// before it said: the process ends. (The loop of a broker process,
+    /// on a unix socket of this test's own. The grace is short; the
+    /// bound on the process's end is this case's own, as in the case of
+    /// the grace itself above.)
+    ///
+    /// FAULT CAUGHT: the grace looked at only after a step that waited
+    /// (the process goes on for as long as the plugin does).
+    #[tokio::test]
+    async fn a_plugin_that_goes_round_does_not_keep_a_broker_process_from_ending_after_its_grace() {
+        use crate::driver::tests::{to_the_host, Acting};
+        let (mut driver, listener, _home, _socket) = a_process_of_alice("gr");
+        let mut number = 0u64;
+        let plugin = Acting::of(move |instance, heard| {
+            // (At its start, and at each answer of the host's.)
+            let starts = heard.method == psibase_client_plugin::envelope::LOGIN;
+            if !starts && heard.in_reply_to.is_none() {
+                return vec![];
+            }
+            number += 1;
+            let nobody = psio::to_pssz(&("#1".to_string(),));
+            vec![to_the_host(instance, None, number, "account_of", nobody)]
+        });
+        assert!(driver.broker.add_plugin("asks", Box::new(plugin)));
+        // (One burst, as the loop's first step carries it: work is left.)
+        let goes_round = driver.settle();
+        let process = serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_millis(200),
+        );
+        let outside = async {
+            let process = tokio::task::spawn_local(process);
+            let ended = tokio::time::timeout(Duration::from_secs(20), process).await;
+            assert_eq!(
+                (goes_round, ended.is_ok()),
+                (true, true),
+                "(the plugin goes round, the process ended after its grace)"
+            );
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
     /// What is in a terminal's socket NOW, read without waiting for
     /// anything: what was written to it before this moment and not read.
     fn in_the_socket_now(read: OwnedReadHalf, write: OwnedWriteHalf) -> Vec<u8> {
