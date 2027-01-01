@@ -619,6 +619,27 @@ own failure, the request's time), the status is by this rule. `2` is no
 command's: a line psicl does not take as its own, or a sign-in that no
 browser reached in time.
 
+What a run says of an applied transaction is a line of the error stream
+that begins `psicl: applied in block N`. A command says it whether it was
+answered or failed, in three forms:
+
+- `psicl: applied in block N`, the bare line: a transaction of the
+  command's own was applied, and N is the block it is in.
+- `psicl: applied in block N: of the 3 transactions this command sent, 1
+  was applied (the newest in this block)`: the same line where the command
+  sent several. After the colon it counts them; N is the block of the
+  newest that was applied.
+- `psicl: applied in block N: a transaction <app> sent of its own accord
+  while this command ran`: a line more, one for each app whose plugin
+  sent one of its own accord. Where several of that app's were applied it
+  reads `…: the newest of 2 applied transactions <app> sent of its own
+  accord while this command ran`. It is not the command's line, and it is
+  said also where no transaction of the command's own was applied.
+
+The command's own line comes before any app's. Whoever reads the block
+of the command's own transaction takes the line that is bare or goes on
+with `: of the`, and the number before any colon.
+
 In `psicl session` the `error` line of a `call` says the same of the
 transactions sent while that call ran, beside `error`:
 `"transaction":"applied","block":N` where one was applied, and

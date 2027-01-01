@@ -346,12 +346,21 @@ def shows_net(text):
     return re.search(r'(?<![A-Za-z0-9.#-])%s(?![A-Za-z0-9.#-])' % re.escape(net_label()), text) is not None
 
 
+# THE COMMAND'S OWN "applied in block N" LINE, as psicl says it on its error
+# stream: bare, or with a colon and what it counts where the command sent
+# several transactions. The line more that psicl says for an app whose
+# plugin sent one of its own accord ("...: a transaction <app> sent of its
+# own accord while this command ran") is not the command's: no match.
+OWN_APPLIED = re.compile(r'psicl: applied in block (\d+)(?:: of the \d+ transactions this command sent, .*)?$')
+
+
 def applied_block(stderr):
-    """The block `psicl call` says its transaction was applied in: the
-    block the node's reply to the push named. 0 if psicl said no such
-    line (no transaction was applied)."""
-    said = [line for line in stderr.splitlines() if line.startswith('psicl: applied in block ')]
-    return int(said[-1].split()[4]) if said else 0
+    """The block `psicl call` says THE COMMAND'S OWN transaction was applied
+    in: the block the node's reply to the push named, which is the number
+    before any colon of the command's own line. 0 if psicl said no such
+    line (no transaction of the command's own was applied)."""
+    said = [found.group(1) for found in map(OWN_APPLIED.match, stderr.splitlines()) if found]
+    return int(said[-1]) if said else 0
 
 
 class User:
