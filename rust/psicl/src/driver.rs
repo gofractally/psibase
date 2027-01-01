@@ -6717,7 +6717,7 @@ impl Driver {
                 .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
             let signature = self.vault.sign_digest(&key, &call.digest)?;
             // (Its id, the 32 bytes: what the plugin's receipt holds.)
-            let txid: [u8; 32] = signing.id;
+            let txid: [u8; 32] = signing.id.into();
             Ok((
                 VaultClient::assemble_with(
                     signing.packed,
@@ -8379,7 +8379,7 @@ pub(crate) mod tests {
         id[..4].copy_from_slice(&7u32.to_be_bytes());
         psibase::SigningHead::of_block(
             7,
-            &id,
+            &id.into(),
             TimePointSec::from_ticks(1_800_000_000),
             psibase::claim_gas::DEFAULT_PAIR,
         )
@@ -8713,7 +8713,7 @@ pub(crate) mod tests {
             );
             // THE KEY'S CLAIM names the checker the account's record holds
             // beside that key, which is not the default one of its type.
-            let claims: Vec<([u8; 32], Vec<u8>)> = stated
+            let claims: Vec<(psibase::Checksum256, Vec<u8>)> = stated
                 .claims
                 .iter()
                 .map(|claim| {
@@ -8794,7 +8794,7 @@ pub(crate) mod tests {
                 crate::checker::tests::record_holding(&key, "code B"),
                 crate::checker::tests::record_holding(&key, "code A"),
                 crate::checker::tests::record(
-                    crate::checker::tests::pair_hash(&key, [0; 32]),
+                    crate::checker::tests::pair_hash(&key, [0; 32].into()),
                     crate::checker::tests::pair(&another, "code A"),
                     Vec::new(),
                 ),
@@ -8861,7 +8861,7 @@ pub(crate) mod tests {
     fn first_claims(
         requests: &std::sync::Mutex<Vec<Vec<u8>>>,
         spki: &[u8],
-    ) -> Vec<([u8; 32], bool)> {
+    ) -> Vec<(psibase::Checksum256, bool)> {
         requests
             .lock()
             .unwrap()
@@ -8912,7 +8912,7 @@ pub(crate) mod tests {
                 // (The first: her key is the owner key, with nothing beside
                 // it; the active key is another, with its checker.)
                 crate::checker::tests::record(
-                    crate::checker::tests::pair_hash(&key, [0; 32]),
+                    crate::checker::tests::pair_hash(&key, [0; 32].into()),
                     crate::checker::tests::pair(&another, "code A"),
                     Vec::new(),
                 ),
@@ -9071,7 +9071,7 @@ pub(crate) mod tests {
     async fn alice_who_has_no_record_signs(
         name: &str,
         checkers: Vec<NodeSays>,
-    ) -> (Vec<([u8; 32], bool)>, Vec<String>, Vec<String>) {
+    ) -> (Vec<(psibase::Checksum256, bool)>, Vec<String>, Vec<String>) {
         let (mut driver, shop, _one, _two, home) = two_terminals(name);
         let mall = a_mall(&mut driver);
         alice_can_sign(&mut driver, &home);
@@ -9338,7 +9338,7 @@ pub(crate) mod tests {
         /// What was pushed so far: of each transaction, every claim (the
         /// 32 bytes it names its checker by, as they are packed, and its
         /// data), and every proof after the key's signature.
-        fn pushed(&self) -> Vec<(Vec<([u8; 32], Vec<u8>)>, Vec<Vec<u8>>)> {
+        fn pushed(&self) -> Vec<(Vec<(psibase::Checksum256, Vec<u8>)>, Vec<Vec<u8>>)> {
             self.requests
                 .lock()
                 .unwrap()
@@ -9415,7 +9415,7 @@ pub(crate) mod tests {
     async fn evidence_is_pushed_with_the_hash_of_the_code_its_account_holds() {
         use crate::checker::tests::{code_row, hash, hex, made_up, A_HASH};
         let other = made_up("other code");
-        let rows = [code_row(A_HASH, 0), code_row(&hex(&other), 0)];
+        let rows = [code_row(A_HASH, 0), code_row(&hex(&other[..]), 0)];
         let mut shop = a_shop("evidence-id", her_key_alone, vec![code_says(&rows)]).await;
         let answered = shop
             .sends_with(7, 71, vec![a_piece("shop", 7), a_piece("shop+255", 5)])
@@ -9446,7 +9446,7 @@ pub(crate) mod tests {
         use crate::checker::tests::{code_row, hex, made_up, A_HASH};
         let rows = [
             code_row(A_HASH, 0),
-            code_row(&hex(&made_up("other code")), 0),
+            code_row(&hex(&made_up("other code")[..]), 0),
         ];
         let mut shop = a_shop("evidence-once", her_key_alone, vec![code_says(&rows)]).await;
         let pieces = vec![
@@ -9468,7 +9468,7 @@ pub(crate) mod tests {
         use crate::checker::tests::{code_row, hex, made_up, A_HASH};
         let rows = [
             code_row(A_HASH, 0),
-            code_row(&hex(&made_up("other code")), 0),
+            code_row(&hex(&made_up("other code")[..]), 0),
         ];
         let mut shop = a_shop("evidence-query", her_key_alone, vec![code_says(&rows)]).await;
         let pieces = vec![
@@ -9496,12 +9496,12 @@ pub(crate) mod tests {
         let newer = made_up("newer code");
         let codes = vec![
             code_says(&[code_row(A_HASH, 0)]),
-            code_says(&[code_row(&hex(&newer), 0)]),
+            code_says(&[code_row(&hex(&newer[..]), 0)]),
         ];
         let mut shop = a_shop("evidence-anew", her_key_alone, codes).await;
         shop.sends_with(7, 71, vec![a_piece("shop", 7)]).await;
         shop.sends_with(8, 72, vec![a_piece("shop", 7)]).await;
-        let named: Vec<[u8; 32]> = shop
+        let named: Vec<psibase::Checksum256> = shop
             .pushed()
             .iter()
             .map(|(claims, _)| claims.last().unwrap().0)
@@ -9634,7 +9634,7 @@ pub(crate) mod tests {
                 vec![pair(&pem(&r1(0x22)), "code B")],
             )]
         };
-        let copy = code_says(&[code_row(&hex(&made_up("code B")), 0)]);
+        let copy = code_says(&[code_row(&hex(&made_up("code B")[..]), 0)]);
         let mut shop = a_shop("evidence-stored-code", once, vec![copy]).await;
         let told = shop.sends_with(7, 71, vec![a_piece("shop", 7)]).await;
         assert_eq!(

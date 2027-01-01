@@ -71,7 +71,7 @@ fn config() -> DatabaseConfig {
 fn block_id(number: u32) -> Checksum256 {
     let mut id = [0u8; 32];
     id[..4].copy_from_slice(&number.to_be_bytes());
-    id
+    id.into()
 }
 fn hex(bytes: &[u8]) -> String {
     let mut result = String::from("'");
@@ -544,7 +544,7 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
         }
         let status = psibase::StatusRow {
             debug: None,
-            chainId: [0; 32],
+            chainId: [0; 32].into(),
             current: Default::default(),
             head: Some(Default::default()),
             consensus: Default::default(),

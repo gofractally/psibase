@@ -27,7 +27,7 @@ fn unhex(text: &str) -> Vec<u8> {
 fn id(num: u32, fill: u8) -> Checksum256 {
     let mut id = [fill; 32];
     id[..4].copy_from_slice(&num.to_be_bytes());
-    id
+    id.into()
 }
 
 fn cases() -> Vec<serde_json::Value> {
@@ -92,7 +92,7 @@ fn cases() -> Vec<serde_json::Value> {
         .map(|(name, key, value, taken)| {
             serde_json::json!({
                 "name": name,
-                "logIds": log.iter().map(|id| hex(id)).collect::<Vec<_>>(),
+                "logIds": log.iter().map(|id| hex(&id[..])).collect::<Vec<_>>(),
                 "key": hex(&key),
                 "value": hex(&value),
                 "taken": taken,

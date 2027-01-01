@@ -686,7 +686,7 @@ mod tests {
                     out.push_str("      \"refused\": false,\n");
                     out.push_str(&format!("      \"output\": \"{}\",\n", hex(&bytes)));
                     out.push_str(&format!("      \"size\": {},\n", reference.size));
-                    out.push_str(&format!("      \"id\": \"{}\"\n", hex(&reference.id)));
+                    out.push_str(&format!("      \"id\": \"{}\"\n", hex(&reference.id[..])));
                 }
                 Err(Refused(reason)) => {
                     out.push_str("      \"refused\": true,\n");
@@ -746,7 +746,11 @@ mod tests {
             assert_eq!(hex(&bytes), case["output"].as_str().unwrap(), "{name}");
             let reference = reference(&bytes);
             assert_eq!(reference.size, case["size"].as_u64().unwrap(), "{name}");
-            assert_eq!(hex(&reference.id), case["id"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                hex(&reference.id[..]),
+                case["id"].as_str().unwrap(),
+                "{name}"
+            );
             // the output is a delta
             let mut reader = Reader::new(&bytes).unwrap();
             while let Some(record) = reader.next().unwrap() {

@@ -90,7 +90,7 @@ fn check_block_time(time: BlockTime) -> Result<()> {
 /// A `StatusRow` as the C++ default-constructs it.
 fn default_status() -> StatusRow {
     StatusRow {
-        chainId: [0u8; 32],
+        chainId: [0u8; 32].into(),
         current: BlockHeader::default(),
         head: None,
         consensus: JointConsensus::default(),
@@ -1318,7 +1318,7 @@ impl BlockContext {
         transaction: &psio::pssz::Nested<psibase::Transaction>,
         proofs: &[Vec<u8>],
     ) -> Result<Vec<Checksum256>> {
-        let mut tokens = vec![[0u8; 32]; proofs.len()];
+        let mut tokens = vec![Checksum256::default(); proofs.len()];
         let writer = self.writer()?;
         let key = psio::to_key(&nt::notify_key(nt::notify_type::PREVERIFY_TRANSACTION));
         let Some(data) = self.system_context.shared_database.kv_get_subjective(
@@ -1374,7 +1374,7 @@ impl BlockContext {
                     if psio::validate_pssz::<Tokens>(&retval).is_ok() {
                         let result: Tokens = psio::from_pssz_trusted(&retval);
                         if let Some(result) = result {
-                            tokens.fill([0u8; 32]);
+                            tokens.fill([0u8; 32].into());
                             // The claim the next entry begins at
                             let mut claim = 0usize;
                             for token in result {
@@ -2705,7 +2705,12 @@ impl BlockContext {
             None => self.claim_run_context(&named, false)?,
         };
         // (the chain held the code a moment ago: the run entered it)
-        let token = run_token(true, RunMode::VERIFY, act, context.unwrap_or([0u8; 32]));
+        let token = run_token(
+            true,
+            RunMode::VERIFY,
+            act,
+            context.unwrap_or([0u8; 32].into()),
+        );
         crate::claim_memory::remember_run(&token, run, called.as_deref());
         Ok(token)
     }

@@ -338,7 +338,7 @@ pub mod service {
     /// when it expires. (`send` and the first `receive` declare it too.)
     #[action]
     fn listen(chain: ChainId) -> ChannelId {
-        done(bridge_core::listen(&mut OnChain::new(), &chain))
+        done(bridge_core::listen(&mut OnChain::new(), &chain)).into()
     }
 
     /// NAMES A WRAPPED TOKEN in the token ledger where that could not be

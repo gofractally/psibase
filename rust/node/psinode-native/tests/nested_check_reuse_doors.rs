@@ -165,10 +165,14 @@ fn what_is_remembered_is_bounded_in_bytes_as_well_as_in_count() {
     assert_eq!(with.result, without.result);
 
     // THE LARGEST RUNS, more of them than the bound in count
-    let called: Vec<Called> = (1..=CALLED as u8).map(|n| [n; 32]).collect();
+    let called: Vec<Called> = (1..=CALLED as u8).map(|n| [n; 32].into()).collect();
     let mut started_over = None;
     for n in 0..=MAX_RUNS {
-        remember(&no_runs_token(n as u64), Run::default(), Some(&called));
+        remember(
+            &no_runs_token(n as u64).into(),
+            Run::default(),
+            Some(&called),
+        );
         let now = holds();
         assert!(now.runs <= MAX_RUNS, "{now:?} after {n}");
         assert!(now.bytes <= MAX_BYTES, "{now:?} after {n}");

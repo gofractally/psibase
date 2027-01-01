@@ -288,6 +288,29 @@ pub mod tests {
         assert_eq!(nobody["errors"][0]["path"][0], "mine");
     }
 
+    /// A hash in an answer is its 64 hex digits in a string, as the node's
+    /// `/graphql` writes it (gofractally/psibase#3610): auth-sig's `checker`,
+    /// by the schema file the service publishes.
+    #[test]
+    fn a_hash_is_answered_as_its_64_hex_digits() {
+        use crate::checker::tests::{pair_hash, pem, r1, record};
+        let query = compiled(
+            include_bytes!("../../../packages/system/AuthSig/schema.bin"),
+            r#"{ account(name: "alice") { owner { key checker } active { key checker } priorOwners { key checker } } }"#,
+        );
+        let held = |fill: u8| pair_hash(&pem(&r1(0x11)), [fill; 32].into());
+        let answer: serde_json::Value = serde_json::from_str(&json(
+            query
+                .answer(&record(held(0x5a), held(0xc3), vec![held(0x0f)]))
+                .unwrap(),
+        ))
+        .unwrap();
+        let account = &answer["data"]["account"];
+        assert_eq!(account["owner"]["checker"], "5A".repeat(32));
+        assert_eq!(account["active"]["checker"], "C3".repeat(32));
+        assert_eq!(account["priorOwners"][0]["checker"], "0F".repeat(32));
+    }
+
     #[test]
     fn what_is_no_schema_and_what_does_not_compile() {
         assert!(published(b"<!doctype html>").is_none());

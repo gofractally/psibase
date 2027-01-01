@@ -46,14 +46,14 @@ fn block_id(number: u32, fork: u8) -> Checksum256 {
     let mut id = [0u8; 32];
     id[..4].copy_from_slice(&number.to_be_bytes());
     id[31] = fork;
-    id
+    id.into()
 }
 fn status(previous: Checksum256) -> StatusRow {
     let mut head = BlockInfo::default();
     head.header.previous = previous;
     StatusRow {
         debug: None,
-        chainId: [0; 32],
+        chainId: [0; 32].into(),
         current: Default::default(),
         head: Some(head),
         consensus: Default::default(),
@@ -738,7 +738,7 @@ fn clones_isolate_metadata_head_subjective_and_writer_ownership() {
     let shared =
         SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
     let writer = shared.create_writer();
-    let parent = revision(&shared, &writer, block_id(1, 0), [0; 32], b"parent");
+    let parent = revision(&shared, &writer, block_id(1, 0), [0; 32].into(), b"parent");
     shared.set_head(&writer, parent.clone()).unwrap();
     shared
         .kv_put_subjective(&writer, DbId::Subjective, b"key", b"parent")
@@ -790,12 +790,12 @@ fn retained_revision_pruning_preserves_valid_descendants() {
     let shared =
         SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
     let writer = shared.create_writer();
-    let first = revision(&shared, &writer, block_id(1, 0), [0; 32], b"first");
+    let first = revision(&shared, &writer, block_id(1, 0), [0; 32].into(), b"first");
     let _second = revision(&shared, &writer, block_id(2, 0), block_id(1, 0), b"second");
     let third = revision(&shared, &writer, block_id(3, 0), block_id(2, 0), b"third");
     let _orphan = revision(&shared, &writer, block_id(3, 1), block_id(1, 0), b"orphan");
     // a block at or below the irreversible one that has a saved snapshot is kept
-    let _saved = revision(&shared, &writer, block_id(1, 9), [0; 32], b"saved");
+    let _saved = revision(&shared, &writer, block_id(1, 9), [0; 32].into(), b"saved");
     shared
         .kv_put_subjective(
             &writer,
@@ -893,7 +893,13 @@ fn temporary_databases_clean_up_after_themselves() {
         temporary = shared.directory();
         assert!(temporary.exists());
         let writer = shared.create_writer();
-        let head = revision(&shared, &writer, block_id(1, 0), [0; 32], b"temporary");
+        let head = revision(
+            &shared,
+            &writer,
+            block_id(1, 0),
+            [0; 32].into(),
+            b"temporary",
+        );
         shared.set_head(&writer, head).unwrap();
         let db = Database::new(shared.clone(), shared.get_head());
         let _read = db.start_read().unwrap();
@@ -980,7 +986,7 @@ fn a_tree_built_by_an_owned_writer_is_adopted_into_the_block() {
     let shared =
         SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
     let writer = shared.create_writer();
-    let base = revision(&shared, &writer, block_id(1, 0), [0; 32], b"base");
+    let base = revision(&shared, &writer, block_id(1, 0), [0; 32].into(), b"base");
 
     let block = Database::new(shared.clone(), base.clone());
     let session = block.start_write(writer.clone()).unwrap();

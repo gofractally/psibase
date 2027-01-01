@@ -957,8 +957,8 @@ pub mod service {
         ProducersUi::CandidateSet {
             account: candidate.account,
             endpoint: BoundedString(candidate.endpoint.clone()),
-            keyVerifier: candidate.claim.verifier,
-            keyId: key_id(&candidate.claim),
+            keyVerifier: candidate.claim.verifier.into(),
+            keyId: key_id(&candidate.claim).into(),
             proven: candidate.proven,
             finality: candidate.finality.is_some(),
         }
@@ -1299,11 +1299,13 @@ pub mod service {
             },
             // (a release that is named, and not past its time: one whose
             // decision is open is not)
-            Change::Upgrade { release } => match ReleaseTable::read().get_index_pk().get(release) {
-                Some(named) if named.until > now.at => Ok(()),
-                Some(_) => Err(PAST_ITS_TIME.into()),
-                None => Err(NOT_NAMED.into()),
-            },
+            Change::Upgrade { release } => {
+                match ReleaseTable::read().get_index_pk().get(&(*release).into()) {
+                    Some(named) if named.until > now.at => Ok(()),
+                    Some(_) => Err(PAST_ITS_TIME.into()),
+                    None => Err(NOT_NAMED.into()),
+                }
+            }
             Change::GoBack(result) => back_from(*result).map(|_| ()),
         }
     }
@@ -1480,12 +1482,13 @@ pub mod service {
                 FrozenTable::read_write().remove(&record);
             }
             Change::Upgrade { release } => {
-                let Some(named) = ReleaseTable::read().get_index_pk().get(release) else {
+                let Some(named) = ReleaseTable::read().get_index_pk().get(&(*release).into())
+                else {
                     abort_message(NOT_NAMED)
                 };
                 upgrade(
                     id,
-                    Some(*release),
+                    Some((*release).into()),
                     named.release.label,
                     &named.release.accounts.0,
                 );
@@ -1557,7 +1560,7 @@ pub mod service {
         // A named release goes with the decision for it, however that
         // ended.
         if let Change::Upgrade { release } = &decision.change {
-            if let Some(named) = ReleaseTable::read().get_index_pk().get(release) {
+            if let Some(named) = ReleaseTable::read().get_index_pk().get(&(*release).into()) {
                 forget(&named);
             }
         }
@@ -1582,7 +1585,7 @@ pub mod service {
         }
         let past: Vec<NamedRelease> = ReleaseTable::read()
             .get_index_by_until()
-            .range(..=(now.at, [0xff; 32]))
+            .range(..=(now.at, [0xff; 32].into()))
             .take(left)
             .collect();
         for named in &past {
@@ -1616,7 +1619,7 @@ pub mod service {
             // own events go to the producers.
             if let (false, Change::Upgrade { release }) = (stored, &decision.change) {
                 let table = ReleaseTable::read_write();
-                if let Some(mut named) = table.get_index_pk().get(release) {
+                if let Some(mut named) = table.get_index_pk().get(&(*release).into()) {
                     named.until = NEVER;
                     table.put(&named).unwrap();
                     ProducersUi::ReleaseHeld { id: *release }.emit_public();
@@ -1857,8 +1860,8 @@ pub mod service {
             .unwrap();
         ProducersUi::KeyTaken {
             account: sender,
-            keyVerifier: claim.verifier,
-            keyId: key_id(&claim),
+            keyVerifier: claim.verifier.into(),
+            keyId: key_id(&claim).into(),
             block,
         }
         .emit_public();
@@ -1951,7 +1954,10 @@ pub mod service {
     // The named release `named` goes, and that is said.
     fn forget(named: &NamedRelease) {
         ReleaseTable::read_write().remove(named);
-        ProducersUi::ReleaseGone { id: named.id }.emit_public();
+        ProducersUi::ReleaseGone {
+            id: named.id.into(),
+        }
+        .emit_public();
     }
 
     // THE PLACE OF A RELEASE FOLDER IN ITS ACCOUNT'S FILES: `/r-` and
@@ -1985,10 +1991,9 @@ pub mod service {
             let Some(was) = before.was else {
                 return Err(format!("{account} has nothing to go back to"));
             };
-            let kept = running
-                .get_index_pk()
-                .get(&account)
-                .is_some_and(|now| now.folder == was.folder || now.before == Some(was.folder));
+            let kept = running.get_index_pk().get(&account).is_some_and(|now| {
+                now.folder == was.folder || now.before == Some(was.folder.into())
+            });
             if !kept {
                 return Err(format!(
                     "{account} no longer keeps the folder it ran before"
@@ -2034,7 +2039,8 @@ pub mod service {
             for file in &of.code.0 {
                 let target = app_folder::code_account(of.account, file.sub);
                 let checks = |row: CodeRow| row.flags & CodeRow::IS_VERIFY != 0;
-                if waits && !runs(target, &file.hash) && code_row(target).is_some_and(checks) {
+                if waits && !runs(target, &file.hash.into()) && code_row(target).is_some_and(checks)
+                {
                     abort_message(&format!(
                         "a new set of producers is waiting: the upgrade of {target} is made once it is in force"
                     ));
@@ -2049,7 +2055,7 @@ pub mod service {
             table
                 .put(&Running {
                     account: of.account,
-                    folder: of.folder,
+                    folder: of.folder.into(),
                     code: of.code.clone(),
                     before: kept,
                 })
@@ -2058,7 +2064,7 @@ pub mod service {
                 account: of.account,
                 was: running.map(|running| AccountRelease {
                     account: running.account,
-                    folder: running.folder,
+                    folder: running.folder.into(),
                     code: running.code,
                 }),
             });
@@ -2104,7 +2110,7 @@ pub mod service {
     // one before that is taken out of its files here.
     fn run(of: &AccountRelease, running: Option<&Running>) -> Option<Checksum256> {
         let account = of.account;
-        let path = place(&of.folder);
+        let path = place(&of.folder.into());
         as_owned(
             ipfs::Wrapper::pack_from(account)
                 .setPath(path.clone(), Cid::node(of.folder).to_string()),
@@ -2112,8 +2118,13 @@ pub mod service {
         let mut files = Vec::new();
         for file in &of.code.0 {
             let target = app_folder::code_account(account, file.sub);
-            if !runs(target, &file.hash) {
-                as_owned(setcode::Wrapper::pack_from(account).authCode(target, file.hash, 0, 0));
+            if !runs(target, &file.hash.into()) {
+                as_owned(setcode::Wrapper::pack_from(account).authCode(
+                    target,
+                    file.hash.into(),
+                    0,
+                    0,
+                ));
             }
             files.push(ipfs::CodeFile {
                 sub: file.sub,
@@ -2123,13 +2134,17 @@ pub mod service {
         as_owned(ipfs::Wrapper::pack_from(account).deploy(path, files, true));
         for file in &of.code.0 {
             let target = app_folder::code_account(account, file.sub);
-            if !runs(target, &file.hash) {
+            if !runs(target, &file.hash.into()) {
                 abort_message(&format!(
                     "the folder named for {account} does not hold the code named for {target}"
                 ));
             }
         }
-        as_owned(setcode::Wrapper::pack_from(account).setEntry(account, SITE_KIND, of.folder));
+        as_owned(setcode::Wrapper::pack_from(account).setEntry(
+            account,
+            SITE_KIND,
+            of.folder.into(),
+        ));
         // (anyone's to send: it takes the account's name and no more)
         ipfs::Wrapper::call().followEntry(account);
 
@@ -2187,9 +2202,9 @@ pub mod service {
         retire_expired(MAX_RETIRED_PER_ACTION, &now);
         let id = release.id();
         let table = ReleaseTable::read_write();
-        let held = table.get_index_pk().get(&id);
+        let held = table.get_index_pk().get(&id.into());
         if held.as_ref().is_some_and(|named| named.until > now.at) {
-            return id;
+            return id.into();
         }
         for of in &release.accounts.0 {
             if let Err(why) = takes(of) {
@@ -2198,9 +2213,9 @@ pub mod service {
         }
         // Every folder it names is one the file store has whole: its
         // own, then each account's, asked in one call.
-        let text = |folder: &Checksum256| Cid::node(*folder).to_string();
-        let mut folders = vec![text(&release.folder)];
-        folders.extend(release.accounts.0.iter().map(|of| text(&of.folder)));
+        let text = |folder: &Checksum256| Cid::node((*folder).into()).to_string();
+        let mut folders = vec![text(&release.folder.into())];
+        folders.extend(release.accounts.0.iter().map(|of| text(&of.folder.into())));
         let stored = ipfs::Wrapper::call().stat(folders);
         for (at, stat) in stored.iter().enumerate() {
             // (1: a folder)
@@ -2223,7 +2238,7 @@ pub mod service {
         let label = release.label.clone();
         table
             .put(&NamedRelease {
-                id,
+                id: id.into(),
                 release,
                 by: sender,
                 named: now.at,
@@ -2237,7 +2252,7 @@ pub mod service {
             named: now.at,
         }
         .emit_public();
-        id
+        id.into()
     }
 
     #[action]

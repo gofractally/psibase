@@ -453,7 +453,7 @@ TEST_CASE("block sections: a member's bytes in a packed block are the member's o
       DeltaCommit commit;
       commit.producer = AccountNumber{"prod"};
       commit.through  = 16;
-      commit.commit   = Checksum256{1, 2, 3};
+      commit.commit   = Checksum256{{1, 2, 3}};
       commit.proof    = std::vector<char>{9, 8, 7};
       block.deltaCommits.emplace().push_back(commit);
       block.deltaCommits->push_back(commit);
@@ -818,7 +818,7 @@ TEST_CASE("block sections: the body check of a packed block is the body check of
       DeltaCommit commit;
       commit.producer = AccountNumber{"prod"};
       commit.through  = 16;
-      commit.commit   = Checksum256{1, 2, 3};
+      commit.commit   = Checksum256{{1, 2, 3}};
       commit.proof    = std::vector<char>{9, 8, 7};
       block.deltaCommits.emplace().push_back(commit);
       commit.producer = AccountNumber{"other"};

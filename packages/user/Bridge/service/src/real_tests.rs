@@ -291,7 +291,10 @@ impl Net {
     fn locked(&self, on: usize, token: u32, of: usize) -> u64 {
         self.query(
             on,
-            &format!(r#"vault(token: {token}, chain: "{}")"#, hex(&self.id(of))),
+            &format!(
+                r#"vault(token: {token}, chain: "{}")"#,
+                hex(&self.id(of)[..])
+            ),
         )["vault"]
             .as_str()
             .unwrap()
@@ -303,7 +306,7 @@ impl Net {
             on,
             &format!(
                 r#"wrapped(homeChain: "{}", homeToken: {token})"#,
-                hex(&self.id(home))
+                hex(&self.id(home)[..])
             ),
         )["wrapped"]
             .as_u64()
@@ -340,7 +343,7 @@ impl Net {
             from,
             &format!(
                 r#"relayBody(toChain: "{}", seq: "{seq}")"#,
-                hex(&self.id(to))
+                hex(&self.id(to)[..])
             ),
         );
         unhex(
@@ -353,8 +356,10 @@ impl Net {
     // The real relay's queries.
     /// How many records chain `from` has sent to chain `to`: transfers and notices.
     fn relay_sent(&self, from: usize, to: usize) -> u64 {
-        self.chains[from].query(RELAY, &format!(r#"sent(toChain: "{}")"#, hex(&self.id(to))))
-            ["sent"]
+        self.chains[from].query(
+            RELAY,
+            &format!(r#"sent(toChain: "{}")"#, hex(&self.id(to)[..])),
+        )["sent"]
             .as_str()
             .unwrap()
             .parse()
@@ -367,7 +372,7 @@ impl Net {
             RELAY,
             &format!(
                 r#"processed(channel: "{}", seq: "{seq}") {{ processed voided }}"#,
-                hex(&self.channels[&(to, from)])
+                hex(&self.channels[&(to, from)][..])
             ),
         );
         (
@@ -381,7 +386,7 @@ impl Net {
             RELAY,
             &format!(
                 r#"listening(service: "bridge", chain: "{}")"#,
-                hex(&self.id(of))
+                hex(&self.id(of)[..])
             ),
         );
         reply["listening"]
@@ -615,7 +620,7 @@ impl Net {
     ) -> Vec<u8> {
         payload::pack(&BridgePayload::Lock(Lock {
             token: TokenRef {
-                home: self.id(home),
+                home: self.id(home).into(),
                 token,
             },
             precision: 2,
@@ -640,7 +645,7 @@ impl Net {
     ) -> Vec<u8> {
         payload::pack(&BridgePayload::Return(Return {
             token: TokenRef {
-                home: self.id(home),
+                home: self.id(home).into(),
                 token,
             },
             amount,
@@ -848,7 +853,7 @@ fn there_and_back_through_the_real_relay(_chain: psibase::Chain) -> Result<(), p
     // (network, token), counted when a transfer leaves and when it is
     // received (the second carry of one message counted nothing).
     let totals = |on: usize, of: usize| {
-        net.query(on, &format!(r#"totals(chain: "{}") {{ token sent sentUnits received receivedUnits returned returnedUnits }}"#, hex(&net.id(of))))["totals"].clone()
+        net.query(on, &format!(r#"totals(chain: "{}") {{ token sent sentUnits received receivedUnits returned returnedUnits }}"#, hex(&net.id(of)[..])))["totals"].clone()
     };
     assert_eq!(
         totals(A, B),
@@ -863,7 +868,7 @@ fn there_and_back_through_the_real_relay(_chain: psibase::Chain) -> Result<(), p
         B,
         &format!(
             r#"totals(chain: "{}") {{ day receivedThatDay receivedUnitsThatDay }}"#,
-            hex(&net.id(A))
+            hex(&net.id(A)[..])
         ),
     )["totals"][0]
         .clone();
@@ -953,7 +958,7 @@ fn a_lock_that_expires_is_voided_by_the_real_relay_and_refunded_from_the_vault_o
         notice_body,
         payload::pack_voided(&payload::Voided {
             seq: 0,
-            bodyHash: record.bodyHash
+            bodyHash: record.bodyHash.into()
         })
     );
     assert_eq!(

@@ -807,7 +807,7 @@ mod tests {
             f(DEFAULT, &base()),
             "[2025-12-02T08:49:00.301Z] [info]: Produced block"
         );
-        let block = base().with("BlockId", Value::Hash([0xab; 32]));
+        let block = base().with("BlockId", Value::Hash([0xab; 32].into()));
         assert_eq!(
             f(DEFAULT, &block),
             format!(
@@ -946,7 +946,7 @@ mod tests {
     fn json() {
         let record = base()
             .with("RemoteEndpoint", "127.0.0.1:1")
-            .with("BlockId", Value::Hash([1; 32]))
+            .with("BlockId", Value::Hash([1; 32].into()))
             .with("PeerId", Value::Int(3))
             .with("RequestMethod", "GET")
             .with("RequestTarget", "/a\"b")

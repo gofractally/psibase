@@ -163,7 +163,7 @@ pub struct SiteSet {
 impl SiteSet {
     pub fn packed(&self) -> Vec<u8> {
         let mut out = self.account.value.to_le_bytes().to_vec();
-        out.extend_from_slice(&self.folder);
+        out.extend_from_slice(&self.folder[..]);
         out
     }
 }

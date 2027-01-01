@@ -489,7 +489,7 @@ mod tests {
     #[test]
     fn a_keys_claim_is_the_records_32_bytes_and_the_key() {
         let stored: [u8; 32] = std::array::from_fn(|at| 0x8f ^ (at as u8).wrapping_mul(29));
-        let claim = super::key_claim(stored, vec![0x30, 0x56, 0x30]);
+        let claim = super::key_claim(stored.into(), vec![0x30, 0x56, 0x30]);
         assert_eq!(claim.checker, stored);
         assert_eq!(claim.raw_data, [0x30, 0x56, 0x30]);
     }

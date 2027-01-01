@@ -71,7 +71,7 @@ pub enum TreeHash {
 impl TreeHash {
     pub fn as_bytes(&self) -> &[u8] {
         match self {
-            TreeHash::Leaf(leaf) => leaf,
+            TreeHash::Leaf(leaf) => &leaf[..],
             TreeHash::Node(node) => node,
         }
     }
@@ -107,8 +107,8 @@ pub fn subjective_data_hash(subjective: &[Vec<u8>]) -> Checksum256 {
 pub fn transaction_leaf(id: &Checksum256, subjective_hash: &Checksum256) -> Checksum256 {
     let mut bytes = [0u8; 65];
     bytes[0] = TRANSACTION_LEAF;
-    bytes[1..33].copy_from_slice(id);
-    bytes[33..].copy_from_slice(subjective_hash);
+    bytes[1..33].copy_from_slice(&id[..]);
+    bytes[33..].copy_from_slice(&subjective_hash[..]);
     sha256(&bytes)
 }
 
@@ -433,7 +433,7 @@ mod tests {
     /// state is made by hand: a leaf for bit 0, a node above.
     fn run(bit: u32) -> TreeHash {
         match bit {
-            0 => TreeHash::Leaf([0xa0; 32]),
+            0 => TreeHash::Leaf([0xa0; 32].into()),
             bit => TreeHash::Node([bit as u8; 16]),
         }
     }
@@ -446,7 +446,7 @@ mod tests {
     /// index is the number of its first leaf over `2^level`.
     #[test]
     fn the_growing_tree_counts_to_the_largest_number_of_leaves() {
-        let previous: Checksum256 = [0x22; 32];
+        let previous: Checksum256 = [0x22; 32].into();
         let node = |level: u32, index: u64, left: &TreeHash, right: &TreeHash| {
             TreeHash::Node(tree_node(&previous, level, index as u32, left, right))
         };
@@ -468,7 +468,7 @@ mod tests {
 
         // One leaf more: every run is joined with the one before it, up
         // to the one tree over 2^31 leaves, at level 31.
-        let leaf = [0xb1; 32];
+        let leaf: Checksum256 = [0xb1; 32].into();
         tree.push(leaf);
         let mut whole = TreeHash::Leaf(leaf);
         for level in 1..=31u32 {
@@ -481,7 +481,7 @@ mod tests {
 
         // And one more, 2^31 + 1: the top node is at level 32, over the
         // 2^31 leaves and the lone last one.
-        let last = [0xb2; 32];
+        let last: Checksum256 = [0xb2; 32].into();
         tree.push(last);
         assert_eq!(tree.count(), (1 << 31) + 1);
         let top = node(32, 0, &whole, &TreeHash::Leaf(last));
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn a_tree_hash_is_its_bytes_and_the_length_says_which() {
-        let leaf = TreeHash::Leaf([7; 32]);
+        let leaf = TreeHash::Leaf([7; 32].into());
         let node = TreeHash::Node([9; 16]);
         assert_eq!(leaf.as_bytes(), &[7; 32][..]);
         assert_eq!(node.as_bytes(), &[9; 16][..]);
@@ -543,8 +543,8 @@ mod tests {
         assert_eq!(subjective_data_hash(&subjective), sha256(&list));
         assert_eq!(subjective_data_hash(&[]), sha256(&[0, 0, 0, 0]));
         assert_eq!(
-            transaction_leaf(&id, &sha256(&list)),
-            sha256(&[&[0x00][..], &id, &sha256(&list)].concat())
+            transaction_leaf(&id.into(), &sha256(&list)),
+            sha256(&[&[0x00][..], &id, &sha256(&list)[..]].concat())
         );
         assert_eq!(failed_events_leaf(&[5, 6]), sha256(&[0x02, 5, 6]));
         assert_eq!(failed_events_leaf(&[]), sha256(&[0x02]));
@@ -555,12 +555,15 @@ mod tests {
         let node = |left: &TreeHash, right: &TreeHash| {
             let hashed = [&head[..], left.as_bytes(), right.as_bytes()].concat();
             (
-                tree_node(&previous, 3, 0x105, left, right).to_vec(),
+                tree_node(&previous.into(), 3, 0x105, left, right).to_vec(),
                 sha256(&hashed)[..16].to_vec(),
                 hashed.len() - head.len(),
             )
         };
-        let (leaf, inner) = (TreeHash::Leaf([0x33; 32]), TreeHash::Node([0x44; 16]));
+        let (leaf, inner) = (
+            TreeHash::Leaf([0x33; 32].into()),
+            TreeHash::Node([0x44; 16]),
+        );
         for (left, right, hashed) in [
             (&leaf, &leaf, 64),
             (&inner, &inner, 32),

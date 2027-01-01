@@ -57,8 +57,8 @@ const NAMES: [&str; 5] = ["a", "b", "c", "d", "e"];
 
 fn cases() -> Vec<Case> {
     let mut out = Vec::new();
-    let hash = sha256(b"psibase bls vector: a message");
-    let other_hash = sha256(b"psibase bls vector: another message");
+    let hash: [u8; 32] = sha256(b"psibase bls vector: a message").into();
+    let other_hash: [u8; 32] = sha256(b"psibase bls vector: another message").into();
     let a = secret("a");
     let b = secret("b");
     let pk_a = public(&a);
@@ -437,7 +437,7 @@ fn document() -> J {
     // What the producers of a block sign for its finality, and the proof.
     let block_id = sha256(b"psibase bls vector: a block");
     let preimage = aggregate_commit_preimage(&block_id);
-    let commit_hash = sha256(&preimage);
+    let commit_hash: [u8; 32] = sha256(&preimage).into();
     let producers = ["a", "b", "c", "d"];
     let signed = [true, false, true, true];
     let mut sum = Vec::new();
@@ -507,7 +507,7 @@ fn document() -> J {
         (
             "commit",
             J::Obj(vec![
-                ("blockId", J::hex(&block_id)),
+                ("blockId", J::hex(&block_id[..])),
                 ("preimage", J::hex(&preimage)),
                 ("sha256", J::hex(&commit_hash)),
                 ("producers", J::Arr(list)),
@@ -605,7 +605,7 @@ fn bls_vectors_verify() {
         }
     }
     let commit = &doc["commit"];
-    let block_id: [u8; 32] = bytes(&commit["blockId"]).try_into().unwrap();
+    let block_id: psibase::Checksum256 = bytes(&commit["blockId"]).try_into().unwrap();
     assert_eq!(
         aggregate_commit_preimage(&block_id).to_vec(),
         bytes(&commit["preimage"])

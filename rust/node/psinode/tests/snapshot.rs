@@ -366,7 +366,7 @@ fn snapshot_files_with_their_replicated_chunks_load_into_an_empty_database() {
         eprintln!(
             "{name}: head {} {}, {service} service rows, {write_only} rows of the write-only database and {native} native rows equal, log start {}, {} block log rows",
             head.header.blockNum,
-            hex(&head.blockId),
+            hex(&head.blockId[..]),
             loaded.log_start,
             blocks.len()
         );
@@ -452,8 +452,8 @@ fn corruptions() -> Vec<Corruption> {
             name: "the tail cut before the signatures",
             apply: |file| {
                 let checksum = psibase::StateChecksum {
-                    serviceRoot: [0; 32],
-                    nativeRoot: [0; 32],
+                    serviceRoot: [0; 32].into(),
+                    nativeRoot: [0; 32].into(),
                     eventsRoots: None,
                     headDelta: None,
                 }
@@ -719,7 +719,7 @@ fn a_file_whose_write_only_rows_are_not_those_its_state_names_is_refused() {
         held.len(),
         named.len()
     );
-    let id = |hash: &Checksum256| Cid::raw(*hash).to_string();
+    let id = |hash: &Checksum256| Cid::raw((*hash).into()).to_string();
     let not_named =
         |key: &[u8]| format!("{}{}", psinode::load_snapshot::NOT_A_NAMED_CHUNK, hex(key));
     let first_at = original
@@ -756,7 +756,7 @@ fn a_file_whose_write_only_rows_are_not_those_its_state_names_is_refused() {
             file,
             format!(
                 "the snapshot's bytes for chunk {} are not that chunk's: {}",
-                id(&named[1].hash),
+                id(&named[1].hash.into()),
                 stored_chunk::WRONG_HASH
             ),
         ));
@@ -769,7 +769,7 @@ fn a_file_whose_write_only_rows_are_not_those_its_state_names_is_refused() {
             file,
             format!(
                 "the snapshot leaves out the bytes of 1 of the chunks its state names; the first is {}",
-                id(&named[1].hash)
+                id(&named[1].hash.into())
             ),
         ));
     }
@@ -784,7 +784,7 @@ fn a_file_whose_write_only_rows_are_not_those_its_state_names_is_refused() {
             format!(
                 "the snapshot leaves out the bytes of {} of the chunks its state names; the first is {}",
                 named.len(),
-                id(&named[0].hash)
+                id(&named[0].hash.into())
             ),
         ));
     }
@@ -1429,7 +1429,7 @@ fn the_recorded_transfer_replays_into_the_receiver() {
     eprintln!(
         "snapshot {} {} applied: {} headers, {} parts, {} rows; {service} service and {native} native rows equal to g's; {compared} node-local rows, {headers} block log rows and {proofs} proofs equal; sent {rust_sent:?}",
         head.header.blockNum,
-        hex(&head.blockId),
+        hex(&head.blockId[..]),
         stats.headers_received,
         stats.parts_received,
         stats.rows_received,
@@ -1642,7 +1642,7 @@ fn headers_nobody_asked_for_are_bounded_and_leave_nothing() {
         for i in 0..count {
             let mut header = head.header.clone();
             header.blockNum = first + i;
-            header.previous = previous;
+            header.previous = previous.into();
             header.newConsensus = None;
             header.authCode = None;
             if case == "pending" && i == 0 {
@@ -1661,11 +1661,11 @@ fn headers_nobody_asked_for_are_bounded_and_leave_nothing() {
                 "plain" | "pending" => aux = Some(vec![0x5a; 1 << 20]),
                 "signatures" => signature = vec![0x5a; 1 << 20],
                 "a section of a body" => block.subjectiveData = vec![vec![vec![1, 2, 3]]],
-                "a hash of proofs" => block.proofHash = [1; 32],
+                "a hash of proofs" => block.proofHash = [1; 32].into(),
                 _ => block.proofs = Some(Vec::new()),
             }
             let (message, id) = header_message_of(block, signature, aux);
-            previous = id;
+            previous = id.into();
             harness.recv(0, message).unwrap();
             sent += 1;
             if !harness.disconnected.is_empty() {
@@ -1802,7 +1802,7 @@ fn a_true_transfer_with_pauses_under_the_limit_completes() {
         let validator = harness.node.chain.light_validate().unwrap();
         let mut header = harness.node.chain.get_head_state().info.header.clone();
         header.blockNum += 1000;
-        header.previous = [7; 32];
+        header.previous = [7; 32].into();
         header.consensusState = validator.state_hash;
         // (a header a node takes has a root; which one is not asked here)
         header.deploymentRoot = Some(psibase::deployments::empty());
@@ -2015,11 +2015,11 @@ fn own_run_row() -> (Vec<u8>, Vec<u8>) {
 fn own_block_data_row() -> (Vec<u8>, Vec<u8>) {
     let id = [7u8; 32];
     let row = psibase::BlockDataRow {
-        blockId: id,
+        blockId: id.into(),
         auxConsensusData: Some(vec![1, 2, 3]),
     };
     (
-        psio::to_key(&psibase::block_data_key(&id)),
+        psio::to_key(&psibase::block_data_key(&id.into())),
         psio::to_pssz(&row),
     )
 }
@@ -2041,7 +2041,7 @@ fn made_up_header(messages: &mut Vec<Message>) -> u32 {
         let num = header.blockNum;
         let mut made_up = header.clone();
         made_up.blockNum = num + 1;
-        made_up.previous = [9; 32];
+        made_up.previous = [9; 32].into();
         made_up.newConsensus = None;
         made_up.authCode = None;
         let signed = psibase::SignedBlock {
@@ -2474,7 +2474,7 @@ fn a_fast_forward_header_dated_ahead_is_refused() {
         let validator = harness.node.chain.light_validate().unwrap();
         let mut header = harness.node.chain.get_head_state().info.header.clone();
         header.blockNum += 1000;
-        header.previous = [7; 32];
+        header.previous = [7; 32].into();
         header.consensusState = validator.state_hash;
         // (a header a node takes has a root; which one is not asked here)
         header.deploymentRoot = Some(psibase::deployments::empty());
