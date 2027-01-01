@@ -14,10 +14,8 @@ use open_tx_table::OpenTx;
 #[path = "../../shared/packed_claim.rs"]
 mod packed_claim;
 
-use transact::plugin::hook_handlers::*;
-
 use host::client::api as Client;
-use host::types::types::{self as HostTypes, Claim, PluginRef};
+use host::types::types::{self as HostTypes, Claim};
 
 use exports::transact::plugin::types::Action;
 use exports::transact::plugin::{
@@ -33,16 +31,12 @@ psibase::define_trust! {
     descriptions {
         Low => "",
         Medium => "",
-        High => "
-            - alter which of your accounts is being used
-
-        Warning: This will grant the caller the ability to control which of your accounts takes requested actions, including the capability to make unintended use of any of your accounts! Make sure you completely trust the caller's legitimacy.
-        ",
+        High => "",
     }
     functions {
-        None => [add_evidence, add_signature, unhook_actions_sender, add_action_to_transaction, register_pre_publish_hook],
+        None => [add_evidence, add_action_to_transaction, register_pre_publish_hook],
         Low => [],
-        High => [hook_actions_sender],
+        High => [],
         Max => [set_propose_latch, propose, set_snapshot_time],
     }
 }
@@ -51,19 +45,15 @@ psibase::define_trust! {
 //
 // 1. start-tx
 //
-// 2. add-action-to-transaction
-// 3.   on-actions-sender           - the propose-latch account (if any) is used;
-//                                    otherwise the hooked plugin can set the sender of the action;
+// 2. add-action-to-transaction     - the propose-latch account (if any) is used;
 //                                    otherwise the logged-in user is used by default.
-// 4. add-signature                 - callers may append extra claims (e.g. invite credentials)
 //
-// 5. finish-tx
-// 6.   on-user-claim               - the user auth plugin adds the user claim
-// 7.   construct transaction       - includes any claims from add-signature
-// 8.   hash-transaction
-// 9.   on-user-auth-proof          - the user auth plugin adds the user proof
-// 10.  sign extra claims           - proofs for add-signature claims via host:crypto
-// 11.  publish transaction
+// 3. finish-tx
+// 4.   on-user-claim               - the user auth plugin adds the user claim
+// 5.   construct transaction
+// 6.   hash-transaction
+// 7.   on-user-auth-proof          - the user auth plugin adds the user proof
+// 8.   publish transaction
 
 struct TransactPlugin {}
 
@@ -89,24 +79,16 @@ fn action_account(name: &str) -> Result<psibase::AccountNumber, HostTypes::Error
     Ok(account)
 }
 
-// WHAT IS KEPT OF A CLAIM a caller handed in (`add-signature`,
-// `add-evidence`): the claim packed with the hash of the code that checks
-// it (`checker`, all 32 bytes) as it came, and its data as it came
-// (`packed_claim::of`). A checker of any other length is the caller's
-// error, said in words, and no claim. Nothing here knows a checker by an
-// account's name.
+// WHAT IS KEPT OF A CLAIM a caller handed in (`add-evidence`): the claim
+// packed with the hash of the code that checks it (`checker`, all 32
+// bytes) as it came, and its data as it came (`packed_claim::of`). A
+// checker of any other length is the caller's error, said in words, and no
+// claim. Nothing here knows a checker by an account's name.
 fn taken(claim: Claim) -> Result<psibase::Claim, HostTypes::Error> {
     Ok(packed_claim::of(claim).map_err(BadClaim)?)
 }
 
-// `service`, `method`: what the action is of, as its caller holds them (two
-// names, or two numbers). They are made text only for a sender hook, which
-// reads names; a number that does not give its name back is handed to the
-// hook as its `#` text.
-fn get_action_sender(
-    service: &dyn std::fmt::Display,
-    method: &dyn std::fmt::Display,
-) -> Result<String, HostTypes::Error> {
+fn get_action_sender() -> Result<String, HostTypes::Error> {
     if OpenTx::publication_started() {
         return Err(PrePublishHook("cannot add actions during publication callbacks").into());
     }
@@ -114,18 +96,6 @@ fn get_action_sender(
         .map_err(ConnectionChanged)?;
     if let Some(sender) = OpenTx::latch_sender() {
         return Ok(sender);
-    }
-    if let Some(plugin) = OpenTx::sender_hook() {
-        let sender = on_actions_sender(
-            PluginRef::new(plugin.as_str(), "plugin", "transact-hook-actions-sender"),
-            &service.to_string(),
-            &method.to_string(),
-        )?;
-        OpenTx::validate_connection(bindings::host::accounts::api::get_current_user())
-            .map_err(ConnectionChanged)?;
-        if let Some(s) = sender {
-            return Ok(s);
-        }
     }
     if let Some(sender) = OpenTx::connection_user() {
         return Ok(sender);
@@ -140,7 +110,7 @@ fn schedule_action(
     packed_args: Vec<u8>,
 ) -> Result<(), HostTypes::Error> {
     let method = action_method(&method_name)?;
-    let sender = get_action_sender(&service, &method_name)?;
+    let sender = get_action_sender()?;
 
     add(psibase::Action {
         sender: action_account(&sender)?,
@@ -208,27 +178,6 @@ impl Hooks for TransactPlugin {
         OpenTx::register_pre_publish_hook(&Client::get_sender())
             .map_err(|e| PrePublishHook(e).into())
     }
-    fn hook_actions_sender() {
-        assert_authorized(FunctionName::hook_actions_sender).unwrap();
-
-        let sender_app = Client::get_sender();
-
-        if let Some(hooked) = OpenTx::sender_hook() {
-            if hooked != sender_app {
-                panic!("Action sender hook already set");
-            }
-        }
-
-        OpenTx::set_sender_hook(sender_app);
-    }
-
-    fn unhook_actions_sender() {
-        if let Some(sender) = OpenTx::sender_hook() {
-            if sender == Client::get_sender() {
-                OpenTx::clear_sender_hook();
-            }
-        }
-    }
 }
 
 impl Api for TransactPlugin {
@@ -239,15 +188,9 @@ impl Api for TransactPlugin {
         schedule_action(Client::get_sender(), method_name, packed_args)
     }
 
-    // Both take the claim first (`taken`), BEFORE anything of the open
+    // The claim is taken first (`taken`), BEFORE anything of the open
     // transaction is read or written: of a claim that is refused nothing
     // is kept.
-    fn add_signature(claim: Claim) -> Result<(), HostTypes::Error> {
-        let claim = taken(claim)?;
-        OpenTx::add_claim(claim);
-        Ok(())
-    }
-
     fn add_evidence(claim: Claim, proof: Vec<u8>) -> Result<(), HostTypes::Error> {
         let claim = taken(claim)?;
         OpenTx::check_connection(bindings::host::accounts::api::get_current_user())
@@ -317,7 +260,7 @@ impl Supervisor for TransactPlugin {
             return Err(WrongOrigin(&caller).into());
         }
         let (service, method) = numbered(service, method)?;
-        let sender = get_action_sender(&service, &method)?;
+        let sender = get_action_sender()?;
         add(psibase::Action {
             sender: action_account(&sender)?,
             service,
@@ -332,10 +275,10 @@ impl Supervisor for TransactPlugin {
 mod tests {
     use super::{action_account, action_method, numbered, taken, Claim};
 
-    /// THE FAULT: `add-signature` or `add-evidence` keeping a claim whose
-    /// checker is 31 or 33 bytes (made to fit), or keeping a claim with
-    /// another hash or other data than it was handed: both keep what
-    /// `taken` answers, and it is their first step.
+    /// THE FAULT: `add-evidence` keeping a claim whose checker is 31 or 33
+    /// bytes (made to fit), or keeping a claim with another hash or other
+    /// data than it was handed: it keeps what `taken` answers, and that is
+    /// its first step.
     ///
     /// (A packed claim is 36 as a u32, the 32 bytes, 36 as a u32, and the
     /// data: `claim` in the vectors' generator.)

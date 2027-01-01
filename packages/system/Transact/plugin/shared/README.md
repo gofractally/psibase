@@ -6,18 +6,17 @@ ephemeral: `start-tx` clears it before any app plugin function runs.
 
 The connection pin records the selected account at transaction start. If no
 account is selected yet, it binds at the first scheduled action, including an
-explicit `None` connection used by account-creation flows with sender hooks and
-extra signatures. Logging in before that first action is supported. Once bound,
-login/logout or a different account selection aborts financial publication.
-Zero-action login/account-switch calls intentionally do not validate the old
-pin at finish, because they publish no financial transaction.
+explicit `None` connection. Logging in before that first action is supported.
+Once bound, login/logout or a different account selection aborts financial
+publication. Zero-action login/account-switch calls intentionally do not
+validate the old pin at finish, because they publish no financial transaction.
 
 Default action senders, claims and proofs use the captured connection. Native
-Transact checks the authoritative Host account before scheduling, after sender
-callbacks, before transaction construction, after proofs, after each publication
-callback, and immediately before the RPC. Explicit sender/proposal hooks retain
-their existing authority; the connection pin does not substitute its account
-for an intentionally selected action sender.
+Transact checks the authoritative Host account before scheduling, before
+transaction construction, after proofs, after each publication callback, and
+immediately before the RPC. Explicit proposal hooks retain their existing
+authority; the connection pin does not substitute its account for an
+intentionally selected action sender.
 
 `hooks.register-pre-publish-hook` registers only its authenticated caller service,
 at most once per service, with a hard cap of 16. It accepts no target service,

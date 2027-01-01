@@ -150,18 +150,14 @@ fn finish() -> Result<(), Failure> {
         OpenTx::validate_connection(host::accounts::api::get_current_user())
             .map_err(ConnectionChanged)?;
 
-        let (tx, extra_claims, evidence, sequence, user_auth, head) = make_transaction(actions)?;
+        let (tx, evidence, sequence, user_auth, head) = make_transaction(actions)?;
         // THE ID is the hash of the packed transaction: what the sequence
         // memory and a refusal know it by. WHAT IS SIGNED is another hash,
         // of that id and the whole id of the block the header names
         // (gofractally/psibase#3275): the proofs are over that one.
         let packed = psio::to_pssz(&tx);
         let id: [u8; 32] = Sha256::digest(&packed).into();
-        let mut proofs = get_proofs(
-            &head.proof_input(&packed)?,
-            &extra_claims,
-            user_auth.as_ref(),
-        )?;
+        let mut proofs = get_proofs(&head.proof_input(&packed)?, user_auth.as_ref())?;
         proofs.extend(evidence);
 
         let signed_tx = SignedTransaction {
