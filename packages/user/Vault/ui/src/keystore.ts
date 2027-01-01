@@ -440,15 +440,20 @@ export const leftDockHere = async (account: string): Promise<number> => {
 /**
  * WHETHER A SIGNING KEY KEPT AT THE EPOCH `keptAt` STILL STANDS, the account's present epoch being `now`
  * (enter/epoch.ts: raised when the account is signed out of this browser, when its vault is locked by its holder,
- * when keys of it are destroyed). Only while the epoch has not moved past the one the key was kept at. BEHIND, both:
- * a key kept with NO epoch (the cookie could not be written when it was kept: nothing says it was kept since the
- * account last left), and an epoch that CANNOT BE READ NOW (no cookie: "missing counts as behind", epoch.ts). Either
- * costs one use of the passkey and gives nothing away.
+ * when keys of it are destroyed). ONLY WHILE THE EPOCH IS THE ONE THE KEY WAS KEPT AT. A key kept at any other number
+ * does not stand, under the epoch or above it: every key's number is one that was read from the epoch's cookie, so a
+ * number that is not the cookie's now is one of an epoch the account has no longer. (A raise left the epoch above it;
+ * or the cookie went and the epoch was begun anew, enter/epoch.ts: above it by the device's clock, and under it where
+ * that clock was set back.) NOR, both: a key kept with NO epoch (the cookie could not be written when it was kept:
+ * nothing says it was kept since the account last left), and an epoch that CANNOT BE READ NOW (no cookie: "missing
+ * counts as behind", epoch.ts). Each costs one use of the passkey and gives nothing away. (BEHIND is said in this
+ * package of whatever does not stand by this question, on whichever side of the epoch its number is.)
  *
  * THE SAME IS ASKED OF A VAULT THAT IS OPEN, by the epoch its opening was stamped with (store.ts `Cache.epoch`;
- * `forgetStaleKeys`): there is no second rule.
+ * `forgetStaleKeys`), and of a key record in a place whose storage is kept apart (`behindHere`): there is no second
+ * rule.
  */
-export const keptStands = (keptAt: number | undefined, now: number | undefined): boolean => keptAt !== undefined && now !== undefined && now <= keptAt;
+export const keptStands = (keptAt: number | undefined, now: number | undefined): boolean => keptAt !== undefined && now === keptAt;
 
 /** Whom a key record fell for (`fallenOf`): the accounts to name; and `own`, where it is that account's own key and its vault is to be locked. */
 interface Fallen {
@@ -774,18 +779,18 @@ export const forgetKey = async (publicKeyDer: Uint8Array): Promise<void> => {
  * accounts' present epochs there. It asks nothing of the store: it is the one test for the record the signing reads
  * and for the record its removal reads again.
  *
- * - AN ACCOUNT'S OWN SIGNING KEY KEPT BEFORE THE ACCOUNT WAS SIGNED OUT of this browser (its epoch has moved past the
- *   one the key was kept at, or cannot be read): the passkey is what brings it back. A copy kept apart is one the page
- *   that signed the account out could not reach; in the vault's own storage that page deleted the key itself
+ * - AN ACCOUNT'S OWN SIGNING KEY KEPT BEFORE THE ACCOUNT WAS SIGNED OUT of this browser (its epoch is not the one the
+ *   key was kept at, or cannot be read: `keptStands`): the passkey is what brings it back. A copy kept apart is one
+ *   the page that signed the account out could not reach; in the vault's own storage that page deleted the key itself
  *   (enter/page.ts has the same rule). (One kept with no epoch is not judged here.)
  * - THE SAME OF A KEY THAT WAS BROUGHT IN FOR AN ACCOUNT at the sign-in page (`broughtFor`): once the epoch of ANY
- *   account it names has moved past the one it was brought in at, or cannot be read. The key is asked for again. (An
- *   entry with no epoch is behind: none is written so.)
+ *   account it names is not the one it was brought in at, or cannot be read. The key is asked for again. (An entry
+ *   with no epoch is behind: none is written so.)
  */
 const behindHere = (kept: Kept | undefined, partition: Epochs): boolean =>
     !!kept &&
-    ((!!kept.account && kept.epoch !== undefined && !((partition[kept.account] ?? Infinity) <= kept.epoch)) ||
-        broughtOf(kept).some((b) => !((partition[b.account] ?? Infinity) <= (b.epoch ?? -Infinity))));
+    ((!!kept.account && kept.epoch !== undefined && !keptStands(kept.epoch, partition[kept.account])) ||
+        broughtOf(kept).some((b) => !keptStands(b.epoch, partition[b.account])));
 
 /**
  * Signs a digest with the key kept for a public key. `transient`: a key the

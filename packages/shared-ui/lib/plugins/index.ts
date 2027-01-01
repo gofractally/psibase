@@ -11,20 +11,12 @@ const tokens = new Tokens("tokens");
 
 const invite = new AuthorizedGraphqlPlugin("invite");
 const evaluation = new AuthorizedGraphqlPlugin("evaluation");
-const sites = new AuthorizedGraphqlPlugin("sites");
-const registry = new AuthorizedGraphqlPlugin("registry");
-const setcode = new AuthorizedGraphqlPlugin("setcode");
-const transact = new AuthorizedGraphqlPlugin("transact");
 
 export {
     packages,
     tokens,
     invite,
     evaluation,
-    sites,
-    registry,
-    setcode,
-    transact,
     callPluginFunction,
     usePluginFunctionMutation,
     usePluginFunctionQuery,

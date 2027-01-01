@@ -842,9 +842,12 @@ await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet. 
     const keeps = await vaultKeeps(a);
     const own = (keeps["psibase-vault"] ?? []).map((r) => r.id);
     check(own.includes("own-page") && own.some((id) => id.endsWith(`:${A}`)) && own.some((id) => id.startsWith("key:")), `the vault's own storage holds ${own}`);
+    // (The account's first epoch, as the vault's host keeps it: begun where the account had none, which leaves an
+    // even number, and nothing raised it since.)
+    const firstEpoch = await epochOf(a, A);
     for (const [origin, name] of [[HOME, "home"], [WALLET, wallet]]) {
         const placed = grantsIn(keeps, origin);
-        check(placed.length === 1 && placed[0].app === name && placed[0].epoch === 1, `under ${name}'s pages: ${JSON.stringify(partitionOf(keeps, origin))}`);
+        check(placed.length === 1 && placed[0].app === name && placed[0].epoch === firstEpoch && firstEpoch % 2 === 0, `under ${name}'s pages: ${JSON.stringify(partitionOf(keeps, origin))} (the epoch is ${firstEpoch})`);
         // The partition holds a grant and nothing of the vault's own: no vault, no key of the key store, no mark.
         check(!partitionOf(keeps, origin).some((r) => r.id.startsWith("key:") || r.id.endsWith(`:${A}`) && !r.id.startsWith("grant:") || r.id === "own-page" || r.id === "enter-key"), `under ${name}'s pages: ${JSON.stringify(partitionOf(keeps, origin))}`);
     }
@@ -852,7 +855,7 @@ await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet. 
     // with its epoch: that is what signed the wallet's login with no passkey. And nothing else of the vault's: no
     // vault, no mark, no grant, and no request left waiting.
     const under = partitionOf(keeps, SIGN_IN_PAGES);
-    check(under.length === 1 && under[0].id.startsWith("key:") && own.includes(under[0].id) && under[0].account === A && under[0].epoch === 1, `under the sign-in pages: ${JSON.stringify(under)}`);
+    check(under.length === 1 && under[0].id.startsWith("key:") && own.includes(under[0].id) && under[0].account === A && under[0].epoch === firstEpoch && firstEpoch % 2 === 0, `under the sign-in pages: ${JSON.stringify(under)} (the epoch is ${firstEpoch})`);
     return `by way of ${route(a)}`;
 });
 
@@ -1605,7 +1608,8 @@ await step(a, `LOCKED BY ITS HOLDER on the vault's own page: the copy under the 
     await page.click("#lock");
     await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Locked", null, { timeout: T });
     const epochNow = (await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value;
-    check(Number(epochNow) === Number(epochBefore) + 1, `the account's epoch went from ${epochBefore} to ${epochNow}`);
+    // (What one raise leaves: above the number before, and odd; the next such number, so no more than two above.)
+    check(Number(epochNow) > Number(epochBefore) && Number(epochNow) % 2 === 1 && Number(epochNow) - Number(epochBefore) <= 2, `the account's epoch went from ${epochBefore} to ${epochNow}`);
     await toIssue(page);
     before = await tokens(page);
     a.log.length = 0;
@@ -1694,7 +1698,7 @@ await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so eve
     const left = await asVault(a, async () => (await fetch("/common/transit/chosen/take", { method: "POST" })).status);
     check(left === 404, `what was in transit is still there after the sign-out (${left})`);
     const epochNow = Number((await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value);
-    check(epochNow === epochBefore + 1, `the account's epoch went from ${epochBefore} to ${epochNow}`);
+    check(epochNow > epochBefore && epochNow % 2 === 1 && epochNow - epochBefore <= 2, `the account's epoch went from ${epochBefore} to ${epochNow}`);
     const stale = grantsIn(await vaultKeeps(a), WALLET);
     check(stale.every((g) => g.epoch < epochNow), `under the wallet's pages: ${JSON.stringify(stale)}`);
     a.log.length = 0;
@@ -1758,7 +1762,9 @@ await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} sign
     check((await sessionSub(b, "home")) === B, `Home's session is ${await sessionSub(b, "home")}`);
     check(prompts(b).create === 1 && prompts(b).get === 0, `the second round: the passkey: ${JSON.stringify(prompts(b))}`);
     const placed = grantsIn(await vaultKeeps(b), HOME);
-    check(placed.length === 1 && placed[0].app === "home" && placed[0].epoch === 1, `under Home's pages: ${JSON.stringify(placed)}`);
+    // (The account's first epoch, as the vault's host keeps it: an even number, nothing having raised it.)
+    const firstEpoch = await epochOf(b, B);
+    check(placed.length === 1 && placed[0].app === "home" && placed[0].epoch === firstEpoch && firstEpoch % 2 === 0, `under Home's pages: ${JSON.stringify(placed)} (the epoch is ${firstEpoch})`);
     return `the vault's page ${b.grants.map((g) => g.kind).join(", then ")}; by way of ${route(b)}`;
 });
 
@@ -1934,7 +1940,7 @@ await step(b, `SIGNED OUT WHILE THE VAULT'S OWN PAGE ASKS, AND THEN "YES" (an ap
     check(asked === `Let ${app}.${rootName} use ${B}?`, `the vault's page did not ask: it says "${asked}"`);
     await signOutInSecondTab(b);
     const epochNow = await epochOf(b, B);
-    check(epochNow === epochBefore + 1, `the sign-out in the second tab took ${B}'s epoch from ${epochBefore} to ${epochNow}`);
+    check(epochNow > epochBefore && epochNow % 2 === 1 && epochNow - epochBefore <= 2, `the sign-out in the second tab took ${B}'s epoch from ${epochBefore} to ${epochNow}`);
     // (What the sign-out leaves in the vault's own place, which it cannot reach: the key, from before it.)
     const ownAtYes = keysOf(await vaultKeeps(b), B).filter((k) => k.endsWith(" in psibase-vault"));
     await passkeysAnswer(b, false);
@@ -2001,7 +2007,7 @@ await step(d, `SIGNED OUT WHILE THE VAULT'S OWN PAGE ASKS, AND THEN "YES" (the s
     check(loginsSigned(d).length === 0 && sessionsSet(d, app).length === 0, `on the way to the vault's page a login was signed ${loginsSigned(d).length} time(s) and ${app}'s host given a session ${sessionsSet(d, app).length} time(s)`);
     await signOutInSecondTab(d);
     const epochNow = await epochOf(d, D);
-    check(epochNow === epochBefore + 1, `the sign-out in the second tab took ${D}'s epoch from ${epochBefore} to ${epochNow}`);
+    check(epochNow > epochBefore && epochNow % 2 === 1 && epochNow - epochBefore <= 2, `the sign-out in the second tab took ${D}'s epoch from ${epochBefore} to ${epochNow}`);
     // (Whether the request the frame kept waiting went with the sign-out: read now, said with the rest, held last.)
     const waitsStill = await waits();
     const ownAtYes = keysOf(await vaultKeeps(d), D).filter((k) => k.endsWith(" in psibase-vault"));
@@ -2868,7 +2874,7 @@ await step(f, `HOME'S OWN PAIR, 2: ${F} signs up and creates a token in the wall
         }
         const changed = Date.now();
         epochNow = await epochOf(f, F);
-        check(epochNow === epochBefore + 1, `the account's epoch went from ${epochBefore} to ${epochNow}`);
+        check(epochNow > epochBefore && epochNow % 2 === 1 && epochNow - epochBefore <= 2, `the account's epoch went from ${epochBefore} to ${epochNow}`);
         found = await afterTheChange(f, page, inHome, n, changed);
     } finally {
         stop();
