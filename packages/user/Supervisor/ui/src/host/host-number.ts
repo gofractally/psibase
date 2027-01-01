@@ -1,7 +1,7 @@
 // THE NUMBER OF A HOST: what every page it serves reads as its `session` (host.ts `stateFor`; common-lib
 // client-plugin.ts, SESSIONS), what the dock is told with everything a host says to it, and what a channel that
 // shows a stored action is held to (host.ts `Channel.session`, `attach`).
-import type { Channel } from "./host";
+import type { Channel, Payload } from "./host";
 
 /**
  * A NEW HOST'S NUMBER, FROM THE BROWSER'S RANDOM SOURCE AND NOT FROM THE CLOCK. Whoever reads it asks only whether
@@ -31,3 +31,6 @@ export const SESSION_ENDED = "the session ended";
  */
 export const tellSessionEnded = (channel: Pick<Channel, "app" | "send">) =>
     channel.send({ kind: "state", state: { status: "stale", reason: SESSION_ENDED, user: "", service: channel.app, session: 0 } });
+
+/** Whether `payload` is that state, whoever sent it: known by the words the teller writes (`SESSION_ENDED`). */
+export const saysSessionEnded = (payload: Payload): boolean => payload.kind === "state" && payload.state.reason === SESSION_ENDED;

@@ -496,10 +496,9 @@ std::vector<std::string> DefaultTestChain::defaultPackages()
    // none. A test about billing gives an account a stand-in and has the
    // transaction service name it (packages/system/Transact/test/
    // Transact-test.cpp, `addStandIn`).
-   return {"Accounts",  "AuthAny",  "AuthDelegate", "AuthNone",   "AuthSig",
-           "CommonApi", "CpuLimit", "Credentials",  "Events",     "Explorer",
-           "Nft",       "Packages", "Producers",    "HttpServer", "Sites",
-           "SetCode",   "StagedTx", "Tokens",       "Transact"};
+   return {"Accounts",   "AuthAny", "AuthDelegate", "AuthNone", "AuthSig",  "CommonApi",
+           "CpuLimit",   "Events",  "Explorer",     "Nft",      "Packages", "Producers",
+           "HttpServer", "Sites",   "SetCode",      "StagedTx", "Tokens",   "Transact"};
 }
 
 // A DefaultTestChain is a TEST NODE's chain: its vault is unlocked as

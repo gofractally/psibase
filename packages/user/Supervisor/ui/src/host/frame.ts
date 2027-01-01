@@ -65,7 +65,7 @@ import { refusedAs } from "./call-as";
 import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
 import { type App, DOCK_APP, appOf, serviceFromOrigin, underDock } from "./origin";
-import { SESSION_ENDED, hostNumber, hostNumberOf, tellSessionEnded } from "./host-number";
+import { SESSION_ENDED, hostNumber, hostNumberOf, saysSessionEnded, tellSessionEnded } from "./host-number";
 import { hostSet, onePageEach } from "./host-set";
 import { NOT_SHARED, afterFailure, hostWay, madeHere, sharesHost } from "./one-host";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
@@ -197,11 +197,43 @@ type Page = {
     /** Changes of the store are taken one at a time for a page. */
     changing: Promise<void>;
     /**
-     * Only on a channel that shows a stored action: ITS SESSION ENDED HERE. The account in front of its origin
-     * changed, and such a channel is never entered a second time (`changed`): it is on no host from then on, and what
-     * it asks of one is answered so (`shows`).
+     * Only on a channel that shows a stored action: IT WAS TOLD THAT ITS SESSION ENDED. Set at its door as that state
+     * passes, whoever sent it (`showDoor`), and nowhere else: from then on nothing is posted to it but the answer to an
+     * ask, and what it asks of a host is answered so by this frame, which asks no host (`shows`).
      */
     over?: true;
+};
+
+/** What a host answers an ask with, by the payload's kind: a call's reply, the end of a live query, the network's name. */
+const ANSWERS: ReadonlySet<Payload["kind"]> = new Set(["reply", "live-end", "network-name"]);
+/**
+ * THE DOOR OF A CHANNEL THAT SHOWS ONE STORED ACTION: its `send`. Everything its host, the shared host's side
+ * (remote.ts) and this frame's own tellers send on such a channel passes here on its way to the frame's window (`post`).
+ * ONCE THE STATE THAT SAYS ITS SESSION ENDED HAS PASSED (./host-number.ts `saysSessionEnded`), THE CHANNEL IS OVER
+ * (`Page.over`) AND NOTHING MORE THAT IS SENT ON IT IS POSTED BUT THE ANSWER TO AN ASK (`ANSWERS`). WHAT BECOMES OF AN
+ * ASK THAT WAS ON ITS WAY TO A HOST WHEN THE STATE PASSED DEPENDS ON WHO TOLD THE CHANNEL:
+ *   - ITS HOST, which refused it at attach (host.ts `attach`): that host refuses the ask as well.
+ *   - THE SHARED HOST'S SIDE, as a host is made again (remote.ts `start`): the host made now refuses the ask, or
+ *     that side answers or holds it where that host cannot be made, as said there. THE NETWORK'S NAME CAN STILL BE
+ *     ANSWERED WITH THE NAME on this road: a host that had the node asked for it sends what the node answers,
+ *     whatever ended meanwhile (host.ts `networkName`), and the door looks at an answer's kind, not at what it says.
+ *   - THIS FRAME, because another account is in front (`changed`): the channel has left its host before it is told.
+ *     That host lets go of the channel's calls and live queries with no answer (host.ts `detach`), and the frame's
+ *     link has forgotten the channel and hands on nothing that still comes for it (remote.ts `remoteHost`). THE ASK
+ *     IS ANSWERED BY NOBODY, the network's name neither. (A document that uses the page library has what waits
+ *     ended there by the library, at a state of another session or another user than it was told before:
+ *     common-lib client-plugin.ts.)
+ * Everything else is dropped, whatever its kind and whoever sends it: that state a second time, `signed-out` when
+ * the session is over, an item of a live query, and any kind this list does not name. So "told once, and nothing
+ * after" is held here for all that is SENT on the channel, and no teller keeps a list of its own.
+ * WHAT THIS FRAME ANSWERS AN ASK WITH ITSELF DOES NOT PASS HERE: it goes by that request's own `post` (`shows`: the
+ * refusals of `seal`, `unseal` and `signed`, which the list does not name; `overSays`; `asksHost`'s own refusals).
+ * Each is the answer to an ask, so for those the rule is kept by what `shows` posts, not by this door.
+ */
+const showDoor = (page: Page, post: (payload: Payload) => void) => (payload: Payload) => {
+    if (page.over && !ANSWERS.has(payload.kind)) return;
+    if (saysSessionEnded(payload)) page.over = true;
+    post(payload);
 };
 
 /**
@@ -723,6 +755,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 seen: undefined,
                 changing: Promise.resolve(),
             };
+            // (What is sent on a channel that shows goes through its door.)
+            if (ticket != null) page.channel.send = showDoor(page, post);
             pages.set(key, page);
             entering.set(key, seeded(event.origin).then(() => enter(page)).catch(couldNotStart(page)));
             return;
@@ -972,8 +1006,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     };
 
     /**
-     * WHAT A CHANNEL WHOSE SESSION ENDED HERE (`Page.over`) IS ANSWERED for what it asks of a host: it is on none, and
-     * is answered as a host answers what was open when its session ended. A stop is answered nothing.
+     * WHAT A CHANNEL THAT WAS TOLD ITS SESSION ENDED (`Page.over`) IS ANSWERED for what it asks of a host: no host is
+     * asked, and it is answered as a host answers what was open when its session ended. A stop is answered nothing.
      */
     const overSays = (request: HostAsk, post: (payload: Payload) => void) => {
         if (request.action === "call") post({ kind: "reply", id: request.id, ok: false, source: "host", code: "session-ended", message: SESSION_ENDED });
@@ -1216,8 +1250,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (The page is being entered: what it is entered as is compared with what is read now.)
         await entering.get(page.key);
         if (page.closed) return;
-        // (A channel whose session ended here is on no host and is entered on none again: it was told so then, once.)
-        if (page.over) return;
         const before = page.seen;
         const host = page.host;
         const now = await who(page);
@@ -1238,13 +1270,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         hosts.leave(page);
         page.host = undefined;
         page.user = undefined;
-        // A CHANNEL THAT SHOWS A STORED ACTION IS NEVER ENTERED A SECOND TIME: its ticket was said on the host it has
-        // just left, and the host of the account now in front numbers its own tickets. Its session ended: it is told
-        // so, and what it asks of a host from here on is answered so (`shows`).
-        if (!pageSide(page.channel)) {
-            page.over = true;
-            return tellSessionEnded(page.channel);
-        }
+        // A CHANNEL THAT SHOWS A STORED ACTION IS ENTERED ONCE, AT ITS OPEN, AND NEVER HERE. A ticket is good on the host
+        // it was said on and on no other (host.ts `attach`), and the host of the account now in front numbers its own.
+        // ONE THAT IS ON NO HOST WHEN IT COMES HERE (its host could not start, or it passed here before) left none, and
+        // is entered on none either: nothing here asks whether a host that can be made now is the one its ticket was
+        // said on. Its session ended: it is told so, and what it asks of a host from here on is answered so (`shows`).
+        // ONE THAT WAS TOLD SO BEFORE IS TOLD NOTHING HERE: its door posts that state once (`showDoor`). Where its host
+        // or the shared host's side told it, it is still on that host and LEAVES IT HERE ALL THE SAME; where this
+        // frame told it, it passed here before and is on none.
+        if (!pageSide(page.channel)) return tellSessionEnded(page.channel);
         page.channel.send({
             kind: "state",
             state: { status: "starting", reason: "", user: told ?? now, service: page.channel.app, session: 0 },

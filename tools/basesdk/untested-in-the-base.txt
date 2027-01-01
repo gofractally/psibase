@@ -73,39 +73,6 @@ why:   Never tested here: terms are given only after a call to the invite servic
        run on a chain that has none (Invite left). Owed where the invite service lives: a
        case that boots it without a favor service and reads the terms.
 
-path:  packages/system/Credentials/service/src/lib.rs
-what:  That what is a billing service's is asked of the account `transact` names and of no
-       other: a consumed credential's reserve emptied there as `cred-sys` (`del_res_sub`)
-       while an account is named, and nothing sent to the account that billed once
-       `transact` names none, though it still holds its code.
-why:   `what_is_a_billing_services_is_asked_of_the_account_transact_names` of
-       packages/system/Credentials/service/src/tests.rs ran on a chain with the billing
-       package, VirtualServer, which is not of the base. Owed where the billing service
-       lives.
-
-path:  packages/system/Credentials/service/src/lib.rs
-what:  That with billing on, the transaction a credential signs is paid by the credential's
-       reserve, all of it, its bytes too, where `cred-sys` itself holds no fuel (the check
-       of the first action's authority has the billing service bill the reserve:
-       `bill_to_sub`).
-why:   `a_credentials_reserve_pays_all_of_its_transaction_where_cred_sys_holds_no_fuel` of
-       packages/system/Credentials/service/src/tests.rs switched billing on in the billing
-       package, VirtualServer, which is not of the base. Owed where the billing service
-       lives.
-
-path:  packages/system/Credentials/service/src/lib.rs
-what:  The theft of a reserve: a service that holds a credential of its own names the key
-       of another credential, to have an action its user cannot pay for billed to that
-       reserve, and is refused. Against a credential an account issued for itself, and
-       against one the invite service issued.
-why:   "Steal resources" of packages/system/Credentials/service/cpp/test/
-       Credentials-test.cpp bought fuel and switched billing on in the billing package,
-       VirtualServer, which is not of the base; its second credential, made with the
-       package Invite (createInvite), left before. Owed where the billing service lives,
-       and for the second credential where the invite service lives too. The service the
-       theft was run with, `cred-thief` of the tree's tests, had no other user and is not
-       in the tree (tools/basesdk/removed-paths.txt).
-
 path:  rust/node/psinode/src/delta_join.rs
        rust/node/psinode-native/src/state_delta_set.rs
 what:  A node that joins by deltas, on live nodes: the phases of
@@ -137,10 +104,10 @@ why:   The two cases of packages/system/MultiAuth/service/src/tests/billing.rs r
 path:  rust/psibase/src/services/virtual_server.rs
 what:  That the wrapper of the billing service at `vserver` is that service's own: the
        names of its calls, the names, order and types of what each takes and answers, and
-       its events. Code that stays sends through it to the account `transact` names
-       (Credentials' service, the Files query service) or takes the kind of a fuel address
-       from it (x-admin's page, the wallet's plugin). The bytes of two events, the curve
-       of a price and the tags of the reserves keep their tests in the file.
+       its events. Code that stays sends through it to the account `transact` names (the
+       Files query service) or takes the kind of a fuel address from it (x-admin's page,
+       the wallet's plugin). The bytes of two events, the curve of a price and the tags of
+       the reserves keep their tests in the file.
 why:   The file's test `verify_schema` compared the wrapper with the schema of the package
        VirtualServer, and the two sides of the twins test (rust/psibase/tests/psio_twins.rs,
        libraries/psibase/common/tests/rust_twins.cpp) compared its names with the service's
