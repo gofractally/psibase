@@ -6,8 +6,7 @@
 // text is held here to what a picture's path is, and the address to the one
 // that was written: text that is no path, or that a browser would resolve to
 // another place than it was written under, has no address, and no picture is
-// asked for. (Home's page holds the same bound for the dock's own picture,
-// in its own-picture.ts.)
+// asked for.
 //
 // NOTHING IS IMPORTED HERE, and nothing of a page is read: a page that
 // reaches shared-ui by a relative path can call this file as it is.

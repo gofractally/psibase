@@ -12,18 +12,17 @@
 // for the account that is signed in and for no other, and not at all while nobody is signed in (`ownProfile`). The
 // page fetches nothing for it and nothing runs on a clock: the plugin's next answer is the next drawing.
 //
-// WHAT A PLUGIN HANDS IS BOUNDED WHERE IT IS DRAWN: the picture's path (`picturePath`), the address made of it
-// (`pictureAddress`), the display name's length (`shownName`). A name goes to the dock's `el` as text, never as
-// markup.
+// WHAT A PLUGIN HANDS IS BOUNDED WHERE IT IS DRAWN: the picture's path and the address made of it (`pictureAddress`,
+// by the rule every page shares: shared-ui lib/picture-path.ts), the display name's length (`shownName`). A name goes
+// to the dock's `el` as text, never as markup.
 //
 // Built with the dock's own `el`, handed in: this file touches no page, and is tested without one.
+import { staysAsWritten, writtenPicturePath } from "../../../../shared-ui/lib/picture-path.ts";
 import { PROFILE_APP, type Who, mayAskApps, throughHome } from "./asks";
 import type { HomeHooks, Live, Profile, Watch } from "./hooks";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
 
-/** The most characters of a picture's path that are made an address of. */
-const MAX_PICTURE_PATH = 256;
 /** The most characters of a display name that are drawn. (Profiles' plugin's schema names no length.) */
 const MAX_SHOWN_NAME = 64;
 /** The line under who is signed in, in the head of the account's panel. */
@@ -36,45 +35,28 @@ const SIGNED_IN = "Signed in, for every app here";
  */
 export const ownProfile = (hooks: Pick<HomeHooks, "profile">, who: Who): Watch<Profile | null> | undefined => (mayAskApps(who) ? hooks.profile(who) : undefined);
 
-/** Whether `text` holds a character under 0x20 (a control character). */
-const holdsControl = (text: string) => {
-    for (let i = 0; i < text.length; ++i) if (text.charCodeAt(i) < 0x20) return true;
-    return false;
-};
-
 /**
- * THE BOUND ON A PICTURE'S PATH, as far as the door does not hold it already: it does not begin with two `/` (that
- * begins a host), holds no backslash (a browser reads one as `/`) and no control character, and is at most 256
- * characters. Anything else is no path, and no picture is drawn for it.
- * THAT IT BEGINS WITH `/` IS THE DOOR'S OWN RULE, kept in its one place: asks.ts `throughHome` has no address for
- * what does not (the plugin's "no picture", the empty text, among it).
- */
-const picturePath = (said: string): string | undefined =>
-    said.length <= MAX_PICTURE_PATH && !said.startsWith("//") && !said.includes("\\") && !holdsControl(said) ? said : undefined;
-
-/**
- * THE ADDRESS A PICTURE IS ASKED AT: the dock's own door to Profiles (asks.ts `throughHome`: it has none for a
- * visitor), the path under it, and `?v=<block>` once the picture has been seen to change. (The path stays when the
- * picture changes: the block makes it another address to the browser, which then asks again.)
+ * THE ADDRESS A PICTURE IS ASKED AT: the picture's path as an address writes it, under the dock's own door to
+ * Profiles, and `?v=<block>` once the picture has been seen to change. (The path stays when the picture changes: the
+ * block makes it another address to the browser, which then asks again.)
  *
- * EACH PART OF A PATH A PLUGIN HANDED IS WRITTEN PERCENT-ENCODED, the `/` between the parts kept. A part that holds
- * `#`, `?` or `%` would otherwise end or change the address: an account whose name does not fit its number is
- * written `#` and thirteen characters, and its picture's path ends in that.
+ * WHAT A PICTURE'S PATH IS, AND HOW IT IS WRITTEN, IS THE RULE EVERY PAGE SHARES (shared-ui lib/picture-path.ts
+ * `writtenPicturePath`): text that is no path of a picture has no address, and no picture is drawn for it (the
+ * plugin's "no picture", the empty text, among it); each part of a path is written percent-encoded.
  *
- * AND THE ADDRESS IS HELD TO THE DOOR IT WAS MADE FOR. Resolved as a browser resolves it from the dock's page
- * (`here`: the page's origin), it is the address that was written, at the dock's own origin: so it is under Profiles'
- * door. A path whose resolving would change it (a part `..`, which leaves the door for another app's) has no address.
- * Nor has a path that cannot be written as an address at all.
+ * THE DOOR IS asks.ts `throughHome`: it has no address for a visitor. That a path begins with `/` is asked twice, of
+ * two things: the shared rule asks it of a picture's path, and the door asks it of every path it is handed, of any
+ * app's.
+ *
+ * AND THE ADDRESS IS HELD TO THE DOOR IT WAS MADE FOR (`staysAsWritten`). Written under the origin of the dock's
+ * page (`here`), it is the address a browser resolves it to: so it is under Profiles' door. A path whose resolving
+ * would change it (a part `..`, which leaves the door for another app's) has no address. Nor has any path where
+ * `here` is no origin an address can be written under.
  */
 const pictureAddress = (who: Who, here: string, picture: string, pictureBlock: number): string | undefined => {
-    const path = picturePath(picture);
-    if (path === undefined) return undefined;
-    try {
-        const address = throughHome(who, PROFILE_APP, `${path.split("/").map(encodeURIComponent).join("/")}${pictureBlock ? `?v=${pictureBlock}` : ""}`);
-        return address !== undefined && new URL(address, here).href === `${new URL(here).origin}${address}` ? address : undefined;
-    } catch {
-        return undefined;
-    }
+    const path = writtenPicturePath(picture, pictureBlock);
+    const address = path === undefined ? undefined : throughHome(who, PROFILE_APP, path);
+    return address !== undefined && staysAsWritten(`${here}${address}`) ? address : undefined;
 };
 
 /**
