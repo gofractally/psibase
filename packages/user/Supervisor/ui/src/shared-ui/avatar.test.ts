@@ -125,6 +125,29 @@ describe("the shared Avatar: the picture is data", () => {
         expect(drawn()).toBe(`${PICTURE}?v=900`);
     });
 
+    // EACH PART OF THE HANDED PATH IS WRITTEN AS AN ADDRESS WRITES IT (lib/pictures.ts `pictureAddress`).
+    it("an account whose name does not fit its number: its picture's path ends in `#` and thirteen characters, and the `#` is written `%23`, so that the address does not end before it; without a block and with one", async () => {
+        await draw({ account: "tkbznonku", picture: "/avatar/#lahl5g6q6hxia" });
+        expect(drawn()).toBe(`${PAGE}/proxy/profiles/avatar/%23lahl5g6q6hxia`);
+        await draw({ account: "tkbznonku", picture: "/avatar/#lahl5g6q6hxia", pictureBlock: 812 });
+        expect(drawn()).toBe(`${PAGE}/proxy/profiles/avatar/%23lahl5g6q6hxia?v=812`);
+    });
+
+    it("a `?`, a `%` and a space in a part are written encoded: nothing handed in becomes a query or a second encoding, and the block is the address's one query", async () => {
+        await draw({ account: "alice", picture: "/avatar/a?v=9&b%41 c", pictureBlock: 812 });
+        expect(drawn()).toBe(`${PAGE}/proxy/profiles/avatar/a%3Fv%3D9%26b%2541%20c?v=812`);
+    });
+
+    it("a path of several parts, of letters, digits and `-`, `.`, `_`, `~`, is the address it was: each `/` between the parts stays, and nothing of it is rewritten", async () => {
+        await draw({ account: "alice", picture: "/pictures/large/alice-b.1_x~y.png", pictureBlock: 812 });
+        expect(drawn()).toBe(`${PAGE}/proxy/profiles/pictures/large/alice-b.1_x~y.png?v=812`);
+    });
+
+    it("a part that cannot be written as an address (one half of a character pair, alone) stays as it was handed in: the picture is drawn, and nothing is thrown", async () => {
+        await draw({ account: "alice", picture: "/avatar/\ud800" });
+        expect(drawn()).toBe(`${PAGE}/proxy/profiles/avatar/\ud800`);
+    });
+
     it("an empty path is no picture: the generated one is drawn", async () => {
         await draw({ account: "alice", picture: "", pictureBlock: 812 });
         await until(() => drawn() !== null);

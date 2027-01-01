@@ -65,6 +65,19 @@ export const logoPath = (version = "", ask?: Ask): Promise<string | undefined> =
 export const forgetPictures = () => asked.clear();
 
 /**
+ * One part of a path as an address writes it. A part that cannot be written
+ * so (one half of a character pair, alone) stays as it is: nothing is thrown
+ * where a picture is drawn.
+ */
+const writtenPart = (part: string): string => {
+    try {
+        return encodeURIComponent(part);
+    } catch {
+        return part;
+    }
+};
+
+/**
  * THE ADDRESS OF AN ACCOUNT'S PICTURE THAT WAS HANDED IN AS DATA: `picture`,
  * its path on the profiles service's site, and `pictureBlock`, the block in
  * which the picture was last seen to change (0, or not given: not seen to
@@ -75,5 +88,11 @@ export const forgetPictures = () => asked.clear();
  * is put in the address: a picture that changed is at another address, and
  * the browser asks for it again. While the block is 0 the address is the
  * plain one.
+ *
+ * EACH PART OF THE PATH IS WRITTEN PERCENT-ENCODED, the `/` between the parts
+ * kept (`writtenPart`). A part that holds `#`, `?` or `%` would otherwise end
+ * or change the address: an account whose name does not fit its number is
+ * written `#` and thirteen characters, and its picture's path ends in that.
  */
-export const pictureAddress = (picture: string, pictureBlock?: number): string => proxyUrl("profiles", picture) + (pictureBlock ? `?v=${pictureBlock}` : "");
+export const pictureAddress = (picture: string, pictureBlock?: number): string =>
+    proxyUrl("profiles", picture.split("/").map(writtenPart).join("/")) + (pictureBlock ? `?v=${pictureBlock}` : "");
