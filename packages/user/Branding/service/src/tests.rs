@@ -1094,6 +1094,125 @@ mod tests {
         Ok(())
     }
 
+    // ---- a text is answered whatever its sender adds to the request ------
+    //
+    // The node answers a text by compiling it against the schema this
+    // service publishes. It asks the service for that schema when the
+    // first text comes, and keeps what it was answered. Two things a
+    // sender adds must not change what a text is answered: a header of
+    // its own (`If-None-Match`, a sender's condition on its request), and
+    // a parameter on the content type (`; charset=utf-8`, which many
+    // clients add to JSON).
+    //
+    // (gofractally/psibase#3723. The schema was asked with the sender's
+    // headers; to `If-None-Match: *` the service said "not modified" and
+    // sent no body; the node kept "no schema", and that text and every
+    // text after it was answered "not found". And a content type was
+    // compared whole, so JSON sent with a charset was no query.)
+    //
+    // Each of the three tests has a chain of its own, so the text it
+    // sends first is the first text that chain's node is sent.
+
+    /// What `{ networkName }` is answered on a chain where no name was
+    /// set: the service holds no name and says its default, `psibase`.
+    fn the_name_where_none_was_set() -> serde_json::Value {
+        serde_json::json!({ "data": { "networkName": "psibase" } })
+    }
+
+    /// `body` posted to this service's `/graphql` with the content type
+    /// `posted_as` and the sender's own `headers`.
+    fn posted_with(
+        chain: &psibase::Chain,
+        posted_as: &str,
+        body: &str,
+        headers: Vec<HttpHeader>,
+    ) -> HttpReply {
+        chain
+            .http(&HttpRequest {
+                host: format!("{}.psibase.io", Wrapper::SERVICE),
+                method: "POST".into(),
+                target: "/graphql".into(),
+                contentType: posted_as.into(),
+                body: body.as_bytes().to_vec().into(),
+                headers,
+            })
+            .unwrap()
+    }
+
+    /// A TEXT SENT WITH `If-None-Match: *` IS ANSWERED, AND SO IS THE SAME
+    /// TEXT SENT NEXT WITHOUT IT: both 200 with the network's name, where
+    /// the first is the first text the node is sent for this service.
+    ///
+    /// Faults it catches: the sender's header handed on when the node
+    /// asks the service for its schema (the service then answers that
+    /// read "not modified", with no schema in it); an answer to that read
+    /// that is no schema kept as "the service publishes none", so that
+    /// every later text is refused too.
+    #[psibase::test_case(packages("Branding"))]
+    fn a_text_sent_with_if_none_match_is_answered_and_so_is_the_next_without_it(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let text = "{ networkName }";
+        let with = posted_with(
+            &chain,
+            "application/graphql",
+            text,
+            vec![HttpHeader::new("If-None-Match", "*")],
+        );
+        let next = posted_with(&chain, "application/graphql", text, Vec::new());
+        assert_eq!(
+            [(with.status, json_of(&with)), (next.status, json_of(&next))],
+            [
+                (200, the_name_where_none_was_set()),
+                (200, the_name_where_none_was_set())
+            ],
+            "the text sent with `If-None-Match: *`, then the same text without it"
+        );
+        Ok(())
+    }
+
+    /// THE FIRST TEXT SENT TO THIS SERVICE IS ANSWERED: 200 with the
+    /// network's name, with nothing added to the request. (Beside the
+    /// test above: what the same text is answered when no header came
+    /// with it.)
+    ///
+    /// Faults it catches: the node finding no schema where the service
+    /// publishes one; the first text refused while the schema is read.
+    #[psibase::test_case(packages("Branding"))]
+    fn the_first_text_sent_to_the_queries_is_answered(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let first = posted_with(&chain, "application/graphql", "{ networkName }", Vec::new());
+        assert_eq!(
+            (first.status, json_of(&first)),
+            (200, the_name_where_none_was_set()),
+            "the first text this chain's node is sent for the service"
+        );
+        Ok(())
+    }
+
+    /// A JSON BODY WHOSE CONTENT TYPE NAMES A CHARSET IS ANSWERED AS A
+    /// QUERY: `{"query": ..}` posted as `application/json; charset=utf-8`
+    /// is answered 200 with the network's name, as it is when posted as
+    /// `application/json`.
+    ///
+    /// Faults it catches: a content type compared with its parameters,
+    /// so that the body is taken for no query and the request is handed
+    /// to the service, which reads no text ("not found").
+    #[psibase::test_case(packages("Branding"))]
+    fn a_json_body_whose_type_names_a_charset_is_answered_as_a_query(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let body = serde_json::json!({ "query": "{ networkName }" }).to_string();
+        let reply = posted_with(&chain, "application/json; charset=utf-8", &body, Vec::new());
+        assert_eq!(
+            (reply.status, json_of(&reply)),
+            (200, the_name_where_none_was_set()),
+            "a JSON body posted as `application/json; charset=utf-8`"
+        );
+        Ok(())
+    }
+
     /// A guest for tests: somebody signed in with a key and no account.
     /// The token of the session the node gives for a proof of the key
     /// (`POST /guest-login` of `transact`: the key, a time within two
