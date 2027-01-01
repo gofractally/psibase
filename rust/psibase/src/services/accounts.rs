@@ -535,8 +535,13 @@ mod service {
     /// owner's entry, so no request is made for it; and nobody gives it
     /// code, not by a consent to code the account gave earlier in the
     /// transaction that freezes it either (`codeChanged` refuses a frozen
-    /// account). The freeze closes the account to whoever holds a copy of
-    /// a key of it. Sign-ins made before go on reading: the freeze leaves
+    /// account). The freeze closes what is SENT as the account to whoever
+    /// holds a copy of a key of it. It does not take back what the
+    /// account told other services before: what its address answers (a
+    /// redirect, a registered server, the entry that names its pages)
+    /// stays as it was set, and a service or a folder of another account
+    /// that it names is that account's to change.
+    /// Sign-ins made before go on reading: the freeze leaves
     /// the account's auth service and `authSequence` as they were (the
     /// removal of code ahead of it moves that number, as every change of
     /// an account's code does). The row of each sub-account is left too:
