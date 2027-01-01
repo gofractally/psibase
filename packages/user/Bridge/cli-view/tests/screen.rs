@@ -852,7 +852,7 @@ fn it_opens_on_what_was_received_when_something_is_in_a_deposit() {
         played.row_with("Enter take into balance"),
         "▸ 10.00 #12 Enter take into balance"
     );
-    assert_eq!(played.hint, "Enter take or receive   l open a link   p address   v cancel   f forget   r read again   Esc back");
+    assert_eq!(played.hint, DEPOSIT_KEYS);
 }
 
 #[test]
@@ -2042,6 +2042,54 @@ fn a_link_not_listed_is_not_marked_by_a_later_read_that_shows_it() {
     assert_eq!(played.asked(), Vec::<(String, String)>::new());
 }
 
+/// THE SENTENCE IS SAID ALSO WHERE THE PERSON MARKED A ROW MEANWHILE,
+/// and where a field of that screen is open: it moves no mark and closes
+/// no field.
+#[test]
+fn a_link_not_listed_is_said_with_a_row_marked_and_with_a_field_open() {
+    let mut played = Played {
+        waiting: (1..=20).map(|seq| waiting(seq, state::READY)).collect(),
+        found: Some(waiting(30, state::READY)),
+        ..Default::default()
+    }
+    .open_at(120, 200);
+    played.key("w");
+    // A link is kept; the read that follows is held back, and ↓ marks
+    // a row meanwhile.
+    played.key("l");
+    played.keys(&link_of(&there(), 30));
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    played.key("Down");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 1");
+    assert_eq!(played.green, "");
+    // The read comes and does not show the link's transfer: it is said,
+    // and the mark stays where the person put it.
+    played.let_go();
+    assert_eq!(played.green, KEPT_NOT_LISTED);
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 1");
+    // Another link; this time the person opens the link's field again
+    // and types before the read comes.
+    played.found = Some(waiting(31, state::READY));
+    played.key("l");
+    played.keys(&link_of(&there(), 31));
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    played.key("l");
+    played.keys("/rec");
+    assert_eq!(played.green, "");
+    // It is said, and the field stays open with what was typed.
+    played.let_go();
+    assert_eq!(played.green, KEPT_NOT_LISTED);
+    assert!(
+        played.screen.contains("Open a transfer by its link"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(played.row_with("  Link   "), "Link /rec");
+}
+
 /// A READ THAT WAS OUT WHEN THE LINK WAS KEPT, and does not show its
 /// transfer, leaves it wanted: the read that began after the link was
 /// kept is the one that marks it, or says that it is not listed.
@@ -3046,6 +3094,11 @@ const TOKENS: &str = "Tokens from other networks";
 /// The client's line of keys on their two screens: as it is, and while
 /// the screen's list goes on (`m` is named then, and only then).
 const RECEIVED_KEYS: &str = "Enter take or receive   l open a link   p address   v cancel   f forget   r read again   Esc back";
+/// The same with a DEPOSIT marked: p, v and f are a transfer's keys, do
+/// nothing on a deposit, and are not named.
+const DEPOSIT_KEYS: &str = "Enter take or receive   l open a link   r read again   Esc back";
+const DEPOSIT_KEYS_MORE: &str =
+    "Enter take or receive   m more   l open a link   r read again   Esc back";
 const RECEIVED_KEYS_MORE: &str = "Enter take or receive   m more   l open a link   p address   v cancel   f forget   r read again   Esc back";
 const TOKENS_KEYS: &str = "↑↓ a token   b send it back   r read again   Esc back";
 const TOKENS_KEYS_MORE: &str = "↑↓ a token   b send it back   m more   r read again   Esc back";
@@ -3080,7 +3133,7 @@ fn a_list_that_goes_on_says_so_in_its_count_and_under_its_heading() {
     );
     assert_eq!(played.screen.matches("There may be more").count(), 1);
     // The client's line of keys names m while the list goes on.
-    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
+    assert_eq!(played.hint, DEPOSIT_KEYS_MORE);
     // ON AN ORDINARY SCREEN, 30 rows, where the hundred rows do not fit
     // (the view does not scroll), the line is seen: it is not under them.
     played.resize(120, 30);
@@ -3452,16 +3505,16 @@ fn while_m_fetches_the_line_of_keys_does_not_name_m() {
     }
     // (Two lines a token: 200 of them are 400 lines.)
     .open_at(120, 500);
-    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
+    assert_eq!(played.hint, DEPOSIT_KEYS_MORE);
     // The call is out: m does nothing now, and the client's line of
     // keys does not name it.
     played.key("m");
     assert_eq!(played.asked(), [said("deposits", "after C99")]);
-    assert_eq!(played.hint, RECEIVED_KEYS);
+    assert_eq!(played.hint, DEPOSIT_KEYS);
     // The answer comes, and the list still goes on: m is named again.
     played.let_go();
     assert_eq!(listed(&played.screen, TAKE).len(), 200);
-    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
+    assert_eq!(played.hint, DEPOSIT_KEYS_MORE);
     // The wrapped tokens the same.
     played.hold_more = true;
     played.key("Esc");
@@ -4120,14 +4173,26 @@ fn where_nothing_is_marked_the_line_of_keys_names_the_arrows_and_no_key_of_a_row
         assert_eq!(marked(&played.screen), Vec::<String>::new());
         assert_eq!(played.hint, RECEIVED_KEYS_NO_ROW);
     };
+    // (A KEY OF A TRANSFER IS NAMED ONLY WITH A TRANSFER MARKED: on a
+    // deposit, whose label begins with #, p, v and f do nothing.)
     let on = |played: &Played, what: &str| {
         let rows = marked(&played.screen);
         assert!(
             rows.len() == 1 && rows[0].contains(what),
             "the mark is on {rows:?}, not on {what}"
         );
-        assert_eq!(played.hint, RECEIVED_KEYS);
+        let keys = match what.starts_with('#') {
+            true => DEPOSIT_KEYS,
+            false => RECEIVED_KEYS,
+        };
+        assert_eq!(played.hint, keys);
     };
+    on(&played, "#1");
+    // (And they do nothing there: nothing is asked.)
+    played.key("p");
+    played.key("v");
+    played.key("f");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
     on(&played, "#1");
     // A TAKE. An arrow marks a row, and the keys of a row are named again.
     played.key("Enter");
@@ -4182,7 +4247,7 @@ fn where_nothing_is_marked_and_the_list_goes_on_the_line_names_the_arrows_and_m(
         ..Default::default()
     }
     .open_at(120, 300);
-    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
+    assert_eq!(played.hint, DEPOSIT_KEYS_MORE);
     played.key("Enter");
     assert_eq!(played.asked(), [said("take", "1")]);
     assert_eq!(marked(&played.screen), Vec::<String>::new());
@@ -4391,6 +4456,8 @@ fn a_links_field_left_while_the_link_is_opened_opens_no_screen_and_moves_no_mark
     played.let_go();
     assert_eq!(given(&played.screen), ["4", "5", "9"]);
     assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 5");
+    // That it is kept is said: Esc gave up the field, not the link.
+    assert_eq!(played.green, "The link is kept.");
     // Another link, and this time the person goes on to the send form
     // and types there before the answer comes.
     played.found = Some(waiting(10, state::READY));
@@ -4769,6 +4836,7 @@ fn a_field_left_and_opened_again_is_not_closed_by_the_first_ones_answer() {
         played.screen
     );
     assert_eq!(played.row_with("  Link   "), "Link /receive?from=");
+    assert_eq!(played.green, "The link is kept.");
     // Esc goes back to the row that was marked, not to the new transfer.
     played.key("Esc");
     assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 4");
@@ -4940,7 +5008,7 @@ fn while_a_link_or_an_address_is_typed_m_is_a_letter_and_no_key_is_named() {
     // Esc: back on the list, and the key is named again.
     played.key("Esc");
     assert_eq!(played.row_below(RECEIVED), MAY_BE_MORE_100);
-    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
+    assert_eq!(played.hint, DEPOSIT_KEYS_MORE);
     // The same where the address of a network is typed (p on the
     // transfer given, the row under the hundred deposits).
     played.key("row:100");

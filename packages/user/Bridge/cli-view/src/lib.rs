@@ -366,7 +366,8 @@ const LINK_HINT: &str = "paste the link the sender gave you   Enter open   Esc c
 /// The keys of the screen as it is now. A KEY IS NAMED ONLY WHERE IT
 /// DOES SOMETHING. `m`: while the screen's list goes on and no call for
 /// more of it is out. The keys of a row (Enter, `p`, `v`, `f`; `t`; `b`):
-/// while a row is marked. WHERE NOTHING IS MARKED (its row was taken,
+/// while a row is marked; `p`, `v` and `f` are a transfer's, and are not
+/// named while a deposit is marked. WHERE NOTHING IS MARKED (its row was taken,
 /// received or forgotten, or went away; or the transfer just opened or
 /// sent is not shown) they do nothing, and the line names the arrows,
 /// which mark a row again; where the screen has no row, not those either.
@@ -396,12 +397,14 @@ fn hint_of(ui: &Ui) -> String {
         Mode::Waiting(selected) => {
             let rows = before_links(ui) + waiting_rows(ui).len();
             let marked = *selected < rows;
+            // (The mark is on a transfer given, not on a deposit.)
+            let transfer = marked && *selected >= before_links(ui);
             line(&[
                 (marked, "Enter take or receive"),
                 (!marked && rows > 0, "↑↓ a row"),
                 (asks(&ui.more_deposits, &ui.press_deposits), "m more"),
                 (true, "l open a link"),
-                (marked, "p address   v cancel   f forget"),
+                (transfer, "p address   v cancel   f forget"),
                 (true, "r read again   Esc back"),
             ])
         }
@@ -1741,7 +1744,12 @@ impl ViewHandler for View {
                     // same, and the lists are read again.
                     let there = entered() == field;
                     match opened {
-                        Ok((_, true)) if !there => reload().await,
+                        // (That it is kept is said wherever the person
+                        // is, as that a transfer was sent is.)
+                        Ok((_, true)) if !there => {
+                            say(Ok("The link is kept.".to_string()));
+                            reload().await;
+                        }
                         // (Shown under the transfers listed, not kept.)
                         Ok((transfer, false)) if !there => with(|ui| ui.shown = Some(transfer)),
                         Ok((transfer, kept)) => {
