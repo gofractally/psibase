@@ -20,8 +20,11 @@ argument or a list it cannot read. It prints a table (a line a file, in three gr
 
 ## What is read
 
-Source text only, never a built file. Where `<tree>` is the top of a git checkout, the tracked files;
-where it is not, every file under it except hidden folders and a folder that holds a `CMakeCache.txt`.
+Source text only, never a built file. Where `<tree>` is the top of a git checkout, the tracked
+files; where it is not, every file under it except hidden folders and a folder that holds a
+`CMakeCache.txt`. git is asked about `<tree>` itself. The `GIT_DIR`, `GIT_WORK_TREE` and
+`GIT_INDEX_FILE` that git hands to a hook, and to a command it starts, are not handed on: with them
+git would answer for the checkout the check was started in, and not for the tree it was given.
 
 A file is read by its path from the top of the tree:
 
@@ -266,8 +269,11 @@ The check reads lines of text. It does not follow a value or a call.
 
 ## Its tests
 
-`test_check.py` runs the check on small source trees it makes in a folder of its own and removes when
-each test ends.
+`test_check.py` runs the check on small source trees it makes in a folder of its own and removes
+when each test ends. Two of the tests make such a tree a git checkout. They run git without
+`GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, so the tests started from a hook write into the
+tree they made, and into no checkout they were started in. One test reads the list beside the check,
+and no source of the real tree.
 
 ```sh
 python3 -I tools/direct-graphql/test_check.py

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -125,6 +126,14 @@ class Check(unittest.TestCase):
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             status = check.main([self.tree] + (["--known", self.known] if known else []) + list(more))
         return status, said.getvalue()
+
+    def git(self, *arguments, at=None):
+        """What git printed, run in the tree made here (or in the folder `at`). It is not handed what
+        would make it answer for, or write into, a checkout these tests were started in."""
+        env = {name: value for name, value in os.environ.items() if name not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+        done = subprocess.run(["git", "-C", at or self.tree] + list(arguments), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+        return done.stdout.decode("utf-8", "replace")
 
     def own_list_is(self, file, ceiling):
         """Makes `file` the list beside the check, and `ceiling` its ceiling, until the test ends."""
@@ -752,17 +761,42 @@ class Check(unittest.TestCase):
     def test_in_a_git_checkout_only_tracked_files_are_read(self):
         if not shutil.which("git"):
             self.skipTest("git is not installed")
-
-        def git(*arguments):
-            done = subprocess.run(["git", "-C", self.tree] + list(arguments), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
-
-        git("init", "-q")
-        git("add", "--", "packages", "rust")
+        self.git("init", "-q")
+        self.git("add", "--", "packages", "rust")
         self.put("packages/user/Shop/ui/src/prices.ts", ONE_MORE_FETCH)
         self.assertIn("read from the tracked files", self.holds())
-        git("add", "--", "packages/user/Shop/ui/src/prices.ts")
+        self.git("add", "--", "packages/user/Shop/ui/src/prices.ts")
         self.broken("packages/user/Shop/ui/src/prices.ts is not on the list and holds 1")
+
+    def test_a_checkout_the_check_was_started_in_is_neither_read_nor_written(self):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        # Another checkout, with one tracked file; and the tree made here, a checkout of its own.
+        other = os.path.join(self.folder, "other")
+        os.makedirs(other)
+        with open(os.path.join(other, "kept.txt"), "w", encoding="utf-8") as f:
+            f.write("kept\n")
+        self.git("init", "-q", at=other)
+        self.git("add", "--", "kept.txt", at=other)
+        self.git("init", "-q")
+        self.git("add", "--", "packages", "rust")
+        # What git hands to a hook, and to a command it starts, in that other checkout.
+        its_git = os.path.join(other, ".git")
+        for n, started_in in enumerate((
+                {"GIT_DIR": its_git},
+                {"GIT_DIR": its_git, "GIT_WORK_TREE": other, "GIT_INDEX_FILE": os.path.join(its_git, "index")})):
+            with mock.patch.dict(os.environ, started_in):
+                # The check reads the tree it was handed: that tree's tracked files, and its list holds.
+                self.assertIn("read from the tracked files", self.holds())
+                # And the git of these tests writes into the tree it names: a new tracked file is seen.
+                new = "packages/user/Shop/ui/src/prices%d.ts" % n
+                self.put(new, ONE_MORE_FETCH)
+                self.assertIn(TOTAL, self.holds())
+                self.git("add", "--", new)
+                self.broken("1 thing(s) break", new + " is not on the list and holds 1")
+                self.git("rm", "-q", "--cached", "--", new)
+            # Nothing was written into the other checkout: its index holds the one file it held.
+            self.assertEqual(self.git("ls-files", at=other), "kept.txt\n")
 
 
 if __name__ == "__main__":

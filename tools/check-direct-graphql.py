@@ -205,10 +205,17 @@ def owner_of(path):
     return "/".join(parts[:min(deep, len(parts) - 1)]) or "."
 
 
+# git is asked about the tree the check was handed. A hook, and a command git starts, are handed these
+# by git, and with them `git -C <tree>` answers for the checkout the caller was started in.
+NOT_HANDED_TO_GIT = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
 def files_of(tree):
     """(paths from the top of the tree, how they were found)."""
     if os.path.exists(os.path.join(tree, ".git")):
-        found = subprocess.run(["git", "-C", tree, "ls-files", "-z"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        found = subprocess.run(
+            ["git", "-C", tree, "ls-files", "-z"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={name: value for name, value in os.environ.items() if name not in NOT_HANDED_TO_GIT})
         if found.returncode != 0:
             raise OSError("git ls-files failed in %s: %s" % (tree, found.stderr.decode("utf-8", "replace").strip()))
         return [p for p in found.stdout.decode("utf-8", "replace").split("\0") if p], "the tracked files"
