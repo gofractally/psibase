@@ -18,7 +18,8 @@
     "Null: the text asks about the schema, which the node answers from the schema, and the",
     "service is asked nothing.",
     "`gated` is the status of the answer on a chain whose node makes visitors sign in (x-http's",
-    "identity gate on): to a guest's token, and to no token at all.",
+    "identity gate on): to a guest's token, and to no token at all. Where the case has a",
+    "`request` (the service is asked), the guest's answer is the case's `unset.json` as well.",
     "`query`, `as`, `json` and `gated` are written by hand and are what the service answered",
     "before it answered prepared queries: the test carries them as they are. `request` and",
     "`answer` are written by a run of the test with PSIO_WRITE_FIXTURES=1, which fails; every",
@@ -112,6 +113,10 @@
         "answer": [
           "001000000004000000040000006e616d65646e6574"
         ]
+      },
+      "gated": {
+        "guest": 200,
+        "nobody": 401
       }
     },
     {

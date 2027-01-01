@@ -511,7 +511,8 @@ mod tests {
     }
 
     /// The status of the answer of `/graphql` on a node that makes
-    /// visitors sign in: to a guest's token, and to no token.
+    /// visitors sign in: to a guest's token, and to no token. Where the
+    /// case has a `request`, the guest is answered its `unset.json` too.
     #[derive(serde::Serialize, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct HeldStatus {
@@ -1101,9 +1102,20 @@ mod tests {
     /// apart: the same guest is refused a path of this host that a
     /// sign-in does not need.)
     ///
+    /// AND A GUEST IS ANSWERED A TEXT THAT ASKS FOR DATA. The supervisor
+    /// of somebody who has chosen no account yet posts
+    /// `query { networkName }` with the guest's token as it starts. The
+    /// node answers that one by asking this service's `/pql` itself,
+    /// behind the gate; `{ __typename }` it answers from the schema and
+    /// asks the service nothing. So for a case with a `request` the whole
+    /// answer to the guest is held, not the status alone: it is the
+    /// case's `unset.json` (nothing is set on this chain).
+    ///
     /// Faults it catches: the question answered 401 to a guest (every
     /// guest would be signed out by the page); the question answered 200
-    /// to nobody (a session that is over would be taken to stand).
+    /// to nobody (a session that is over would be taken to stand); a
+    /// guest's text for data refused, or answered an error or another
+    /// value (a guest's supervisor would not start).
     #[psibase::test_case(packages("Branding"))]
     fn a_guests_session_is_told_to_stand_by_the_status_of_a_question(
         chain: psibase::Chain,
@@ -1113,17 +1125,27 @@ mod tests {
         assert!(!gated.is_empty(), "{HELD_QUERIES} has no case with `gated`");
         visitors_must_sign_in(&chain);
         let guest = guest_token(&chain);
+        assert!(
+            gated.iter().any(|case| case.request.is_some()),
+            "{HELD_QUERIES} has no case with `gated` that asks the service for data"
+        );
         for case in gated {
             let expected = case.gated.as_ref().unwrap();
+            let to_guest = posted(&chain, case, &guest);
             assert_eq!(
-                (
-                    posted(&chain, case, &guest).status,
-                    posted(&chain, case, "").status
-                ),
+                (to_guest.status, posted(&chain, case, "").status),
                 (expected.guest, expected.nobody),
                 "{}: the status to a guest's token, and to no token",
                 case.query
             );
+            if case.request.is_some() {
+                assert_eq!(
+                    json_of(&to_guest),
+                    case.unset.json,
+                    "{}: what a guest is answered, and the file's `unset.json`",
+                    case.query
+                );
+            }
         }
         // The gate is on, and refuses this guest what a sign-in does not need.
         let other = chain.post_auth(
