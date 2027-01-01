@@ -426,19 +426,35 @@ mod tests {
         Ok(())
     }
 
-    // ---- what is sent to this service's queries, held in a file ----------
+    // ---- what is sent to this service's queries, held in two files -------
+    //
+    // `../../schema.bin` is the schema this service publishes at
+    // `GET /pql-schema`: what a reader's queries are prepared against.
     //
     // `../tests/vectors/branding-pql.json` has one case for each text that
-    // anything in the tree sends to this service's `/graphql`, and for each
-    // way it is posted, with the whole answer on a chain where nothing was
-    // set and on the same chain once a name, a logo and a profile are set.
-    // The file says of itself what each member is (`rule`).
+    // anything in the tree sends to this service's queries, and for each
+    // way it is posted: the whole answer of `/graphql`, the request the
+    // node's compiler makes of the text, and the answer of `/pql` to that
+    // request; on a chain where nothing was set and on the same chain once
+    // a name, a logo and a profile are set. The file says of itself what
+    // each member is (`rule`).
+    //
+    // A run with PSIO_WRITE_FIXTURES=1 in its environment writes the bytes
+    // from the service and FAILS (a run that writes is no run that
+    // passes); every other run compares and writes nothing. A test module
+    // ends at its first failed test, so each of the two tests that write
+    // is named alone for its writing run: the schema's, then the cases'.
 
-    /// The file, where it is in the source tree.
+    /// The two files, where they are in the source tree.
+    const HELD_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../schema.bin");
     const HELD_QUERIES: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/vectors/branding-pql.json"
     );
+
+    fn writing() -> bool {
+        std::env::var("PSIO_WRITE_FIXTURES").is_ok_and(|asked| asked == "1")
+    }
 
     #[derive(serde::Serialize, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -472,6 +488,11 @@ mod tests {
         /// The content type it is posted with.
         #[serde(rename = "as")]
         posted_as: String,
+        /// The body the node's compiler posts to `/pql` for the text
+        /// ([hex_lines]). Nothing: the text asks about the schema, and is
+        /// answered from the schema without the service being asked.
+        #[serde(default)]
+        request: Option<Vec<String>>,
         unset: HeldAnswer,
         set: HeldAnswer,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -483,6 +504,9 @@ mod tests {
     struct HeldAnswer {
         /// The whole answer of `/graphql`.
         json: serde_json::Value,
+        /// The whole answer of `/pql` to `request` ([hex_lines]).
+        #[serde(default)]
+        answer: Option<Vec<String>>,
     }
 
     /// The status of the answer of `/graphql` on a node that makes
@@ -498,6 +522,17 @@ mod tests {
         let text = std::fs::read_to_string(HELD_QUERIES)
             .unwrap_or_else(|error| panic!("{HELD_QUERIES}: {error}"));
         serde_json::from_str(&text).unwrap_or_else(|error| panic!("{HELD_QUERIES}: {error}"))
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Bytes as the file holds a request and an answer: in hex, 32 bytes
+    /// to a line (an answer with the profile's id is 75 bytes, and the
+    /// file keeps to lines a person reads). The value is the lines joined.
+    fn hex_lines(bytes: &[u8]) -> Vec<String> {
+        bytes.chunks(32).map(hex).collect()
     }
 
     fn unhex(text: &str) -> Vec<u8> {
@@ -528,6 +563,83 @@ mod tests {
         (reply.status, body)
     }
 
+    /// `GET /pql-schema` of this service as `token` (none: as nobody).
+    fn schema_door(chain: &psibase::Chain, token: &str) -> HttpReply {
+        chain
+            .get_auth(Wrapper::SERVICE, "/pql-schema", token)
+            .unwrap()
+    }
+
+    /// `POST /pql` of this service as `token` (none: as nobody).
+    fn pql_door(chain: &psibase::Chain, request: &[u8], token: &str) -> HttpReply {
+        chain
+            .post_auth(
+                Wrapper::SERVICE,
+                "/pql",
+                HttpBody {
+                    contentType: "application/octet-stream".into(),
+                    body: request.to_vec().into(),
+                },
+                token,
+            )
+            .unwrap()
+    }
+
+    /// What the node's compiler of query text answers (`http+2`, action
+    /// `compile`: packages/system/HttpServer, GraphqlProxy.hpp).
+    #[derive(psio::PsszPack, psio::PsszUnpack)]
+    struct Compiled {
+        /// The bytes it was given are no schema.
+        no_schema: bool,
+        /// The answer, where the service is asked nothing: a question
+        /// about the schema, or a text that does not compile.
+        reply: Option<HttpReply>,
+        /// Otherwise the body to post to the service's `/pql`.
+        request: Vec<u8>,
+        /// (What its other action reads the answer with.)
+        reader: Vec<u8>,
+        /// `reply` says that the text is not of the schema.
+        not_in_schema: bool,
+    }
+
+    /// The case's text, compiled against `schema` by the node's own
+    /// compiler: the service the http service asks for every text that is
+    /// posted to the `/graphql` of a service that publishes a schema. Its
+    /// action is a function of its arguments, and is run here as a query.
+    fn node_compiles(chain: &psibase::Chain, schema: &[u8], case: &HeldCase) -> Compiled {
+        let body = body_of(case);
+        let request = HttpRequest {
+            host: format!("{}.psibase.io", Wrapper::SERVICE),
+            method: "POST".into(),
+            target: "/graphql".into(),
+            contentType: body.contentType,
+            body: body.body,
+            headers: Vec::new(),
+        };
+        let trace = chain.run_action(
+            RunMode::RPC,
+            false,
+            Action {
+                sender: Wrapper::SERVICE,
+                service: account!("http+2"),
+                method: method!("compile"),
+                rawData: psio::to_pssz(&(schema.to_vec(), request)).into(),
+            },
+        );
+        assert!(
+            trace.error.is_none(),
+            "{}: the node's compiler: {:?}",
+            case.query,
+            trace.error_text()
+        );
+        psio::from_pssz(&trace.action_traces[0].raw_retval).unwrap_or_else(|error| {
+            panic!(
+                "{}: what the node's compiler answered: {error}",
+                case.query
+            )
+        })
+    }
+
     /// Sets what the file's `chain` says: the name, the logo, the profile.
     fn set_the_three(chain: &psibase::Chain, to: &HeldChain) -> Result<(), psibase::Error> {
         use psibase::services::sites::Wrapper as Sites;
@@ -550,42 +662,267 @@ mod tests {
         Ok(())
     }
 
-    /// EVERY TEXT THAT IS SENT TO THIS SERVICE'S `/graphql` IS ANSWERED AS
-    /// THE FILE SAYS: the whole answer, with no name, no logo and no
-    /// profile set and with all three set. Every case is asked before
-    /// anything is judged, and all that differ are said together.
+    /// THE SCHEMA FILE IS THE SCHEMA THIS SERVICE PUBLISHES, byte for
+    /// byte: what `GET /pql-schema` answers, which a reader's queries are
+    /// prepared against when the reader is built. The answer can be read
+    /// by a page of another of the network's origins (the supervisor
+    /// asks from its own). And what the service says of its fields, which
+    /// is not in those bytes, is in the schema's text the package carries.
+    ///
+    /// Faults it catches: a field added, renamed, retyped or taken away
+    /// without the file; a field that may be null made one that may not,
+    /// or the other way; an answer with no `Access-Control-Allow-Origin`;
+    /// a field's description lost from the text.
+    #[psibase::test_case(packages("Branding"))]
+    fn the_schema_file_is_the_schema_the_service_publishes(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let reply = schema_door(&chain, "");
+        assert_eq!(
+            (reply.status, reply.contentType.as_str()),
+            (200, "application/octet-stream")
+        );
+        let allowed: Vec<String> = reply
+            .headers
+            .iter()
+            .filter(|h| h.matches("Access-Control-Allow-Origin"))
+            .map(|h| String::from_utf8_lossy(h.value.as_bytes()).into_owned())
+            .collect();
+        assert_eq!(allowed, ["*"], "who may read the schema from another origin");
+        let mut schema = psio::graphql::GqlSchema::from_bytes(&reply.body).expect("a schema");
+
+        // The descriptions: in the text, and the text is of this schema.
+        let text = Wrapper::query_sdl().expect("the service names its query root");
+        schema.describe(&text).expect("the text is of the schema");
+        assert_eq!(psio::graphql::to_sdl(&schema), text);
+        for said in [
+            "The content id of the network's profile document",
+            "Where the network's logo is served on this service's own site",
+        ] {
+            assert!(text.contains(said), "the schema's text lacks: {said}\n{text}");
+        }
+
+        if writing() {
+            std::fs::write(HELD_SCHEMA, &reply.body).unwrap();
+            panic!("PSIO_WRITE_FIXTURES=1: wrote {HELD_SCHEMA}; run again without it to compare");
+        }
+        let file = std::fs::read(HELD_SCHEMA).unwrap_or_else(|error| {
+            panic!("{HELD_SCHEMA}: {error} (a run with PSIO_WRITE_FIXTURES=1 writes it)")
+        });
+        assert!(
+            file == reply.body,
+            "the service publishes a schema of {} bytes ({}) and the file has {} ({}): \
+             a run with PSIO_WRITE_FIXTURES=1 writes the file, and every reader is then \
+             prepared again",
+            reply.body.len(),
+            hex(&reply.body),
+            file.len(),
+            hex(&file)
+        );
+        Ok(())
+    }
+
+    /// What one case gave on one chain.
+    struct Asked {
+        /// The body the node's compiler posts to `/pql`; nothing: the
+        /// text asks about the schema and the service is not asked.
+        request: Option<Vec<u8>>,
+        /// The answer of `/pql` to it.
+        answer: Option<Vec<u8>>,
+        /// What is not as it must be.
+        differ: Vec<String>,
+    }
+
+    /// One case on one chain, every way it is answered: the text posted to
+    /// `/graphql`; the text compiled by the node's compiler and by the
+    /// compiler a terminal's host has (psio's, in Rust); the compiled
+    /// request posted to `/pql`, and its answer read back as JSON.
+    fn ask(
+        chain: &psibase::Chain,
+        schema_bytes: &[u8],
+        case: &HeldCase,
+        expected: &HeldAnswer,
+        which: &str,
+    ) -> Asked {
+        let name = format!("{} as {} ({which})", case.query, case.posted_as);
+        let mut differ = Vec::new();
+        let mut differs = |what: &str, got: String| {
+            differ.push(format!("{name}: {what}: {got}; the file: {}", expected.json))
+        };
+        let schema = psio::graphql::GqlSchema::from_bytes(schema_bytes).expect("a schema");
+        let handlers = psibase::schema_handlers();
+        let none = psio::graphql::Variables::new();
+
+        // The text, posted as its sender posts it.
+        let (status, json) = posted(chain, case, "");
+        if (status, &json) != (200, &expected.json) {
+            differs("/graphql", format!("status {status}, {json}"));
+        }
+
+        let compiled = node_compiles(chain, schema_bytes, case);
+        assert!(!compiled.no_schema, "{name}: the node's compiler read no schema");
+        if psio::graphql::is_introspection(&case.query) {
+            // A question about the schema: answered from the schema, by
+            // the node's compiler and by psio's, and nothing is posted.
+            let said = compiled.reply.as_ref().map(|reply| {
+                serde_json::from_slice(&reply.body).unwrap_or(serde_json::Value::Null)
+            });
+            if said.as_ref() != Some(&expected.json) || !compiled.request.is_empty() {
+                differs(
+                    "the node's compiler, of a question about the schema",
+                    format!("{said:?}, a request of {} bytes", compiled.request.len()),
+                );
+            }
+            let own = psio::graphql::introspect(&schema, &case.query, &none);
+            if serde_json::from_str::<serde_json::Value>(&own).ok().as_ref() != Some(&expected.json)
+            {
+                differs("psio's answer from the schema", own);
+            }
+            return Asked {
+                request: None,
+                answer: None,
+                differ,
+            };
+        }
+
+        if let Some(reply) = &compiled.reply {
+            differs(
+                "the node's compiler did not compile it",
+                String::from_utf8_lossy(&reply.body).into_owned(),
+            );
+            return Asked {
+                request: None,
+                answer: None,
+                differ,
+            };
+        }
+        // The same request from the other compiler of the tree.
+        let query =
+            psio::graphql::Query::new(&schema, &case.query, None, &none, Some(&handlers))
+                .unwrap_or_else(|error| panic!("{name}: psio's compiler: {error}"));
+        let own = psio::graphql::service::request(&query)
+            .unwrap_or_else(|error| panic!("{name}: psio's request: {error}"));
+        if own != compiled.request {
+            differs(
+                "psio's compiler makes another request than the node's",
+                format!("{} and {}", hex(&own), hex(&compiled.request)),
+            );
+        }
+
+        // The request, posted; and its answer, read back.
+        let reply = pql_door(chain, &compiled.request, "");
+        if (reply.status, reply.contentType.as_str()) != (200, "application/octet-stream") {
+            differs(
+                "/pql",
+                format!("status {}, {}", reply.status, reply.contentType),
+            );
+        }
+        match query.response_json_as(&schema, Some(&handlers), &reply.body, true) {
+            Ok(read) => {
+                if serde_json::from_str::<serde_json::Value>(&read).ok().as_ref()
+                    != Some(&expected.json)
+                {
+                    differs("the answer of /pql, read", read);
+                }
+            }
+            Err(error) => differs("the answer of /pql cannot be read", error),
+        }
+        Asked {
+            request: Some(compiled.request),
+            answer: Some(reply.body),
+            differ,
+        }
+    }
+
+    /// EVERY TEXT THAT IS SENT TO THIS SERVICE'S QUERIES IS ANSWERED AS
+    /// THE FILE SAYS, with no name, no logo and no profile set and with
+    /// all three set: the whole answer of `/graphql`, which the node
+    /// gives by compiling the text against the schema this service
+    /// publishes; the request the node's compiler makes, byte for byte,
+    /// which is also the request psio's compiler makes; and the answer of
+    /// `/pql` to it, byte for byte, which reads back as the same JSON.
+    /// Every case is asked before anything is judged, and all that differ
+    /// are said together; what the answers SAY is judged before any byte
+    /// is compared or written.
     ///
     /// Faults it catches: a field renamed, retyped or gone; a field that
     /// answers a null where it answered a value, or a value where it
     /// answered a null; a text that is refused; a way of posting (the
-    /// text as the body, or in a JSON object) that is no longer read.
+    /// text as the body, or in a JSON object) that is no longer read; a
+    /// request or an answer changed by one byte (a field moved in the
+    /// root, a type widened); the two compilers of the tree apart.
     #[psibase::test_case(packages("Branding", "Merkle", "Ipfs"))]
     fn every_text_sent_to_the_queries_is_answered_as_the_file_says(
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
-        let held = held();
+        let mut held = held();
         assert!(!held.cases.is_empty(), "{HELD_QUERIES} has no case");
-        let mut differ = Vec::new();
-        let mut ask_all = |chain: &psibase::Chain, which: &str| {
-            for case in &held.cases {
-                let expected = if which == "unset" {
-                    &case.unset
-                } else {
-                    &case.set
-                };
-                let (status, json) = posted(chain, case, "");
-                if (status, &json) != (200, &expected.json) {
+        assert!(
+            chain
+                .kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account!("http+2")))
+                .unwrap()
+                .is_some_and(|row| row.codeHash != [0u8; 32]),
+            "this test needs the node's compiler of query text (http+2)"
+        );
+        let schema = schema_door(&chain, "");
+        assert_eq!(schema.status, 200, "GET /pql-schema");
+
+        let unset: Vec<Asked> = held
+            .cases
+            .iter()
+            .map(|case| ask(&chain, &schema.body, case, &case.unset, "unset"))
+            .collect();
+        set_the_three(&chain, &held.chain)?;
+        let set: Vec<Asked> = held
+            .cases
+            .iter()
+            .map(|case| ask(&chain, &schema.body, case, &case.set, "set"))
+            .collect();
+
+        // What the answers say.
+        let mut differ: Vec<String> = Vec::new();
+        for (case, (unset, set)) in held.cases.iter().zip(unset.iter().zip(&set)) {
+            differ.extend(unset.differ.iter().cloned());
+            differ.extend(set.differ.iter().cloned());
+            // A request is made of the text and the schema, and of nothing on the chain.
+            if unset.request != set.request {
+                differ.push(format!("{}: two requests for one text", case.query));
+            }
+        }
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+
+        // The bytes.
+        let bytes = |of: &Option<Vec<u8>>| of.as_deref().map(hex_lines);
+        if writing() {
+            for (case, (unset, set)) in held.cases.iter_mut().zip(unset.iter().zip(&set)) {
+                case.request = bytes(&unset.request);
+                case.unset.answer = bytes(&unset.answer);
+                case.set.answer = bytes(&set.answer);
+            }
+            let mut text = serde_json::to_string_pretty(&held).unwrap();
+            text.push('\n');
+            std::fs::write(HELD_QUERIES, text).unwrap();
+            panic!("PSIO_WRITE_FIXTURES=1: wrote {HELD_QUERIES}; run again without it to compare");
+        }
+        for (case, (unset, set)) in held.cases.iter().zip(unset.iter().zip(&set)) {
+            for (what, file, made) in [
+                ("request", &case.request, bytes(&unset.request)),
+                ("unset.answer", &case.unset.answer, bytes(&unset.answer)),
+                ("set.answer", &case.set.answer, bytes(&set.answer)),
+            ] {
+                if *file != made {
                     differ.push(format!(
-                        "{} as {} ({which}): status {status}, {json}; the file: {}",
-                        case.query, case.posted_as, expected.json
+                        "{} as {}: {what}: {made:?}; the file: {file:?}",
+                        case.query, case.posted_as
                     ));
                 }
             }
-        };
-        ask_all(&chain, "unset");
-        set_the_three(&chain, &held.chain)?;
-        ask_all(&chain, "set");
-        assert!(differ.is_empty(), "{}", differ.join("\n"));
+        }
+        assert!(
+            differ.is_empty(),
+            "{}\n(a run with PSIO_WRITE_FIXTURES=1 writes the bytes into the file)",
+            differ.join("\n")
+        );
         Ok(())
     }
 
@@ -616,7 +953,6 @@ mod tests {
         // (The tester's requests are for hosts under psibase.io.)
         let proof: k256::ecdsa::Signature =
             key.sign(format!("psibase guest login\npsibase.io\n{exp}").as_bytes());
-        let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
         let reply = chain
             .post(
                 account!("transact"),
@@ -705,6 +1041,50 @@ mod tests {
             &guest,
         )?;
         assert_eq!(other.status, 401, "a path a guest is refused");
+        Ok(())
+    }
+
+    /// A GUEST IS ANSWERED THE SCHEMA AND A PREPARED QUERY of this service
+    /// on a node that makes visitors sign in. Somebody who has not chosen
+    /// an account yet is shown the network's name, and the host in the
+    /// browser asks it as a prepared query (`{ networkName }`): the schema
+    /// first, then the request. Nobody (no session at all) is refused
+    /// both, as at every other address.
+    ///
+    /// Faults it catches: `/pql-schema` or `/pql` of this service refused
+    /// to a guest (no name before a sign-in); either answered to nobody.
+    #[psibase::test_case(packages("Branding"))]
+    fn a_guest_is_answered_the_schema_and_a_prepared_query(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let held = held();
+        let case = held
+            .cases
+            .iter()
+            .find(|c| c.query == "{ networkName }" && c.posted_as == "application/graphql")
+            .expect("the case of the host's own question");
+        let request = unhex(&case.request.as_ref().expect("its request").concat());
+        let answer = case.unset.answer.as_ref().expect("its answer").concat();
+        let file = std::fs::read(HELD_SCHEMA).unwrap_or_else(|e| panic!("{HELD_SCHEMA}: {e}"));
+        visitors_must_sign_in(&chain);
+        let guest = guest_token(&chain);
+
+        let schema = schema_door(&chain, &guest);
+        assert_eq!(schema.status, 200, "the schema, to a guest");
+        assert!(schema.body == file, "a guest is answered the schema of the file");
+        let reply = pql_door(&chain, &request, &guest);
+        assert_eq!(
+            (reply.status, hex(&reply.body)),
+            (200, answer),
+            "the prepared query, to a guest"
+        );
+
+        assert_eq!(schema_door(&chain, "").status, 401, "the schema, to nobody");
+        assert_eq!(
+            pql_door(&chain, &request, "").status,
+            401,
+            "the prepared query, to nobody"
+        );
         Ok(())
     }
 }
