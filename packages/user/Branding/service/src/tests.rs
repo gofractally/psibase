@@ -581,14 +581,27 @@ mod tests {
             .collect()
     }
 
-    /// `POST /pql` of this service as `token` (none: as nobody).
-    fn pql_door(chain: &psibase::Chain, request: &[u8], token: &str) -> HttpReply {
+    /// The content type the node posts a compiled request with, to the
+    /// `/pql` of the service whose text it compiled (the http service).
+    const AS_THE_NODE: &str = "application/octet-stream";
+    /// The content type the host in the browser posts one with (its
+    /// `PQL`, Supervisor/ui/src/host/door.ts).
+    const AS_THE_BROWSER_HOST: &str = "application/x-pql";
+
+    /// `POST /pql` of this service, with the content type `posted_as`,
+    /// as `token` (none: as nobody).
+    fn pql_door(
+        chain: &psibase::Chain,
+        request: &[u8],
+        posted_as: &str,
+        token: &str,
+    ) -> HttpReply {
         chain
             .post_auth(
                 Wrapper::SERVICE,
                 "/pql",
                 HttpBody {
-                    contentType: "application/octet-stream".into(),
+                    contentType: posted_as.into(),
                     body: request.to_vec().into(),
                 },
                 token,
@@ -819,11 +832,19 @@ mod tests {
         }
 
         // The request, posted; and its answer, read back.
-        let reply = pql_door(chain, &compiled.request, "");
+        let reply = pql_door(chain, &compiled.request, AS_THE_NODE, "");
         if (reply.status, reply.contentType.as_str()) != (200, "application/octet-stream") {
             differs(
                 "/pql",
                 format!("status {}, {}", reply.status, reply.contentType),
+            );
+        }
+        // Whoever posts it: the host in the browser names another type.
+        let again = pql_door(chain, &compiled.request, AS_THE_BROWSER_HOST, "");
+        if (again.status, &again.body) != (reply.status, &reply.body) {
+            differs(
+                "/pql, posted as the host in the browser posts it",
+                format!("status {}, {}", again.status, hex(&again.body)),
             );
         }
         match query.response_json_as(&schema, Some(&handlers), &reply.body, true) {
@@ -1087,7 +1108,7 @@ mod tests {
             ["*"],
             "the schema, to a guest's page"
         );
-        let reply = pql_door(&chain, &request, &guest);
+        let reply = pql_door(&chain, &request, AS_THE_BROWSER_HOST, &guest);
         assert_eq!(
             (reply.status, hex(&reply.body)),
             (200, answer),
@@ -1101,7 +1122,7 @@ mod tests {
 
         assert_eq!(schema_door(&chain, "").status, 401, "the schema, to nobody");
         assert_eq!(
-            pql_door(&chain, &request, "").status,
+            pql_door(&chain, &request, AS_THE_BROWSER_HOST, "").status,
             401,
             "the prepared query, to nobody"
         );
