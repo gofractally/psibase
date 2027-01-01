@@ -605,7 +605,7 @@ describe("THE OWNERS OF ACCOUNT AND SIGN-IN ACTIONS (accounts, auth-sig, profile
     type Standing = { there: boolean; producers: boolean };
     const SPOKEN_FOR: Standing = { there: true, producers: true };
     /** The apps the chain says the producers speak for, of the names Home asks about: the network's starting grid. */
-    const GRID = ["tokens", "bridge", "relay", "ipfs", "profiles", "vserver", "accounts", "auth-sig", "producers"];
+    const GRID = ["tokens", "bridge", "relay", "ipfs", "profiles", "accounts", "auth-sig", "producers"];
     /**
      * The rows drawn for a show of `owners`, one stored action each, on an account and a network as stated. `own`: the
      * account's own list (none: it never added or removed an app, and has the starting grid). `store`: the apps the
