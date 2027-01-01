@@ -4,6 +4,7 @@
 // that user: one set of plugins, one event socket. See remote.ts.
 import { loadBroker, makeDeps } from "./deps";
 import { ClientHost } from "./host";
+import { hostNumber } from "./host-number";
 import { APP_PLACEHOLDER, type FromHost, type ToHost, serveHost, transferOf } from "./remote";
 import { workerProofs } from "./signed-page";
 import { setProofsPage } from "./signed-proofs";
@@ -26,8 +27,8 @@ const connect = serveHost(
             ...(hello.told ? { told: hello.told } : {}),
             token: services.token,
             chain: hello.chain,
-            // Told apart from every host a page may have talked to before.
-            session: Date.now(),
+            // Told apart from every host a page may have talked to before: not by the clock (./host-number.ts).
+            session: hostNumber(),
             sibling,
             submit: services.submit,
             refused: services.refused,

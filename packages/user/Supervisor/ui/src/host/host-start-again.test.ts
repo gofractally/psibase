@@ -76,9 +76,10 @@ const made = (o: { brokerFails?: unknown[]; pluginFails?: unknown[]; room?: "non
         clearTimeout: () => undefined,
         log: (line: string) => void log.push(line),
     } as unknown as HostDeps);
-    const page = (app: string) => {
+    /** A page of `app`; with `shows`, the channel of a frame that shows one stored action of it, as the dock names it on this host. */
+    const page = (app: string, shows: Partial<Channel> = {}) => {
         const said: Payload[] = [];
-        const channel: Channel = channelOf({ app, send: (payload) => void said.push(payload) });
+        const channel: Channel = channelOf({ app, ...shows, send: (payload) => void said.push(payload) });
         const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
         const replies = () => said.flatMap((p) => (p.kind === "reply" ? [p.ok ? "ok" : `${p.code}: ${p.message}`] : []));
         /** Everything the page was told, in order: its states, the replies to its calls, its live queries' answers and ends. */
@@ -114,6 +115,16 @@ describe("the host's own start failed", () => {
         expect(h.n.brokerStarts).toBe(2);
         // (The start went; the node then says this app has no plugin. With one there the page would be live.)
         expect(shop.states().slice(2)).toEqual(["starting", "stale: shop has no client plugin"]);
+    });
+
+    it("A CHANNEL THAT SHOWS ONE STORED ACTION is told why as a page is, and what came of the start that its next ask begins", async () => {
+        const h = made({ brokerFails: [new Error("the broker could not be started")] });
+        const shows = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+        h.host.attach(shows.channel);
+        await turns();
+        h.host.live(shows.channel, 1, new Uint8Array([1]));
+        await turns();
+        expect(shows.states()).toEqual(["starting", "stale: the broker could not be started", "starting", "stale: shop has no client plugin"]);
     });
 
     it("a CALL after it starts anew as well, and is answered from the new start, not with the old failure's words", async () => {

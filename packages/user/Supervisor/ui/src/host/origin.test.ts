@@ -109,6 +109,13 @@ describe("an app's page shown by the dock", () => {
         expect(underDock(["https://evil.example", DOCK], ME)).toBe(false);
         expect(underDock([DOCK, DOCK], ME)).toBe(false);
     });
+    // THE DOCUMENT OF A FRAME THAT SHOWS ONE STORED ACTION stands under a frame of the dock's own origin, below the
+    // dock's top page (common-lib dock.ts `framedByDock` takes the dock's origin twice for it). A supervisor frame
+    // inside that document counts THREE ancestors, and that count is what keeps the document from a host channel
+    // of its own: this case is red for whoever loosens it.
+    it("is not: the document of a frame that shows one stored action, whose three ancestors are its own app's and, above it, the dock's twice", () => {
+        expect(underDock([APP, DOCK, DOCK], ME)).toBe(false);
+    });
     it("is not, where the browser lists no ancestors", () => {
         expect(underDock(undefined, ME)).toBe(false);
         expect(underDock([], ME)).toBe(false);

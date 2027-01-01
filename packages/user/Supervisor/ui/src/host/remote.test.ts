@@ -671,20 +671,73 @@ describe("a channel that shows one stored action (host.ts `Channel.ticket`): the
         for (const more of [...said, { shell: "home", page: true }]) frame.host.attach(channelOf({ app: "shop", send: () => undefined, ...more }));
         // (Until the host behind the port is made and has the page, which was attached last: waited for, not timed.)
         await vi.waitFor(() => expect(s.made() && s.fake().attached.some((c) => c.page === true)).toBe(true));
-        return s.fake().attached.map((c) => ({ app: c.app, shell: c.shell, page: c.page, ticket: c.ticket }));
+        return s.fake().attached.map((c) => ({ app: c.app, shell: c.shell, page: c.page, ticket: c.ticket, session: c.session }));
     };
-    const carried = { app: "shop", shell: "home", page: true, ticket: undefined };
-    it("with the dock's mark, the host's channel has the ticket's number, whole, and is no page", async () => {
-        expect(await attached([{ shell: "home", ticket: 7n }, { shell: "home", ticket: 18446744073709551615n }])).toEqual([
-            { app: "shop", shell: "home", page: undefined, ticket: 7n },
-            { app: "shop", shell: "home", page: undefined, ticket: 18446744073709551615n },
+    const carried = { app: "shop", shell: "home", page: true, ticket: undefined, session: undefined };
+    it("with the dock's mark, the host's channel has the ticket's number, whole, and the number of the host the ticket was said on, and is no page", async () => {
+        expect(await attached([{ shell: "home", ticket: 7n, session: 31 }, { shell: "home", ticket: 18446744073709551615n, session: Number.MAX_SAFE_INTEGER }])).toEqual([
+            { app: "shop", shell: "home", page: undefined, ticket: 7n, session: 31 },
+            { app: "shop", shell: "home", page: undefined, ticket: 18446744073709551615n, session: Number.MAX_SAFE_INTEGER },
             carried,
         ]);
     });
     it("without the dock's mark, or with a number that is no ticket's, NO CHANNEL IS MADE: not one that shows, and not a page's", async () => {
-        expect(await attached([{ ticket: 7n }, { shell: "home", ticket: 0n }, { shell: "home", ticket: 18446744073709551616n }])).toEqual([carried]);
+        expect(await attached([{ ticket: 7n, session: 31 }, { shell: "home", ticket: 0n, session: 31 }, { shell: "home", ticket: 18446744073709551616n, session: 31 }])).toEqual([carried]);
     });
     it("with a page's mark beside the ticket, NO CHANNEL IS MADE either, with the dock's mark or without it: not one that shows, and not a page's", async () => {
-        expect(await attached([{ shell: "home", page: true, ticket: 7n }, { page: true, ticket: 7n }])).toEqual([carried]);
+        expect(await attached([{ shell: "home", page: true, ticket: 7n, session: 31 }, { page: true, ticket: 7n, session: 31 }])).toEqual([carried]);
+    });
+    it("with a ticket and NO SESSION, or with what is no host's number, NO CHANNEL IS MADE either: not one that shows, and not a page's", async () => {
+        expect(await attached([undefined, 0, -3, 1.5, 2 ** 53, "31"].map((session) => ({ shell: "home", ticket: 7n, session: session as number | undefined })))).toEqual([carried]);
+    });
+
+    it("A HOST MADE WHILE SUCH A CHANNEL IS HERE IS NOT GIVEN IT: the session ended, somebody signed in again, and the host made then has the pages and not the channel that shows, which is told that its session ended", async () => {
+        const s = setup();
+        const a = s.frame(hello("alice", "lock-a", "c", "retired"), undefined, async () => "retired");
+        const [page, shows] = [s.page("shop"), s.page("shop")];
+        const showing = { ...shows.channel, shell: "home", ticket: 7n, session: 31 };
+        a.host.attach({ ...page.channel, shell: "home", page: true });
+        a.host.attach(showing);
+        await turns();
+        const first = s.fake().attached.map((c) => c.ticket);
+        // (The node refuses the token and the key store has no other: the session is over, and every channel is told.)
+        s.fake().services.refused();
+        await turns();
+        s.tick(3000);
+        await turns();
+        // Somebody signed in again in another tab: a host is made again.
+        s.frame(hello("alice", "lock-c", "c", "fresh"));
+        await turns();
+        const reasons = (got: Payload[]) => got.flatMap((p) => (p.kind === "state" ? [p.state.reason.replace(/^(signed-out): .*/, "$1")] : []));
+        expect([s.made(), first, s.fake().attached.map((c) => ({ page: c.page, ticket: c.ticket })), reasons(page.got), reasons(shows.got)]).toEqual([
+            2,
+            [undefined, 7n],
+            [{ page: true, ticket: undefined }],
+            ["signed-out"],
+            ["signed-out", "the session ended"],
+        ]);
+        expect(shows.got[shows.got.length - 1]).toEqual({ kind: "state", state: { status: "stale", reason: "the session ended", user: "", service: "shop", session: 0 } });
+    });
+
+    it("SUCH A CHANNEL THAT IS STILL HERE WHEN A SECOND HOST IS MADE is told NOTHING AFTER ITS SESSION ENDED: not `signed-out` when the session is over again (the page beside it is), and nothing when the next host is made", async () => {
+        const s = setup();
+        const a = s.frame(hello("alice", "lock-a", "c", "retired"), undefined, async () => "retired");
+        const [page, shows] = [s.page("shop"), s.page("shop")];
+        a.host.attach({ ...page.channel, shell: "home", page: true });
+        a.host.attach({ ...shows.channel, shell: "home", ticket: 7n, session: 31 });
+        await turns();
+        // Twice over: the node refuses the token, no frame has another, the session is over; then somebody signs in again and a host is made.
+        for (const [lock, token] of [["lock-c", "fresh"], ["lock-d", "newer"]]) {
+            s.tick(5000);
+            s.fake().services.refused();
+            await turns();
+            s.tick(3000);
+            await turns();
+            s.frame(hello("alice", lock, "c", token));
+            await turns();
+        }
+        /** EVERYTHING a channel was sent, in turn: a state by its reason, anything else by its kind. */
+        const sent = (got: Payload[]) => got.map((p) => (p.kind === "state" ? p.state.reason.replace(/^(signed-out): .*/, "$1") : p.kind));
+        expect([s.made(), sent(shows.got), sent(page.got)]).toEqual([3, ["signed-out", "the session ended"], ["signed-out", "signed-out"]]);
     });
 });
