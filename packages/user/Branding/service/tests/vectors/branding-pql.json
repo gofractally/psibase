@@ -11,6 +11,8 @@
     "compiles the text against the schema the service publishes (the file schema.bin of the",
     "package, packages/user/Branding), posts the compiled request to the service's /pql and",
     "writes the service's answer as JSON.",
+    "The answer's type is application/json; asked at the service's own host it may be read by a",
+    "page of any origin (Access-Control-Allow-Origin: *).",
     "`request` is that compiled request, the whole body posted to /pql; `answer` is the whole",
     "answer of /pql to it. Both are in hex, 32 bytes to a line: the value is the lines joined.",
     "Null: the text asks about the schema, which the node answers from the schema, and the",

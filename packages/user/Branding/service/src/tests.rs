@@ -554,14 +554,33 @@ mod tests {
         }
     }
 
-    /// The case's text posted to `/graphql` as `token` (none: as nobody):
-    /// the status, and the body where it is JSON.
-    fn posted(chain: &psibase::Chain, case: &HeldCase, token: &str) -> (u16, serde_json::Value) {
-        let reply = chain
+    /// The case's text posted to `/graphql` of this service's own host as
+    /// `token` (none: as nobody): the whole answer.
+    fn posted(chain: &psibase::Chain, case: &HeldCase, token: &str) -> HttpReply {
+        chain
             .post_auth(Wrapper::SERVICE, "/graphql", body_of(case), token)
-            .unwrap_or_else(|error| panic!("{}: {error}", case.query));
-        let body = serde_json::from_slice(&reply.body).unwrap_or(serde_json::Value::Null);
-        (reply.status, body)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.query))
+    }
+
+    /// `body` posted to this service's `/graphql` through another app's
+    /// own host, as a page of that app posts it (a page may ask no other
+    /// app's host itself).
+    fn through_another_app(chain: &psibase::Chain, body: HttpBody) -> HttpReply {
+        chain
+            .http(&HttpRequest {
+                host: "accounts.psibase.io".into(),
+                method: "POST".into(),
+                target: format!("/proxy/{}/graphql", Wrapper::SERVICE).into(),
+                contentType: body.contentType,
+                body: body.body,
+                headers: Vec::new(),
+            })
+            .unwrap_or_else(|error| panic!("through another app's host: {error}"))
+    }
+
+    /// An answer's body where it is JSON (null where it is not).
+    fn json_of(reply: &HttpReply) -> serde_json::Value {
+        serde_json::from_slice(&reply.body).unwrap_or(serde_json::Value::Null)
     }
 
     /// `GET /pql-schema` of this service as `token` (none: as nobody).
@@ -757,7 +776,8 @@ mod tests {
     }
 
     /// One case on one chain, every way it is answered: the text posted to
-    /// `/graphql`, at this service's host and through another app's; the
+    /// `/graphql`, at this service's host and through another app's, with
+    /// the answer's type and who may read it from another origin; the
     /// text compiled by the node's compiler and by the compiler a
     /// terminal's host has (psio's, in Rust); the compiled request posted
     /// to `/pql`, and its answer read back as JSON.
@@ -770,38 +790,46 @@ mod tests {
     ) -> Asked {
         let name = format!("{} as {} ({which})", case.query, case.posted_as);
         let mut differ = Vec::new();
-        let mut differs = |what: &str, got: String| {
-            differ.push(format!("{name}: {what}: {got}; the file: {}", expected.json))
-        };
         let schema = psio::graphql::GqlSchema::from_bytes(schema_bytes).expect("a schema");
         let handlers = psibase::schema_handlers();
         let none = psio::graphql::Variables::new();
 
-        // The text, posted as its sender posts it.
-        let (status, json) = posted(chain, case, "");
-        if (status, &json) != (200, &expected.json) {
-            differs("/graphql", format!("status {status}, {json}"));
+        // The text, posted as its sender posts it: at this service's own
+        // host, and through another app's.
+        let direct = posted(chain, case, "");
+        let through = through_another_app(chain, body_of(case));
+        let asked = [
+            ("/graphql", &direct),
+            ("/graphql through another app's host", &through),
+        ];
+        // Who may read the answer, and its type. A page of another origin
+        // asks at this service's host (the supervisor's frame asks the
+        // network's name from its own), and a browser hands it the answer
+        // only where the answer allows its origin. Through its own app's
+        // host a page asks its own origin, and only the type is held.
+        if allowed_origins(&direct) != ["*"] {
+            differ.push(format!(
+                "{name}: /graphql: the origins whose pages may read the answer are {:?}; \
+                 they must be every origin (`*`)",
+                allowed_origins(&direct)
+            ));
         }
-        // And through another app's own host, as a page of that app posts
-        // it (a page may ask no other app's host itself).
-        let body = body_of(case);
-        let through = chain
-            .http(&HttpRequest {
-                host: "accounts.psibase.io".into(),
-                method: "POST".into(),
-                target: format!("/proxy/{}/graphql", Wrapper::SERVICE).into(),
-                contentType: body.contentType,
-                body: body.body,
-                headers: Vec::new(),
-            })
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
-        let json: serde_json::Value =
-            serde_json::from_slice(&through.body).unwrap_or(serde_json::Value::Null);
-        if (through.status, &json) != (200, &expected.json) {
-            differs(
-                "/graphql through another app's host",
-                format!("status {}, {json}", through.status),
-            );
+        for (what, reply) in asked {
+            if reply.contentType != "application/json" {
+                differ.push(format!(
+                    "{name}: {what}: the answer's type is `{}`; it must be `application/json`",
+                    reply.contentType
+                ));
+            }
+        }
+        let mut differs = |what: &str, got: String| {
+            differ.push(format!("{name}: {what}: {got}; the file: {}", expected.json))
+        };
+        for (what, reply) in asked {
+            let json = json_of(reply);
+            if (reply.status, &json) != (200, &expected.json) {
+                differs(what, format!("status {}, {json}", reply.status));
+            }
         }
 
         let compiled = node_compiles(chain, schema_bytes, case);
@@ -892,7 +920,9 @@ mod tests {
     /// all three set: the whole answer of `/graphql`, which the node
     /// gives by compiling the text against the schema this service
     /// publishes, asked at this service's host and through another app's
-    /// host (`/proxy/`, as a page asks); the request the node's compiler
+    /// host (`/proxy/`, as a page asks), of type `application/json` both
+    /// ways, and at this service's host readable by a page of any origin
+    /// (`Access-Control-Allow-Origin: *`); the request the node's compiler
     /// makes, byte for byte, which is also the request psio's compiler
     /// makes; and the answer of `/pql` to it, byte for byte, which reads
     /// back as the same JSON.
@@ -904,9 +934,12 @@ mod tests {
     /// answers a null where it answered a value, or a value where it
     /// answered a null; a text that is refused; a way of posting (the
     /// text as the body, or in a JSON object) that is no longer read; a
-    /// text answered at this service's host and not through another's; a
-    /// request or an answer changed by one byte (a field moved in the
-    /// root, a type widened); the two compilers of the tree apart.
+    /// text answered at this service's host and not through another's; an
+    /// answer a page of another origin may not read (the header the
+    /// service gives its prepared answer, lost on the way), or of another
+    /// type than JSON; a request or an answer changed by one byte (a
+    /// field moved in the root, a type widened); the two compilers of the
+    /// tree apart.
     #[psibase::test_case(packages("Branding", "Merkle", "Ipfs"))]
     fn every_text_sent_to_the_queries_is_answered_as_the_file_says(
         chain: psibase::Chain,
@@ -1083,7 +1116,10 @@ mod tests {
         for case in gated {
             let expected = case.gated.as_ref().unwrap();
             assert_eq!(
-                (posted(&chain, case, &guest).0, posted(&chain, case, "").0),
+                (
+                    posted(&chain, case, &guest).status,
+                    posted(&chain, case, "").status
+                ),
                 (expected.guest, expected.nobody),
                 "{}: the status to a guest's token, and to no token",
                 case.query
