@@ -1912,6 +1912,42 @@ fn the_mark_of_what_is_on_its_way_stays_with_its_transfer_after_a_read() {
     assert_eq!(sent_marked(&played.screen), [2]);
 }
 
+/// BY THE NETWORK AND THE NUMBER, NOT BY THE NUMBER ALONE. A transfer to
+/// another network, with the like number, stands before the one that is
+/// marked: a read leaves the mark on its own transfer, and `t` takes
+/// that one back.
+#[test]
+fn the_mark_of_what_is_on_its_way_is_not_moved_to_a_like_number_of_another_network() {
+    let other = api::Progress {
+        to_chain: third(),
+        ..progress(1, state::SENT)
+    };
+    // (The newest first: number 1 to the other network, then numbers 1
+    // and 0 to this one.)
+    let mut played = Played {
+        sent: vec![other, progress(1, state::SENT), progress(0, state::SENT)],
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    let marked_at = |screen: &str| {
+        sent_rows(screen)
+            .iter()
+            .position(|row| row.starts_with('▸'))
+    };
+    played.key("o");
+    assert_eq!(sent_numbers(&played.screen), [1, 1, 0]);
+    played.key("Down");
+    assert_eq!(marked_at(&played.screen), Some(1));
+    played.key("r");
+    assert_eq!(marked_at(&played.screen), Some(1), "{}", played.screen);
+    played.key("t");
+    assert_eq!(
+        played.asked(),
+        [said("take_back", &format!("{}|1", there()))]
+    );
+    assert_eq!(marked_at(&played.screen), Some(1), "{}", played.screen);
+}
+
 /// A TRANSFER THAT `m` BROUGHT is past the first page. After a read,
 /// which shows the newest twenty again, NOTHING IS MARKED: not the
 /// twentieth row, where a mark held to its number would stand. `t`
