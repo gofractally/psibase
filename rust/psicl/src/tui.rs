@@ -134,6 +134,10 @@ impl Seat {
     }
 }
 
+/// THE MOST REQUESTS ONE TERMINAL REMEMBERS AS LEFT UNDECIDED
+/// ([`App::left`]): where one more is left, the oldest is forgotten.
+const LEFT_MOST: usize = 64;
+
 /// psicl on the terminal: the apps that are open (their plugins and views
 /// all live), the one in front, and psicl's own frame around it. With no
 /// app in front it shows its home: the apps there are, and who could sign
@@ -189,9 +193,15 @@ pub struct App {
     /// decision about its app's data that another app's call needs; and
     /// what was in front before.
     presenting: Option<(psibase_broker::Presentation, Option<String>)>,
-    /// Requests whose presentation the user left undecided: not brought
-    /// up again in this run (they wait in their app).
-    left: std::collections::HashSet<(String, String)>,
+    /// Requests whose presentation the user left undecided, the oldest
+    /// first: not brought up again in this run (they wait in their app).
+    /// AT MOST [`LEFT_MOST`] ARE REMEMBERED. When one more is left the
+    /// oldest is forgotten, and a forgotten one that its plugin presents
+    /// again is shown again, as one this terminal never saw. What is
+    /// remembered here comes from a plugin: it names the requests, and
+    /// one is left each time another takes its place, with no key of the
+    /// person's. So it has a most.
+    left: std::collections::VecDeque<(String, String)>,
     /// THIS TERMINAL IS TAKING ITS PRESENTATIONS: the part of
     /// [`App::settle`] that shows them runs. A SETTLE THAT IS MADE
     /// MEANWHILE TAKES NONE, and bringing a view to the front makes one
@@ -290,7 +300,7 @@ impl App {
             told: std::collections::VecDeque::new(),
             sent: false,
             presenting: None,
-            left: std::collections::HashSet::new(),
+            left: std::collections::VecDeque::new(),
             taking: false,
             network: network.to_string(),
             size,
@@ -867,8 +877,13 @@ impl App {
     fn leave_presentation(&mut self, driver: &mut Driver) {
         if let Some((presentation, back)) = self.presenting.take() {
             self.front = back;
+            // (Remembered as left, the newest last; the oldest is
+            // forgotten where that makes one more than the most.)
             self.left
-                .insert((presentation.app.clone(), presentation.request.clone()));
+                .push_back((presentation.app.clone(), presentation.request.clone()));
+            while self.left.len() > LEFT_MOST {
+                self.left.pop_front();
+            }
             driver
                 .broker
                 .presentation_undecided(&presentation.app, &presentation.request);
@@ -3647,7 +3662,9 @@ mod tests {
     /// ITS PLUGIN, played here, has the app's view presented for each
     /// decision it is asked for (`decide`), each time for a request it
     /// did not name before (`r1`, `r2`, ...), while it serves the view's
-    /// asking. With the driver: the home and the screen.
+    /// asking; asked for one BY ITS NAME, it has the view presented for
+    /// that request, again where it was presented before. With the
+    /// driver: the home and the screen.
     fn at_a_view_whose_plugin_presents(
         name: &str,
         view: Box<dyn psibase_broker::ModuleIo>,
@@ -3661,7 +3678,9 @@ mod tests {
                 return vec![];
             }
             number += 1;
-            let arguments = ("decide".to_string(), format!("r{number}"));
+            let named = psio::from_pssz::<(String,)>(&heard.body).ok();
+            let request = named.map_or_else(|| format!("r{number}"), |(named,)| named);
+            let arguments = ("decide".to_string(), request);
             vec![to_the_host(
                 instance,
                 Some(heard.request),
@@ -3765,6 +3784,8 @@ mod tests {
     /// app's brings the next one with it. THE VIEW HAS AN END OF ITS OWN:
     /// it asks `most` times and no more, so that a turn of the terminal
     /// in which every one of them is shown ends too, and says so.
+    /// (POKED WITH A REQUEST'S NAME, it asks for that one's decision
+    /// once more, whatever it asked before.)
     struct AsksAtItsSize {
         most: u64,
         asked: u64,
@@ -3785,6 +3806,17 @@ mod tests {
                         request: self.asked,
                         to: ASKS.to_string(),
                         method: "decide".to_string(),
+                        ..Default::default()
+                    }])
+                }
+                (None, "poke") => {
+                    self.asked += 1;
+                    Ok(vec![psibase_client_plugin::envelope::Envelope {
+                        instance: envelope.instance,
+                        request: self.asked,
+                        to: ASKS.to_string(),
+                        method: "decide".to_string(),
+                        body: envelope.body.clone(),
                         ..Default::default()
                     }])
                 }
@@ -3850,6 +3882,65 @@ mod tests {
         assert_eq!(
             (first, turns, told.get(), left.join(" ").as_str(), shown),
             ((1, true), most, most, "r1 r2 r3", Some("r4"))
+        );
+    }
+
+    /// A TERMINAL REMEMBERS AT MOST [`LEFT_MOST`] REQUESTS AS LEFT
+    /// UNDECIDED, THE NEWEST, AND A FORGOTTEN ONE THAT ITS PLUGIN PRESENTS
+    /// AGAIN IS SHOWN AGAIN. The view of the case above with a larger end
+    /// of its own: two more presentations are left than a terminal
+    /// remembers, each because the next took its place, with no key of
+    /// the person's. The terminal holds [`LEFT_MOST`] of them, the oldest
+    /// first, and the two oldest of all are not among them. Then the
+    /// view asks for the decision of the oldest by its name, its plugin
+    /// presents that request again, and it is shown: the view is told to
+    /// present once more.
+    ///
+    /// FAULTS CAUGHT: no most (the terminal holds every one that was
+    /// left); the newest forgotten in place of the oldest (it holds the
+    /// first ones). With each the oldest is not shown again.
+    #[tokio::test]
+    async fn a_terminal_remembers_only_so_many_requests_as_left_and_shows_a_forgotten_one_again() {
+        let most = LEFT_MOST as u64 + 3;
+        let told = std::rc::Rc::new(std::cell::Cell::new(0));
+        let view = AsksAtItsSize {
+            most,
+            asked: 0,
+            told: told.clone(),
+        };
+        let (mut driver, _home, mut app) =
+            at_a_view_whose_plugin_presents("tui-left-most", Box::new(view));
+        // EVERY ONE BUT THE LAST IS LEFT, a turn at a time: two more than the most.
+        app.resize(&mut driver, (101, 24));
+        let mut turns = 1;
+        while app.presentation_queued(&driver) && turns < 2 * most {
+            steps(&mut app, &mut driver).await;
+            turns += 1;
+        }
+        let held: Vec<String> = app.left.iter().map(|(_, left)| left.clone()).collect();
+        let newest: Vec<String> = (most - LEFT_MOST as u64..most)
+            .map(|number| format!("r{number}"))
+            .collect();
+        let remembered = (
+            held == newest,
+            held.len(),
+            held.first().cloned().unwrap_or_default(),
+            held.last().cloned().unwrap_or_default(),
+        );
+        // THE OLDEST IS PRESENTED AGAIN BY ITS PLUGIN: the view asks for it by its name.
+        driver.tell_view(1, ASKS, "poke", psio::to_pssz(&("r1".to_string(),)));
+        app.settle(&mut driver);
+        let shown = app
+            .presenting
+            .as_ref()
+            .map(|(shown, _)| shown.request.as_str());
+        assert_eq!(
+            (remembered, told.get(), shown),
+            (
+                (true, LEFT_MOST, "r3".to_string(), format!("r{}", most - 1)),
+                most + 1,
+                Some("r1")
+            )
         );
     }
 
