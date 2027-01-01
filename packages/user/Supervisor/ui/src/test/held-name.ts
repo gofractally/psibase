@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 
 /** One answer of the file's case: the GraphQL answer, and the whole answer of the pql door in hex lines. */
 type Side = { json: { data: { networkName: string } }; answer: string[] };
-type Case = { query: string; as: string; request: string[]; unset: Side; set: Side };
+type Case = { query: string; as: string; request: string[]; unset: Side; set: Side; gated: { guest: number; nobody: number } };
 
 /** The text this package prepares, and how the file's case posts it. */
 const TEXT = "query { networkName }";
@@ -24,5 +24,8 @@ const bytesOf = (lines: string[]) => Uint8Array.from(lines.join("").match(/../g)
 /** One side as a test takes it: the name the file states, and the bytes of the service's answer (a copy each time). */
 const side = ({ json, answer }: Side) => ({ name: json.data.networkName, json, answer: () => bytesOf(answer) });
 
-/** The held case: the request in hex, and the two answers. */
-export const heldName = { request: found.request.join(""), unset: side(found.unset), set: side(found.set) };
+/**
+ * The held case: the request in hex, the two answers, and `gated`: the status the file states the node answers with
+ * where it makes visitors sign in, to a guest's token and to no token at all.
+ */
+export const heldName = { request: found.request.join(""), unset: side(found.unset), set: side(found.set), gated: found.gated };

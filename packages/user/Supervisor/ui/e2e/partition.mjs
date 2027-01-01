@@ -1788,7 +1788,10 @@ const underSignIn = async (p, fn, arg) => {
         await tab.close();
     }
 };
-/** The network's name, as the node says it to somebody signed in (the sign-in page asks the same way). */
+/**
+ * The network's name, as the node says it to somebody signed in. (This is the walk's own question, in text. The
+ * sign-in page asks the same service under the same session with a prepared query at its `/pql`, and reads the status.)
+ */
 const networkName = (p) =>
     underSignIn(
         p,
