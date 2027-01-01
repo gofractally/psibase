@@ -258,3 +258,16 @@ describe("a call a plugin answers more than once (host.ts `process`)", () => {
         expect(h.asked.cancelled).toHaveLength(1);
     });
 });
+
+describe("a page's call that still waits for its plugin when the host is over (host.ts `call`)", () => {
+    it("is answered once that the session ended, when the start comes back, and the broker is asked nothing: a host that is over enters no call", async () => {
+        const h = made();
+        let start!: (there: boolean) => void;
+        const board = h.page("board", new Promise<boolean>((r) => (start = r)));
+        h.host.call(board.channel, 3, "read", "{}");
+        h.host.end();
+        start(true);
+        await turns();
+        expect([board.got, h.asked.calls]).toEqual([[{ kind: "reply", id: 3, ok: false, source: "host", code: "session-ended", message: "the session ended" }], []]);
+    });
+});
