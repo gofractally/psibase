@@ -3640,6 +3640,35 @@ mod tests {
         );
     }
 
+    /// THE NOTICE LINE SHOWS THE LAST NOTICE OF AN APP THAT IS NOT IN
+    /// FRONT, whatever the app in front said after it. bank's plugin says
+    /// `one` and `two` with one delivery; then shop's, whose view is in
+    /// front, says `mine`. The terminal's turn shows `bank: two`: of
+    /// bank's two the last, and shop's own is not shown over its view
+    /// and takes the place of nothing.
+    ///
+    /// FAULTS CAUGHT (in what the driver keeps for a terminal): an app's
+    /// first notice kept in place of its last (`bank: one`); one notice
+    /// kept in all, the newest of any app (shop's, which is in front:
+    /// the line stays empty).
+    #[test]
+    fn the_notice_line_shows_the_last_notice_of_an_app_that_is_not_in_front() {
+        use psibase_client_plugin::envelope::VIEWS;
+        let (mut driver, shops, _home, mut app, _shop, _bank) = at_two_views("tui-notice-last");
+        let banks = Fake::default();
+        assert!(driver.broker.add_plugin("bank", Box::new(banks.clone())));
+        driver.settle();
+        let text = |text: &str| psio::to_pssz(&(text.to_string(),));
+        banks.will_send(VIEWS, 0, "notice", &text("one"));
+        banks.will_send(VIEWS, 0, "notice", &text("two"));
+        driver.broker.notify("bank", "poke", vec![]);
+        driver.settle();
+        shops.will_send(VIEWS, 0, "notice", &text("mine"));
+        driver.broker.notify("shop", "poke", vec![]);
+        app.settle(&mut driver);
+        assert_eq!(app.notice, "bank: two");
+    }
+
     /// NOT UNDER A SCREEN OF THE CLIENT'S OWN, AND NOT FROM A VIEW BROUGHT UP
     /// FOR ANOTHER APP'S DECISION: a view in front, with the person's key,
     /// asks for the sign-in screen and for an app, and nothing comes of it

@@ -1979,7 +1979,9 @@ pub struct Terminal {
     /// could not renew it (the key is locked, or the node does not take
     /// the token it gave: [`renewal`]): until the terminal acts on it.
     pub sign_in_not_taken: bool,
-    /// The plugins' events since this terminal last asked: for its notice.
+    /// Of the plugins' events since this terminal last asked, what its
+    /// notice line reads: of each app its last `notice` that is a text,
+    /// the newest last ([`Terminal::hear`]). One entry an app at most.
     heard: Vec<psibase_broker::Outside>,
     /// WHAT THIS TERMINAL'S PERSON IS TOLD OF TRANSACTIONS SENT IN THE
     /// BACKGROUND ([`Driver::acted`]): one for each, the oldest first,
@@ -2046,6 +2048,26 @@ pub struct Terminal {
     /// terminal's process was started in (none: this process's), and
     /// then the one a file was last chosen in.
     pub cwd: Option<PathBuf>,
+}
+
+impl Terminal {
+    /// A plugin said an event. KEPT FOR THE TERMINAL IS WHAT IT READS OF
+    /// THE PLUGINS' EVENTS, AND NO MORE: a `notice` whose body is a text,
+    /// and of one app the last, the newest last (its notice line shows
+    /// the last one handed to it that is not of the app in front:
+    /// `tui::App::settle`). An event of another name, and a notice that
+    /// is no text, is kept nowhere: the terminal reads nothing of it.
+    /// So what a plugin says fills this list by one entry for its app,
+    /// however much it says and whether or not the terminal takes it.
+    fn hear(&mut self, event: &psibase_broker::Outside) {
+        use psibase_client_plugin::envelope::app_of;
+        if event.method != "notice" || psio::from_pssz::<(String,)>(&event.body).is_err() {
+            return;
+        }
+        let app = app_of(&event.from);
+        self.heard.retain(|kept| app_of(&kept.from) != app);
+        self.heard.push(event.clone());
+    }
 }
 
 /// NEVER `Debug`: its terminals hold passphrases (`Terminal::passphrase`,
@@ -3325,9 +3347,12 @@ impl Driver {
         }
     }
 
-    /// What came out of the broker for somebody outside it since `seat`
-    /// last asked: the plugins' events (a terminal shows a notice of an
-    /// app in the background). Every terminal hears every event.
+    /// What `seat` is to read of the plugins' events since it last
+    /// asked: of each app its last `notice` (a terminal shows a notice of
+    /// an app that is not in front), the newest last
+    /// ([`Terminal::hear`]); every terminal is kept the same. (With the
+    /// views the broker's own members, a psicl of its own: what came out
+    /// of the broker for somebody outside it, as it came.)
     pub fn heard(&mut self, seat: SeatId) -> Vec<psibase_broker::Outside> {
         match self.views {
             Some(_) => self
@@ -3362,13 +3387,14 @@ impl Driver {
             return false;
         };
         let (rest, delivered) = views.take(self.broker.take_outside());
-        // (Nobody's replies are dropped; events are every terminal's to hear.)
-        for message in rest
+        // (Nobody's replies are dropped; of the events each terminal is
+        // kept what its notice line reads: [`Terminal::hear`].)
+        for event in rest
             .into_iter()
             .filter(|message| message.in_reply_to.is_none())
         {
             for terminal in self.terminals.values_mut() {
-                terminal.heard.push(message.clone());
+                terminal.hear(&event);
             }
         }
         let (calls, routed) = views.route(&mut self.broker);
@@ -8610,22 +8636,21 @@ pub(crate) mod tests {
         );
     }
 
-    /// WHAT A TERMINAL HEARD DOES NOT GROW FROM BURST TO BURST. Every
-    /// event of a plugin's is every terminal's to hear, and is kept for
-    /// it until it takes it ([`Driver::heard`]). A terminal takes it at
-    /// each of its turns, and its turn comes after each step of the
-    /// driver (`tui::App::after`): stepped and taken so here, a terminal
-    /// is never kept more than one step said, however long the pair goes
-    /// round. AND ONE STEP SAYS LESS THAN TWO BURSTS: where its first
-    /// burst carried anything, that burst alone (so at each step of this
-    /// pair until its end); where it carried nothing, the one burst
-    /// after what the step handled.
+    /// AN EVENT THAT IS NO `notice` IS KEPT FOR NO TERMINAL, however long
+    /// a pair keeps itself going and though the terminal takes nothing
+    /// meanwhile. A terminal reads one thing of the plugins' events: an
+    /// app's `notice`, for its notice line (`tui::App::settle`). This
+    /// pair's plugin says an event of another name at each of its turns,
+    /// sixteen bursts of them: the terminal is kept none, at no step.
+    /// (What was kept here before grew by a burst's events at each step
+    /// and was the terminal's to empty; nothing grows now, so this case
+    /// no longer sees the count of a burst: that is
+    /// `a_step_whose_first_burst_left_work_carries_that_burst_alone_and_says_so`'s.)
     ///
-    /// FAULT CAUGHT: the count left out of the burst (the first step
-    /// carries the pair to its own end, and the terminal is kept all of
-    /// it at once).
+    /// FAULT CAUGHT: every event kept for every terminal, whatever its
+    /// name.
     #[tokio::test]
-    async fn what_a_terminal_heard_of_a_pair_that_goes_round_does_not_grow_from_burst_to_burst() {
+    async fn a_terminal_is_kept_nothing_of_a_pair_whose_events_are_no_notices() {
         let (mut driver, _plugin, _home) = a_driver("pair-heard", true);
         driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
         let pair = Pair::goes_round(&mut driver, 1, 16 * BURST);
@@ -8635,13 +8660,10 @@ pub(crate) mod tests {
                 break;
             }
             driver.step(Duration::ZERO).await;
-            most_kept = most_kept.max(driver.terminals[&1].heard.len() as u64);
-            let _ = driver.heard(1);
+            most_kept = most_kept.max(driver.terminals[&1].heard.len());
         }
-        assert!(
-            most_kept <= 2 * BURST,
-            "a terminal was kept {most_kept} events at once"
-        );
+        let whole = pair.events.borrow().len() as u64 == pair.most;
+        assert_eq!((whole, most_kept), (true, 0));
     }
 
     /// A CHAIN LONGER THAN A BURST ARRIVES WHOLE AND IN ORDER, AND THE
@@ -13274,6 +13296,85 @@ pub(crate) mod tests {
         driver.settle();
         assert_eq!((driver.heard(1).len(), driver.heard(2).len()), (1, 1));
         assert_eq!((driver.heard(1).len(), driver.heard(2).len()), (0, 0));
+    }
+
+    /// What the terminal `seat` is kept of the plugins' events, taken as
+    /// its turn takes it: each with its app and its text, in the order
+    /// kept (one that is no text by its name).
+    fn kept_of_events(driver: &mut Driver, seat: SeatId) -> Vec<(String, String)> {
+        let kept = driver.heard(seat).into_iter();
+        kept.map(|event| {
+            let app = psibase_client_plugin::envelope::app_of(&event.from).to_string();
+            match psio::from_pssz::<(String,)>(&event.body) {
+                Ok((text,)) => (app, text),
+                Err(_) => (app, format!("no text: {}", event.method)),
+            }
+        })
+        .collect()
+    }
+
+    /// OF ALL A PLUGIN SAYS IN ONE DELIVERY A TERMINAL IS KEPT ONE ENTRY:
+    /// ITS APP'S LAST NOTICE. The plugin says a hundred notices and,
+    /// between them, a hundred events of another name, all with one
+    /// delivery. Each terminal is kept what its notice line reads of
+    /// that (`tui::App::settle` shows the last notice it is handed): one
+    /// entry, the hundredth notice.
+    ///
+    /// FAULTS CAUGHT: every event kept (two hundred entries a terminal);
+    /// every notice kept (a hundred); an app's first notice kept in
+    /// place of its last.
+    #[test]
+    fn of_all_a_plugin_says_in_one_delivery_a_terminal_is_kept_its_apps_last_notice() {
+        let (mut driver, plugin, _one, _two, _home) = two_terminals("heard-many");
+        for number in 1..=100u64 {
+            plugin.will_send(VIEWS, 0, "changed", &psio::to_pssz(&number));
+            let text = psio::to_pssz(&(format!("n {number}"),));
+            plugin.will_send(VIEWS, 0, "notice", &text);
+        }
+        driver.broker.notify("shop", "poke", vec![]);
+        driver.settle();
+        let mut kept = |seat| {
+            let all = kept_of_events(&mut driver, seat);
+            (all.len(), all.last().cloned())
+        };
+        let last = (1, Some(("shop".to_string(), "n 100".to_string())));
+        assert_eq!((kept(1), kept(2)), (last.clone(), last));
+    }
+
+    /// OF EACH APP ITS LAST NOTICE THAT IS A TEXT, THE NEWEST LAST. shop
+    /// says `a1`, the mall says `b1`, shop says `a2`, and then shop says
+    /// a notice whose body is no text. A terminal is kept the mall's `b1`
+    /// and after it shop's `a2`: the notice line shows the last one it is
+    /// handed that is not of the app in front, so the order is the order
+    /// in which they were said, and a notice it could not read takes the
+    /// place of none it could.
+    ///
+    /// FAULTS CAUGHT: one notice kept in all, whichever app's (the
+    /// mall's is gone); an app's first notice kept in place of its last;
+    /// an app's new notice put where its earlier one was (shop's before
+    /// the mall's); a notice that is no text kept as the app's last.
+    #[test]
+    fn a_terminal_is_kept_each_apps_last_notice_that_is_a_text_the_newest_last() {
+        let (mut driver, plugin, _one, _two, _home) = two_terminals("heard-apps");
+        let mall = a_mall(&mut driver);
+        // (An app's events come out of the broker where a view of it is open.)
+        driver.open_view(1, "mall", Box::new(Fake::default()));
+        driver.settle();
+        let mut says = |who: &Fake, app: &str, body: Vec<u8>| {
+            who.will_send(VIEWS, 0, "notice", &body);
+            driver.broker.notify(app, "poke", vec![]);
+            driver.settle();
+        };
+        let text = |text: &str| psio::to_pssz(&(text.to_string(),));
+        says(&plugin, "shop", text("a1"));
+        says(&mall, "mall", text("b1"));
+        says(&plugin, "shop", text("a2"));
+        says(&plugin, "shop", vec![]);
+        let of = |app: &str, text: &str| (app.to_string(), text.to_string());
+        assert_eq!(
+            kept_of_events(&mut driver, 1),
+            [of("mall", "b1"), of("shop", "a2")]
+        );
     }
 
     #[test]
