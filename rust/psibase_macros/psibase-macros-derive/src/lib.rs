@@ -356,17 +356,12 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Two actions whose names have the same method number are a compile error.
 ///
-/// `dispatch` defaults to true if the `CARGO_PRIMARY_PACKAGE` environment
-/// variable is set, and false otherwise. Cargo sets this variable automatically.
-/// For example, assume you have two services, A and B. B brings in A as a
-/// dependency so it can use A's wrappers to call it. When cargo builds A,
-/// `dispatch` will default to true in A's service definition. When cargo builds
-/// B, `dispatch` will default to true in B's service definition but false
-/// in A's. This prevents B from accidentally including A's dispatch.
-///
-/// If the `CARGO_PSIBASE_TEST` environment variable is set, then the macro
-/// forces `dispatch` to false. `cargo psibase test` sets `CARGO_PSIBASE_TEST`
-/// to prevent tests from having service entry points.
+/// `dispatch` defaults to true: the module is the service this crate is
+/// built as. A wasm build that is not a test build then holds the entry
+/// points the node calls, and a wasm test build holds the tester's host
+/// functions. `dispatch = false` declares a service for its callers
+/// only, with neither: it is what a crate writes for a service it calls.
+/// No environment variable changes either.
 ///
 /// # An implementation held to its interface
 ///
