@@ -22,6 +22,21 @@ pub mod interface {
         pub n: u64,
         pub tag: u8,
     }
+
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+    )]
+    pub struct Note {
+        pub owner: AccountNumber,
+        pub text: String,
+        pub seen: Option<u64>,
+    }
 }
 
 #[psibase::service_tables(service = "crate::SERVICE")]
@@ -78,6 +93,22 @@ mod tables_on_the_record {
     }
 }
 
+#[psibase::service_tables(service = "crate::SERVICE")]
+mod tables_of_notes {
+    use crate::interface::Note;
+    use psibase::AccountNumber;
+
+    #[table(index = 0, record = "Note")]
+    pub struct NoteTable;
+
+    impl NoteTable {
+        #[primary_key]
+        fn by_owner(note: &Note) -> AccountNumber {
+            note.owner
+        }
+    }
+}
+
 fn alice() -> AccountNumber {
     "alice".parse().unwrap()
 }
@@ -110,6 +141,23 @@ fn a_table_over_a_record_stores_and_keys_it_as_the_table_declared_on_the_record(
     assert_eq!(
         <Keyed<tables::RowTable> as TableRecord>::SECONDARY_KEYS,
         <tables_on_the_record::Row as TableRecord>::SECONDARY_KEYS
+    );
+}
+
+#[test]
+fn a_table_over_a_record_stores_a_text_and_an_optional_member_as_the_record_packs_them() {
+    let note = interface::Note {
+        owner: alice(),
+        text: "a note".to_string(),
+        seen: Some(7),
+    };
+    let stored = Keyed::<tables_of_notes::NoteTable>::of(&note);
+    assert_eq!(psio::to_pssz(stored), psio::to_pssz(&note));
+    assert_eq!(
+        psio::from_pssz::<Keyed<tables_of_notes::NoteTable>>(&psio::to_pssz(&note))
+            .unwrap()
+            .0,
+        note
     );
 }
 
