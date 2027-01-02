@@ -1360,9 +1360,8 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          // `false` (accountExists: the name as it is written; a text that
          // cannot be an account's name is nobody's). It is there for a
          // page to ask before it offers to enter an app of that name, and
-         // the doors below refuse by the same function. (No page asks it
-         // yet: the pages' half of the same issue follows.) No name, or
-         // an empty one, is no question.
+         // the doors below refuse by the same function. No name, or an
+         // empty one, is no question.
          //
          // Answered at every host that reaches /common/ (not where a host
          // does not reach the doors: heldByNoAccount), to anybody: whether

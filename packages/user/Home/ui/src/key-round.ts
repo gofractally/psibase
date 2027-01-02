@@ -35,6 +35,7 @@
 // Nothing here touches the page: the tab's storage is handed in, so that it is tested without a browser.
 import { DOCK } from "./carry";
 import type { Parted } from "./desk";
+import { toHex } from "./hex";
 import type { Keeper } from "./kept-fragment";
 
 /** Why this device could not sign: the supervisor's two words. */
@@ -72,6 +73,27 @@ export const roundAddress = (origin: string, place: string, enter?: unknown, why
     if (why === "locked" || why === "no-key") query.set("why", why);
     return `${origin}/sign-in.html?${query}`;
 };
+
+/**
+ * THE ADDRESS OF AN ENROLLMENT'S ROUND (enroll.ts), at the supervisor's `origin`: the network's sign-in page, which
+ * takes `word` and `name` for the round the supervisor's frame was told of, has the vault's page make a passkey and a
+ * vault for the new name, and sends the tab back to `place` of the dock. `app`: the dock, always. `place`: WITHOUT A
+ * FRAGMENT, as every place the dock gives a page it sends the tab to (kept-fragment.ts `placeForRound`).
+ */
+export const enrollAddress = (origin: string, place: string, word: string, name: string): string =>
+    `${origin}/sign-in.html?${new URLSearchParams({ app: DOCK, path: place, enroll: word, account: name })}`;
+
+/**
+ * THE ADDRESS OF A NEW ACCOUNT'S FIRST TRANSACTION (enroll.ts `activate`), at the supervisor's `origin`: the network's
+ * sign-in page, which takes `word` and `name` for the round the supervisor's frame was told of, and reads from this
+ * address WHAT THE APP ASKED TO HAVE SENT: `service`, the app's own; `method`, its action; `data`, that action's
+ * packed arguments, as small hex letters, two for a byte (Supervisor ui sign-in/activate-round.ts `activateNamed`).
+ * THE ADDRESS ALONE HAS NOTHING SIGNED: that page has a transaction signed only for a note of the supervisor's frame
+ * that names the same round and the digest of those three. `app`: the dock, always. `place`: WITHOUT A FRAGMENT, as in
+ * `enrollAddress`.
+ */
+export const activateAddress = (origin: string, place: string, word: string, name: string, service: string, method: string, data: Uint8Array): string =>
+    `${origin}/sign-in.html?${new URLSearchParams({ app: DOCK, path: place, activate: word, account: name, service, method, data: toHex(data) })}`;
 
 /** What the dock does with the frame's word that this device could not sign. */
 export type KeyLead = "by-itself" | "note" | "nothing";

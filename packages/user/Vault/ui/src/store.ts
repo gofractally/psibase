@@ -102,6 +102,17 @@ export interface VaultRecord {
      */
     provisional?: boolean;
     /**
+     * THE NEW ACCOUNT'S TWO PUBLIC KEYS, each as the chain holds a key (its
+     * SubjectPublicKeyInfo bytes), and nothing else. Kept only while the
+     * mark above stands: the page that made the vault writes them once
+     * (`keepMadeKeys`), a vault made anew has none until its own making
+     * writes them (`create`), and they go with the mark (`confirm`). Nothing
+     * reads them. The write is held to the vault's count, and where the
+     * count moved since the making, the making's visit ends there
+     * (passkey/page.ts).
+     */
+    madeKeys?: MadeKeys;
+    /**
      * V IS P, the vault secret from the passkey (derive.ts): a vault made
      * since 2026-12-10 by the passkey itself. Absent: V was made at random
      * in a browser (before then), or came from a backup file.
@@ -685,8 +696,29 @@ export const confirm = async (id: string, since: number) => {
     await update(id, (record) => {
         if (locksOf(record) !== since) throw new LockedMeanwhile();
         if (!record?.provisional) return undefined;
-        const { provisional: _was, ...own } = record;
+        // (The new account's two public keys are kept for as long as the mark: they go with it.)
+        const { provisional: _was, madeKeys: _keys, ...own } = record;
         return own;
+    });
+};
+
+/** A new account's two public keys, each as the chain holds a key: its SubjectPublicKeyInfo bytes. */
+export type MadeKeys = { owner: Uint8Array; active: Uint8Array };
+
+/**
+ * The page that made a new account's vault keeps the account's two public keys with it, for as long as the vault
+ * carries the mark of that making. Nothing reads them back: whoever asks about the new account has the two keys
+ * from the page's own word of what the passkey unlocked (passkey/ops.ts `describe`).
+ *
+ * `since`: the vault's count as its making answered it. Where it moved the record is another making's, and nothing
+ * is written (`LockedMeanwhile`): that is where the page's visit ends when a lock in this storage overtook its
+ * making. A record without the mark is written nothing.
+ */
+export const keepMadeKeys = async (id: string, since: number, keys: MadeKeys) => {
+    await update(id, (record) => {
+        if (locksOf(record) !== since) throw new LockedMeanwhile();
+        if (!record?.provisional) return undefined;
+        return { ...record, madeKeys: { owner: keys.owner, active: keys.active } };
     });
 };
 

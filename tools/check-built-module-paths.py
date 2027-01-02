@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""No module of a built package holds a path under a person's home folder.
+"""No member of a built package holds a path under a person's home folder.
 
 A compiler writes the full path of a source file into what it builds (the
 place of a panic, of an assertion). A package's module is sent to every
@@ -7,22 +7,27 @@ client that asks the chain for it, or runs on every node: one that holds
 /Users/<name>/... or /home/<name>/... publishes the account and the folders
 of whoever built it (gofractally/psibase#3752). The build renames the
 machine's folders in the Rust it builds for a package
-(tools/without-machine-paths.sh; cargo-psibase for a service). This check
-holds what was built to that, so a new build rule cannot bring a path back
-unseen.
+(tools/without-machine-paths.sh; cargo-psibase for a service). The other
+files of a package are published with it, and what makes one can write
+such a path too: mdbook writes the book's source folder into every page's
+edit link, so the build names that folder from the repository's top
+(doc/book.toml.in). This check holds what was built to both, so a new
+build rule cannot bring a path back unseen.
 
 The check is by pattern, never by a name, and the pattern is that of
 tools/check-no-home-paths.py: "/Users/" or "/home/", one path part of
 letters, digits, '.', '_' and '-', and a '/'.
 
-Looked at: every member of a package (.psi) whose name ends .wasm or
-.wasm.br, all of its bytes. A .br member is unpacked first. The build packs
-one with cargo-psibase, which only packs, so it is read with the `brotli`
-program (--brotli, or the one on PATH) or else with Node's zlib (--node, or
-the node on PATH: every build of the tree's pages needs Node). A member
-that cannot be read FAILS the check: a module that was not read has not
-passed. So does one whose bytes do not begin as a module's do (`\0asm`):
-an answer's text saved under a module's name is no module.
+Looked at: every member of a package (.psi), all of its bytes: a module, a
+page, a document, a settings file. A member whose name ends .br is unpacked
+first. The build packs one with cargo-psibase, which only packs, so it is
+read with the `brotli` program (--brotli, or the one on PATH) or else with
+Node's zlib (--node, or the node on PATH: every build of the tree's pages
+needs Node). A member that cannot be read FAILS the check: what was not
+read has not passed. So does a member named as a module (.wasm, .wasm.br)
+whose bytes do not begin as a module's do (`\0asm`): an answer's text saved
+under a module's name is no module. Not looked at: what a member holds
+packed in a form of its own (an archive inside the package).
 
 LET THROUGH, and nothing else: a path that begins with one of three
 strings. Each is under the account a public build service gives every
@@ -51,7 +56,7 @@ says them apart, under the file's name. Lines that are empty or begin with
 '#' are skipped. A string must be a path at least two parts under a home
 folder (/home/<name>/a/b...), so that no line opens a whole home folder. A
 line with no tab, no reason or a shorter string FAILS the run before a
-module is read. The test entry of this tree's own build gives no such
+package is read. The test entry of this tree's own build gives no such
 list.
 
 usage: check-built-module-paths.py DIR [--declared FILE] [--let-through FILE]
@@ -65,9 +70,10 @@ usage: check-built-module-paths.py DIR [--declared FILE] [--let-through FILE]
        check-built-module-paths.py --self-test
            the rule, on modules and packages made here
 
-Exit 1: a module holds such a path, a module could not be read or is no
-module, a declared package is not there, a caller's list could not be
-taken, or no module was found (nothing was checked then).
+Exit 1: a member or a module holds such a path, one could not be read, a
+member named as a module is no module, a declared package is not there, a
+caller's list could not be taken, or nothing was found to read (nothing
+was checked then).
 
 Python's standard library only (run it with -I).
 """
@@ -104,7 +110,7 @@ NODE_UNBROTLI = ('const c=[];process.stdin.on("data",d=>c.push(d)).on("end",()=>
 
 
 def shown(data, at):
-    """The text a module holds from `at` on, as far as it is printable."""
+    """The text a member holds from `at` on, as far as it is printable."""
     end = at
     while end < len(data) and end - at < SHOWN_LENGTH and 0x20 < data[end] < 0x7f:
         end += 1
@@ -129,7 +135,7 @@ def callers_list(lines):
 
 
 def places(data, more=()):
-    """(refused, let through): the paths under a home folder in a module's bytes. Refused: each
+    """(refused, let through): the paths under a home folder in a member's bytes. Refused: each
     as the text found. Let through: each as the string it begins with, of LET_THROUGH or of
     `more` (a caller's own list)."""
     refused, passed = [], []
@@ -176,6 +182,7 @@ class Findings:
         self.named = named      # the file it came from
         self.packages = 0
         self.modules = 0
+        self.others = set()  # where, of each member that is not named as a module
         self.refused = []   # (where, [path])
         self.unread = []    # a line each
         self.passed = {}    # string of LET_THROUGH: [places, {where}]
@@ -188,6 +195,17 @@ class Findings:
         if not data.startswith(MAGIC):
             self.unread.append('%s: not read: it does not begin as a module does' % where)
             return
+        self.look(where, data)
+
+    def other(self, where, data, why=''):
+        """A member of a package that is not named as a module."""
+        self.others.add(where)
+        if data is None:
+            self.unread.append('%s: not read: %s' % (where, why))
+            return
+        self.look(where, data)
+
+    def look(self, where, data):
         refused, passed = places(data, self.more)
         if refused:
             self.refused.append((where, refused))
@@ -197,18 +215,28 @@ class Findings:
             entry[1].add(where)
 
     def package(self, name, file, unpack):
-        """Every module of one package. `file`: a path, or the package's bytes as a file."""
+        """Every member of one package. `file`: a path, or the package's bytes as a file."""
         self.packages += 1
         try:
             with zipfile.ZipFile(file) as archive:
-                for member in archive.namelist():
+                for entry in archive.infolist():
+                    if entry.is_dir():
+                        continue
+                    member = entry.filename
                     where = '%s: %s' % (name, member)
-                    if member.endswith('.wasm'):
-                        self.module(where, archive.read(member))
-                    elif member.endswith('.wasm.br'):
-                        self.module(where, *unpack(archive.read(member)))
+                    data = archive.read(entry)
+                    read = unpack(data) if member.endswith('.br') else (data, '')
+                    if member.endswith(('.wasm', '.wasm.br')):
+                        self.module(where, *read)
+                    else:
+                        self.other(where, *read)
         except (OSError, zipfile.BadZipFile) as e:
             self.unread.append('%s: not read: %s' % (name, e))
+
+    def counted(self, wheres):
+        """'2 module(s)', or '2 member(s)' where one of them is not named as a module."""
+        return '%d %s' % (len(wheres),
+                          'member(s)' if self.others.intersection(wheres) else 'module(s)')
 
     def report(self, say=print):
         """Says what was found; the exit code."""
@@ -226,38 +254,54 @@ class Findings:
         own = [self.passed[form] for form, _ in LET_THROUGH if form in self.passed]
         if own:
             among = set().union(*(entry[1] for entry in own))
-            say('let through: %d place(s) in %d module(s), each under the account of a public build '
-                'service and in a file this build did not compile:' % (sum(entry[0] for entry in own), len(among)))
+            say('let through: %d place(s) in %s, each under the account of a public build service '
+                'and in a file this build did not compile:'
+                % (sum(entry[0] for entry in own), self.counted(among)))
             for form, why in LET_THROUGH:
                 if form in self.passed:
-                    say('  %d in %d module(s): %s' % (self.passed[form][0], len(self.passed[form][1]), form))
+                    count, wheres = self.passed[form]
+                    say('  %d in %s: %s' % (count, self.counted(wheres), form))
                     say('      %s' % why)
         theirs = [self.passed[form] for form, _ in self.more if form in self.passed]
         if theirs:
             among = set().union(*(entry[1] for entry in theirs))
-            say("let through by the caller's own list (%s): %d place(s) in %d module(s):"
-                % (self.named, sum(entry[0] for entry in theirs), len(among)))
+            say("let through by the caller's own list (%s): %d place(s) in %s:"
+                % (self.named, sum(entry[0] for entry in theirs), self.counted(among)))
             for form, why in self.more:
                 if form in self.passed:
-                    say('  %d in %d module(s): %s' % (self.passed[form][0], len(self.passed[form][1]), form))
+                    count, wheres = self.passed[form]
+                    say('  %d in %s: %s' % (count, self.counted(wheres), form))
                     say('      %s' % why)
         size = '%d module(s)' % self.modules
+        if self.others:
+            size += ' and %d other member(s)' % len(self.others)
         if self.packages:
             size += ' of %d package(s)' % self.packages
         if self.refused:
             say('check-built-module-paths: %d of %s hold a path under a home folder.'
                 % (len(self.refused), size))
-            say('A package publishes its modules: build the module through tools/without-machine-paths.sh,')
-            say('as the top CMakeLists.txt builds a client plugin (PSIBASE_WITHOUT_MACHINE_PATHS). A rule')
-            say('that does go through it renames nothing where RUSTFLAGS is set or a cargo configuration')
-            say('file gives the target its own rustflags.')
+            others = sum(where in self.others for where, _ in self.refused)
+            if others < len(self.refused):
+                say('A package publishes its modules: build the module through '
+                    'tools/without-machine-paths.sh,')
+                say('as the top CMakeLists.txt builds a client plugin '
+                    '(PSIBASE_WITHOUT_MACHINE_PATHS). A rule')
+                say('that does go through it renames nothing where RUSTFLAGS is set or a cargo '
+                    'configuration')
+                say('file gives the target its own rustflags.')
+            if others:
+                say('A package publishes every file it carries. One that is no module is mended')
+                say('where it is made: the rule or the tool that writes it names no folder of the')
+                say('machine (the pages of the book: `src` of doc/book.toml.in is a path from the')
+                say("repository's top).")
         if self.unread:
-            say('check-built-module-paths: %d module(s) or package(s) could not be read (named above): '
-                'what was not read has not passed.' % len(self.unread))
+            say('check-built-module-paths: %d module(s), other member(s) or package(s) could not '
+                'be read (named above): what was not read has not passed.' % len(self.unread))
         if self.refused or self.unread:
             return 1
-        if not self.modules:
-            say('check-built-module-paths: no module was found: nothing was checked')
+        if not self.modules and not self.others:
+            say('check-built-module-paths: no module and no other member was found: nothing was '
+                'checked')
             return 1
         say('check-built-module-paths: %s: none holds a path under a home folder' % size)
         return 0
@@ -411,10 +455,43 @@ def self_test():
 
     clean = [('service/made.wasm', module(*renamed)),
              ('data/made/ready.wasm', module(sdk, crates + 'x/src/lib.rs'))]
-    code, found, lines = run(clean + [('site/made/index.html', planted.encode())])
-    case('a package of clean modules passes; a member that is no module is not looked at',
-         code == 0 and found.modules == 2 and sum(entry[0] for entry in found.passed.values()) == 2
-         and any(sdk in line for line in lines) and not any(planted in line for line in lines))
+    page = '<a href="https://github.com/gofractally/psibase/edit/main/%s" title="Suggest an edit">'
+    in_book = '/Users/%s/work/checkout/doc/src/README.md' % person
+    code, found, lines = run(clean + [
+        ('meta.json', b'{"name":"Made"}'),
+        ('site/made/', b''),
+        ('site/made/index.html', (page % 'doc/src/README.md').encode()),
+        ('site/made/guide/page.html.br', stored((page % 'doc/src/guide/page.md').encode()))])
+    case('a package of clean modules and clean other members passes; a folder is no member',
+         code == 0 and found.modules == 2 and len(found.others) == 3
+         and sum(entry[0] for entry in found.passed.values()) == 2
+         and any(sdk in line for line in lines)
+         and lines[-1] == ('check-built-module-paths: 2 module(s) and 3 other member(s) of '
+                           '1 package(s): none holds a path under a home folder'))
+    code, found, lines = run(clean + [('site/made/index.html', (page % in_book).encode())])
+    case('a member that is no module and holds a path is refused: the member and the path are '
+         'named',
+         code == 1 and found.refused == [('Made.psi: site/made/index.html', [in_book + '"'])]
+         and any(line == '    ' + in_book + '"' for line in lines)
+         and any('One that is no module is mended' in line for line in lines)
+         and not any('without-machine-paths' in line for line in lines))
+    code, found, lines = run(clean + [
+        ('site/made/guide/page.html.br', stored((page % in_book).encode()))])
+    case('so is a packed one',
+         code == 1
+         and found.refused == [('Made.psi: site/made/guide/page.html.br', [in_book + '"'])])
+    code, found, lines = run(clean + [('site/made/index.html.br', stored(b'<html>'))],
+                             Unpacker(None, None))
+    case('a packed member that is no module and that nothing here can unpack is not passed',
+         code == 1 and not found.refused and len(found.unread) == 1
+         and 'index.html.br: not read' in found.unread[0])
+    code, found, lines = run([('service/made.wasm', module(sdk)),
+                              ('site/made/ready.js', (crates + 'x/src/lib.rs').encode())])
+    case('a string that is let through is let through in a member that is no module too',
+         code == 0 and any(line.startswith('let through: 2 place(s) in 2 member(s), each under')
+                           for line in lines)
+         and any(line == '  1 in 1 module(s): ' + sdk for line in lines)
+         and any(line == '  1 in 1 member(s): ' + crates for line in lines))
     code, found, lines = run(clean + [('site/made/plugin.wasm', module(planted)),
                                       ('site/made/client/client-plugin.wasm.br', stored(module(in_cargo, planted)))])
     case('a package with a planted module is refused: the member and the path are named',
@@ -430,7 +507,11 @@ def self_test():
          code == 1 and not found.refused and len(found.unread) == 2
          and all('not read: it does not begin as a module does' in line for line in found.unread))
     code, found, lines = run([('site/made/index.html', b'<html>')])
-    case('a package with no module: nothing was checked, and that is no pass', code == 1 and found.modules == 0)
+    case('a package with no module is held to its other members',
+         code == 0 and found.modules == 0 and len(found.others) == 1)
+    code, found, lines = run([])
+    case('a package with no member: nothing was checked, and that is no pass',
+         code == 1 and found.modules == 0 and not found.others)
     found, lines = Findings(), []
     found.package('Made.psi', io.BytesIO(b'no package'), unstore)
     case('a file that is no package is not passed', found.report(lines.append) == 1 and len(found.unread) == 1)

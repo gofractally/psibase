@@ -872,6 +872,9 @@ if(APPLE)
     endif()
 endif()
 configure_file(doc/book.toml.in doc/book.toml)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/doc/doc)
+file(CREATE_LINK ${CMAKE_CURRENT_SOURCE_DIR}/doc/src ${CMAKE_CURRENT_BINARY_DIR}/doc/doc/src
+     SYMBOLIC)
 configure_file(doc/theme/index.hbs doc/theme/index.hbs)
 ADD_BOOK_FILES("/doc/theme/js/" "js")
 ADD_BOOK_FILES("/doc/theme/css/" "css")
@@ -892,10 +895,14 @@ add_custom_command(
     BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/book/html
     DEPENDS gen-cpp-doc ${doc-src} ${doc-cpp} ${doc-cmake} ${doc-headers} ${doc-service-headers}
             ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBookFilled.cmake
+            ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBookHoldsNoBuildPath.cmake
     COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_CURRENT_BINARY_DIR}/book
     COMMAND mdbook build -d ${CMAKE_CURRENT_BINARY_DIR}/book ${CMAKE_CURRENT_BINARY_DIR}/doc
     COMMAND ${CMAKE_COMMAND} -DBOOK=${CMAKE_CURRENT_BINARY_DIR}/book
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBookFilled.cmake
+    COMMAND ${CMAKE_COMMAND} -DBOOK=${CMAKE_CURRENT_BINARY_DIR}/book
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBookHoldsNoBuildPath.cmake
     COMMAND find ${CMAKE_CURRENT_BINARY_DIR}/book "(" -name ".*" -o -name "*~" ")" -delete
     VERBATIM
 )

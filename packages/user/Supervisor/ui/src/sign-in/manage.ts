@@ -7,7 +7,7 @@
 import { reloginParams } from "./switch-sent";
 import { PARTNER_WORDS, quietField } from "./name-fields";
 import { enterParams } from "./enter";
-import { type KeySpec, publicKeyPem } from "./key-format";
+import { keySpecJson } from "./key-format";
 import { keysView } from "./keys-view";
 import { ANY_NAME_RULE, type PageContext, el, linkButton, setLinks } from "./context";
 import {
@@ -142,9 +142,6 @@ export const runManageStep = async (ctx: PageContext) => {
     const owner = (name: string, keys: AccountKeys, record: ChainRecord, method: string, data: unknown) =>
         pushAsOwnerToBlock(net, name, keys, record, [{ method, data }]);
 
-    // The auth service reads a key in an action's JSON as PEM text.
-    const spec = (k: KeySpec) => ({ key: publicKeyPem(k.key), seq: k.seq });
-
     // -------------------------------------------------------- actions
 
     const rotateActive = (name: string) =>
@@ -157,7 +154,7 @@ export const runManageStep = async (ctx: PageContext) => {
             await replaceKeyHere(
                 { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() },
                 {
-                    push: () => owner(name, keys, record, "setActive", { active: spec(next.active) }),
+                    push: () => owner(name, keys, record, "setActive", { active: keySpecJson(next.active) }),
                     settled: () => new Promise((r) => setTimeout(r, 1200)),
                     adopt: () => adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active }),
                 },
@@ -188,8 +185,8 @@ export const runManageStep = async (ctx: PageContext) => {
         asOwner(name, `Sending new keys for ${name} to its recovery partner.`, async (unlocked, keys, record) => {
             const fresh = await accountKeys(unlocked, name, record.owner.seq + 1n, 0n);
             await owner(name, keys, record, "proposeRecovery", {
-                owner: spec(fresh.owner),
-                active: spec(fresh.active),
+                owner: keySpecJson(fresh.owner),
+                active: keySpecJson(fresh.active),
             });
             return `Sent. When ${partnerName(record.partner)} approves, use Recover an account to bring ${name} back to this browser.`;
         }, "propose");

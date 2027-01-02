@@ -95,6 +95,32 @@ describe("a handle in the sign-in page's address", () => {
         expect(said).toEqual(["The passkey was not made.", "Something went wrong. Try again.", "Something went wrong. Try again."]);
     });
 
+    // WHY THE VAULT'S PAGE MADE NO PASSKEY FOR A NEW NAME, where it says one word of it beside the failure (`pk_cause`;
+    // Vault ui passkey/page.ts `create`): the word comes back with what was begun, as it came, and is out of the
+    // address with the vault's other marks.
+    it("back with a failure and the vault's page's word of why (`pk_cause`): the word comes back beside the failure, as it came, and the address keeps none of the vault's marks", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s1", resume: { kind: "enroll", name: "alice", word: "a".repeat(32), app: "shop" } }));
+        at(`${PAGE}?app=home&pk_error=failed&pk_cause=taken&pk_message=alice+is+already+an+account.&pk_state=s1`);
+        const back = await takeReturn();
+        expect({ resume: back?.resume, cause: back?.cause, said: back?.error?.message, address: new URL(window.location.href).search }).toEqual({
+            resume: { kind: "enroll", name: "alice", word: "a".repeat(32), app: "shop" },
+            cause: "taken",
+            said: "alice is already an account.",
+            address: "?app=home",
+        });
+    });
+
+    it("a failure that says no such word comes back with none; and the word beside a failure this tab did not ask for (no pk_state) is taken out with the rest and comes back to nobody", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s1", resume: { kind: "signin", name: "alice" } }));
+        at(`${PAGE}?app=tokens&pk_error=failed&pk_state=s1`);
+        const back = await takeReturn();
+        expect([back !== undefined, back && "cause" in back]).toEqual([true, false]);
+        at(`${PAGE}?app=tokens&pk_error=failed&pk_cause=taken`);
+        expect([await takeReturn(), new URL(window.location.href).search]).toEqual([undefined, "?app=tokens"]);
+    });
+
     // A FIELD IN THE FRAGMENT THAT THIS PAGE DOES NOT KNOW. The vault's passkey page of before could write one more
     // field beside what it sealed for the frame here (`vg`: a new account's keys for an app, on a road that left; no
     // page of this tree ever asked it to). A browser may still hold that page across an update. Nothing reads the

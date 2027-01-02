@@ -1693,13 +1693,31 @@ VISITOR'S WORD for that app, for the account the dock shows.
   bound it, as for every other request.
 - *A sign-up leaves the billing cookie naming the guest* (above). That is
   the sign-in pages' to put right; nothing here depends on it.
-- *Guest onboarding.* A network with a guest entry page must provide its
-  own narrow authorization rule in its dock. Only the top-level dock
-  can pass the checked transaction to its Supervisor frame. A public
-  page can read its service but cannot submit a transaction through its
-  own host. The node still verifies every proof. Ordinary app pages
-  use their client plugin. A signed-in app that already has a signed
-  transaction may ask Home through `dock.submitSigned`.
+- *Guest onboarding.* The dock's narrow rule for a visitor is the
+  host's sign-up app. While nobody is signed in, the one app the host
+  names as its sign-up app, in front, may have a passkey and a vault
+  made for a new name (`dock.enroll`, `dock.enrollment`) and may then
+  ask Home through `dock.submitSigned` to send its one signed
+  transaction for that new account, with nobody asked. Home sends it
+  only while this tab holds that app's round with a vault made, no
+  first transaction of the new account that the app had begun
+  (`dock.activate`) is under way, the bytes are one transaction with
+  one action of the app's own service, none of this tab's is on its
+  way, and none of the round's was applied. (The chain's record of the
+  name is read only for a round with a first transaction begun: where
+  it holds the new account's keys, nothing further is sent.) That app
+  may also have the new account's first transaction signed and sent by
+  the network's sign-in page (`dock.activate`): one action of the
+  app's own service, and the two that put the account under its
+  passkey's keys. Home sends no other app's signed transaction for a
+  visitor. Who may ask, the states, the codes and the limits are in
+  `../Supervisor/DOCK-APPS.md`, section 16, and are not said again
+  here. Only the top-level dock can pass the checked transaction to
+  its Supervisor frame. A public page can read its service but cannot
+  submit a transaction through its own host. The node still verifies
+  every proof. Ordinary app pages use their client plugin. A signed-in
+  app that already has a signed transaction may ask Home through
+  `dock.submitSigned`.
 - *"Account & keys" and the approval pages on a network that gates*: by
   design they need nothing more (the approval page's document is a frame of
   the dock, part 4; the sign-in page is the supervisor's, which the gate

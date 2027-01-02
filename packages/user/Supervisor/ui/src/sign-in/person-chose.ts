@@ -1,7 +1,8 @@
 // THE ONE DOOR FOR "THE PERSON CHOSE THIS ACCOUNT FOR THIS APP" ON THE SIGN-IN PAGES (gofractally/psibase#3452).
-// A choice is said in three places: a log-in the person pressed for (main.ts `signIn`), an account made, recovered or
-// brought in on the account step (main.ts `pageContext`, its `enterApp`), and a row pressed, "Continue as <name>"
-// (account.ts `enter`). Each of them does two things, and does them HERE, so that the three cannot drift apart:
+// A choice is said in three places: a log-in the person pressed for, or the first log-in of an account they made in a
+// sign-up that the page's own record of it names (main.ts `signIn`), an account made, recovered or brought in on the
+// account step (main.ts `pageContext`, its `enterApp`), and a row pressed, "Continue as <name>" (account.ts `enter`).
+// Each of them does two things, and does them HERE, so that the three cannot drift apart:
 //   1. THE STANDING NOTE THAT THE DOCK WAS LEFT IS DROPPED, by the rule (../host/entered-as.ts `askerEnteredByPerson`),
 //      AT ONCE: nothing is awaited before it. The dock's page names the account from the node's word before the frame
 //      under it has entered. A tab that left the dock then, or a browser that ended, never reached the frame's own drop

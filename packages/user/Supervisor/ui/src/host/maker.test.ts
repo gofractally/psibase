@@ -1,13 +1,14 @@
 // `transaction-maker.wasm` through its loader, against the TypeScript packers the host's own senders used before it
-// (common-lib transaction-bytes.ts, tapos.ts): for the same head, actions, claims and sequence, the same bytes, the
-// same id and the same 32 bytes for the key.
+// (common-lib transaction-bytes.ts, ./transaction.ts): for the same head, actions, claims and sequence, the same
+// bytes, the same id and the same 32 bytes for the key. Each header is stated here member by member: none is asked
+// of the module, or of a helper that makes one.
 import { sha256 } from "@noble/hashes/sha256";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { transactionBytes } from "@psibase/common-lib";
-import { type SequenceMemory, readSigningHead, sequencedTapos } from "@psibase/common-lib/tapos";
+import { readSigningHead } from "@psibase/common-lib/tapos";
 
 import { MAKER_WASM, compiledMaker, makerBuilt, realMaker } from "../test/maker-wasm";
 import { loadMaker } from "./maker";
@@ -49,15 +50,15 @@ describe.skipIf(!makerBuilt)("transaction-maker.wasm, through its loader", () =>
         }
     });
 
-    it("SEQUENCED: the header and the sequence are those of common-lib's `sequencedTapos` for the same memory, and the memory moves the same way", async () => {
+    it("SEQUENCED: the header is the sequenced flag, the head's index, the budget for one signature and the sequence; the sequence is the head's time, then one above the one kept", async () => {
         const maker = await realMaker();
-        const memory: SequenceMemory = new Map();
+        const claimBudget = transactionBytes.signatureBudget(HEAD.claimGasLimit, HEAD.claimGasSetup, 1)!;
         let kept: number | null = null;
         for (let n = 0; n < 3; ++n) {
-            const tapos = sequencedTapos(HEAD, "alice", 1, memory);
+            const sequence = Number(HEAD.headTime) + n;
             const made = maker.toSign(PACKED_HEAD, actions, claims.slice(0, 1), { kept });
-            const packed = packTransaction(actions, { expiration: BigInt(tapos.sequence), flags: tapos.flags, refBlockIndex: tapos.refBlockIndex, claimBudget: tapos.claimBudget }, claims.slice(0, 1));
-            expect(made).toEqual({ packed, id: sha256(packed), signedHash: signs(packed), sequence: Number(HEAD.headTime) + n });
+            const packed = packTransaction(actions, { expiration: BigInt(sequence), flags: transactionBytes.SEQUENCED_FLAG, refBlockIndex: HEAD.refBlockIndex, claimBudget }, claims.slice(0, 1));
+            expect(made).toEqual({ packed, id: sha256(packed), signedHash: signs(packed), sequence });
             kept = made.sequence;
         }
     });
