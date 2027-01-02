@@ -58,7 +58,7 @@ fn reflected_inventory() {
         module.push('\n');
     }
     module.push_str(");\n");
-    fixture("src/rooms/inventory-schema.mjs", &module);
+    fixture("src/rooms/inventory-schema.ts", &module);
 
     let mut samples = header.to_string();
     for (name, key, effort) in [("application", None, 1), ("signed", Some([2u8; 33]), 8)] {
@@ -79,5 +79,5 @@ fn reflected_inventory() {
         assert_eq!(from_pssz::<Inventory>(&packed).unwrap(), packet);
         writeln!(samples, "export const {name} = Uint8Array.from({packed:?})").unwrap();
     }
-    fixture("test/rooms-inventory-vectors.mjs", &samples);
+    fixture("test/rooms-inventory-vectors.ts", &samples);
 }

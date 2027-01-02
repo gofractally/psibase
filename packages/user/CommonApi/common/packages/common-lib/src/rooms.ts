@@ -1,5 +1,5 @@
 import { dock, dockOrigin } from "./dock";
-import { connectRoom } from "./rooms/transport.mjs";
+import { connectRoom } from "./rooms/transport.ts";
 
 export type RoomRef = { room: string; protocolOwner: string; protocolName: string; major: number };
 export type RoomStatus = { joined: boolean; peers: number; assigned: number };

@@ -16,7 +16,7 @@ export const roomCodec = {
         return signal.encodeChecked({ ...value, peer: BigInt(value.peer), attempt: BigInt(value.attempt) });
     },
     async read(data: Uint8Array) {
-        if (data.byteLength > 8192 || !update.validate(data).ok) throw Error("Invalid room update");
-        return update.decode(data);
+        if (data.byteLength > 8192) throw Error("Invalid room update");
+        return update.decode(data, { borrowBytes: true });
     },
 };

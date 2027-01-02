@@ -31,7 +31,7 @@ Subscribers keep bounded inventories and fetch missing messages in batches. Peer
 
 ## Browser inventory
 
-The [Rust PSIO definitions](tests/inventory.rs) describe the WebRTC datagram. The [SDK](../../user/CommonApi/common/packages/common-lib/src/rooms/inventory.mjs) loads the reflected schema, checks PSSZ and matches its scope to the receiving data channel. The public scope includes `psibase/inventory/pssz/v1`. Update participating browsers together because older inventories use different scopes. This change leaves node discovery and signaling intact.
+The [Rust PSIO definitions](tests/inventory.rs) describe the WebRTC datagram. The [SDK](../../user/CommonApi/common/packages/common-lib/src/rooms/inventory.ts) loads the reflected schema, checks PSSZ and matches its scope to the receiving data channel. The public scope includes `psibase/inventory/pssz/v1`. Update participating browsers together because older inventories use different scopes. This change leaves node discovery and signaling intact.
 
 Each datagram can carry 32 advertisements, 32 requests and 16 replies within 12 KiB. The 64-bit hints and full 16-byte IDs share each direction's allowance. A reply carries a full ID, an optional compressed public key and at most 2,500 payload bytes. Signed lines require the key. Application admission forbids it. The receiver selects the mode and verifies the body against its ID. The datagram boundary delimits the final PSSZ payload.
 

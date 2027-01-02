@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { workMeter } from '../src/rooms/work.mjs'
+import { workMeter } from '../src/rooms/work.ts'
 
 test('sustained load raises the floor, steady traffic holds it and idle time lowers it lazily', () => {
   let now = 0
   const m = workMeter(1, { max: 4, target: 25 }, () => now)
-  const run = (n, r) => {
+  const run = (n: number, r: number) => {
     for (let i = 0; i < n; i++) {
       for (let k = 0; k < r; k++) m.observe()
       now += 1000

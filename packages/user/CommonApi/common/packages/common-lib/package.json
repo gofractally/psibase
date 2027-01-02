@@ -51,7 +51,7 @@
         "dev": "vite",
         "build": "node ../../../../../if-build-needed.mjs 'tsc -b --noEmit && vite build && vite build --config vite.account.config.ts && vite build --config vite.preferences.config.ts && vite build --config vite.cid.config.ts && vite build --config vite.tapos.config.ts'",
         "preview": "vite preview",
-        "test": "node --test test/*.test.mjs",
+        "test": "node --test test/*.test.mjs test/*.test.ts",
         "format": "prettier --write 'src/**/*.ts'"
     },
     "devDependencies": {

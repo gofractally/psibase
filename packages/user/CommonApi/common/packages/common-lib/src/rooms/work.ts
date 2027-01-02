@@ -1,8 +1,20 @@
+import type { RoomPolicy } from '../rooms.ts'
+export type WorkHint = { work: number; workUntil: number }
+type Policy = RoomPolicy & {
+  wait?: number
+  adminsOnly?: boolean
+  incarnation?: string
+}
+export type { Policy }
 // Stream-local, event driven. Only committed live lines count as pressure.
 // Empty seconds are evaluated lazily, so quiet rooms need no sampler.
-export function workMeter(floor, adaptive, now) {
+export function workMeter(
+  floor: number,
+  adaptive: RoomPolicy['adaptive'],
+  now: () => number,
+) {
   const max = adaptive?.max ?? floor
-  const target = adaptive?.target
+  const target = adaptive?.target ?? 0
   let bits = floor,
     peak = bits,
     rises = 0,
@@ -47,7 +59,7 @@ export function workMeter(floor, adaptive, now) {
     },
     // Neighbors cannot lower the local admission floor. Allow a strict
     // majority of fresh hints to buy at most one extra bit on publication.
-    publish(neighbors = []) {
+    publish(neighbors: Iterable<WorkHint> = []) {
       const n = clock()
       if (!adaptive || n === max) return n
       let up = 0,
@@ -67,9 +79,9 @@ export function workMeter(floor, adaptive, now) {
 
 // A host may resolve the requested final block asynchronously. The WASM
 // binding still checks the exact height and the signed block hint.
-export async function policyAt(p, work, block) {
+export async function policyAt(p: Policy, work: number, block?: number) {
   if (!work) return p
-  const start = await p.start(block)
+  const start = await p.start?.(block)
   if (!start) return null
   return { ...p, work, start: () => start }
 }

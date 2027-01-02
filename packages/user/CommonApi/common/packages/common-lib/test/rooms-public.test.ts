@@ -1,14 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import './rooms-loader.mjs'
-const { serviceStream } = await import('../src/rooms/public.mjs')
+import './rooms-loader.ts'
+const { serviceStream } = await import('../src/rooms/public.ts')
 
 test('a local subscription only accepts replies from Home for its id', (t) => {
-  const sent = [],
-    received = [],
-    errors = []
+  type Message = { id: string; op: string }
+  const sent: [Message, string][] = [],
+    received: Uint8Array[] = [],
+    errors: unknown[] = []
   const parent = {
-    postMessage(m, origin) {
+    postMessage(m: Message, origin: string) {
       sent.push([m, origin])
     },
   }
@@ -23,7 +24,7 @@ test('a local subscription only accepts replies from Home for its id', (t) => {
     t.after(() =>
       saved
         ? Object.defineProperty(globalThis, key, saved)
-        : delete globalThis[key],
+        : Reflect.deleteProperty(globalThis, key),
     )
   }
   const stream = serviceStream(
@@ -43,7 +44,7 @@ test('a local subscription only accepts replies from Home for its id', (t) => {
     id,
     data,
   })
-  const reply = (source, origin, fields = {}) =>
+  const reply = (source: object, origin: string, fields = {}) =>
     events.dispatchEvent(
       Object.assign(new Event('message'), {
         source,

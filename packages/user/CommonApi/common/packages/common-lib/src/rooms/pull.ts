@@ -6,22 +6,96 @@ import {
   MAX_IDS,
   short,
   unpack,
-} from './inventory.mjs'
-export { MAX_PACKET, pack, unpack } from './inventory.mjs'
+} from './inventory.ts'
+export { MAX_PACKET, pack, unpack } from './inventory.ts'
 
-const ranked = (a, b) =>
-  a.rank > b.rank ? -1 : a.rank < b.rank ? 1 : recent(a, b)
-const recent = (a, b) =>
-  b.at - a.at || b.tick - a.tick || b.id.localeCompare(a.id)
-const limit = (map, n) => {
-  while (map.size > n) map.delete(map.keys().next().value)
+import type { RoomScore } from '../rooms.ts'
+import type { InventoryId } from './inventory.ts'
+import type { Policy, WorkHint, workMeter } from './work.ts'
+import type { carrier } from './webrtc.ts'
+
+export interface RoomEvent {
+  id: string
+  author: string
+  line: Uint8Array
+  bytes: Uint8Array
+  at: number
+  expires: number
+  tick: number
+  hint?: bigint
+  key?: string
+  version?: number
+  parents?: string[]
+  local?: boolean
+  priority?: RoomScore
+  round?: number
+  rank?: number | bigint
+}
+type Events = Map<string, RoomEvent>
+interface QueueState {
+  scope: Uint8Array
+  code: string
+  p: Policy
+  work: ReturnType<typeof workMeter>
+  events: Events
+  seen: Map<string, number>
+  ingress: Map<string, number>
+  pending: number
+  application: boolean
+  drops: Record<string, number>
+}
+interface Link extends WorkHint {
+  sent: Map<InventoryId, string>
+  theirs: Map<InventoryId, boolean>
+  offers: Events
+  replies: Events
+  wants: InventoryId[]
+  full: boolean
+  blocked?: boolean
+}
+interface Pending {
+  sources: Map<string, InventoryId>
+  peer?: string
+  requested?: InventoryId
+  received?: boolean
+  last: number
+  until: number
+}
+interface Ticket {
+  peer: string
+  token: bigint
+  id: string
+  key?: Uint8Array<ArrayBuffer>
+  line: Uint8Array<ArrayBuffer>
+  m: Pending
+}
+interface Options {
+  now(): number
+  send: ReturnType<typeof carrier>['send']
+  allowed(peer: string): boolean
+  admit(ticket: Ticket, valid: () => boolean): Promise<string | undefined>
 }
 
-export function pullStream(s, { now, send, allowed, admit }) {
-  const links = new Map(),
-    known = new Map(),
-    missing = new Map(),
-    inbox = new Map()
+const ranked = (a: RoomEvent, b: RoomEvent) =>
+  (a.rank ?? 0) > (b.rank ?? 0)
+    ? -1
+    : (a.rank ?? 0) < (b.rank ?? 0)
+      ? 1
+      : recent(a, b)
+const recent = (a: RoomEvent, b: RoomEvent) =>
+  b.at - a.at || b.tick - a.tick || b.id.localeCompare(a.id)
+const limit = <K, V>(map: Map<K, V>, n: number) => {
+  while (map.size > n) map.delete(map.keys().next().value!)
+}
+
+export function pullStream(
+  s: QueueState,
+  { now, send, allowed, admit }: Options,
+) {
+  const links = new Map<string, Link>(),
+    known = new Map<bigint, string | null>(),
+    missing = new Map<bigint, Pending>(),
+    inbox = new Map<bigint, Ticket>()
   // Interactive traffic can turn around immediately. Under sustained
   // traffic, one frame per direction can carry all three phases together.
   let active = 0,
@@ -36,13 +110,14 @@ export function pullStream(s, { now, send, allowed, admit }) {
     }
     if (++count >= 5) batchUntil = t + 800
   }
-  let timer,
+  let timer: ReturnType<typeof setTimeout> | undefined,
     due = Infinity,
-    pumpTimer,
+    pumpTimer: ReturnType<typeof setTimeout> | undefined,
     last = -Infinity,
     repairAt = Infinity,
     closed = false
-  const live = (e, t) => e && e.expires > t && s.events.get(e.id) === e
+  const live = (e: RoomEvent | undefined, t: number): e is RoomEvent =>
+    !!e && e.expires > t && s.events.get(e.id) === e
   function wake(at = now()) {
     if (closed || !links.size) return
     const target = Math.max(last + (now() < batchUntil ? 145 : 8), at + 5)
@@ -50,12 +125,12 @@ export function pullStream(s, { now, send, allowed, admit }) {
     clearTimeout(timer)
     due = target
     timer = setTimeout(flush, Math.max(0, target - now()))
-    timer.unref?.()
+    ;(timer as { unref?(): void }).unref?.()
   }
   // Re-evaluate a local preference once per decision, never per comparison.
   // A bad score must not disrupt delivery or change the validity of a line.
   let round = 0
-  function score(e, t) {
+  function score(e: RoomEvent, t: number) {
     if (e.round === round) return
     e.round = round
     e.rank = 0
@@ -66,7 +141,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
       /* default to recency */
     }
   }
-  function queue(map, e) {
+  function queue(map: Events, e: RoomEvent) {
     map.set(e.id, e)
     if (map.size > 64) {
       const t = now()
@@ -80,11 +155,11 @@ export function pullStream(s, { now, send, allowed, admit }) {
         score(item, t)
         if (!worst || ranked(item, worst) > 0) worst = item
       }
-      map.delete(worst.id)
+      if (worst) map.delete(worst.id)
       ++s.drops.queue
     }
   }
-  function learned(e, origin) {
+  function learned(e: RoomEvent, origin?: string | null) {
     if (!origin) activity()
     const h = e.hint ?? short(e.id)
     e.hint = h
@@ -104,7 +179,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
       wake()
     }
   }
-  function forget(id) {
+  function forget(id: string) {
     const h = short(id)
     if (known.get(h) === id) known.delete(h)
     else if (known.get(h) === null) {
@@ -121,7 +196,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
       l.theirs.delete(h)
     }
   }
-  function sync(peer) {
+  function sync(peer: string) {
     if (!allowed(peer) || (!links.has(peer) && links.size >= 16)) return
     if (!links.has(peer))
       links.set(peer, {
@@ -130,17 +205,20 @@ export function pullStream(s, { now, send, allowed, admit }) {
         sent: new Map(),
         theirs: new Map(),
         full: true,
+        wants: [],
+        work: 0,
+        workUntil: 0,
       })
-    links.get(peer).full = s.events.size > 0
+    links.get(peer)!.full = s.events.size > 0
     if (s.events.size) wake()
   }
-  function flow(peer, ready) {
+  function flow(peer: string, ready: boolean) {
     const link = links.get(peer)
     if (!link || !!link.blocked === !ready) return
     link.blocked = !ready
     if (ready) wake()
   }
-  function detach(peer) {
+  function detach(peer: string) {
     links.delete(peer)
     for (const [id, m] of missing) {
       m.sources.delete(peer)
@@ -156,14 +234,15 @@ export function pullStream(s, { now, send, allowed, admit }) {
       due = repairAt = Infinity
     } else if (missing.size) wake()
   }
-  function have(id) {
+  function have(id: InventoryId) {
     return compact(id) ? known.has(id) : s.seen.has(id)
   }
-  function note(peer, l, id) {
+  function note(peer: string, l: Link, id: InventoryId) {
     const h = short(id)
     l.theirs.set(id, true)
     limit(l.theirs, 256)
-    l.offers.delete(compact(id) ? known.get(id) : id)
+    const full = compact(id) ? known.get(id) : id
+    if (full) l.offers.delete(full)
     if (have(id)) return
     // Merge simultaneous ads across neighbors. Only one may supply a line.
     if (!missing.has(h)) {
@@ -172,13 +251,13 @@ export function pullStream(s, { now, send, allowed, admit }) {
         return
       }
       activity()
-      missing.set(h, { sources: new Map() })
+      missing.set(h, { sources: new Map(), last: now(), until: 0 })
     }
-    const m = missing.get(h)
+    const m = missing.get(h)!
     if (m.peer !== peer) m.sources.set(peer, id)
     m.last = now()
   }
-  function valid(ticket) {
+  function valid(ticket: Ticket) {
     return (
       !closed &&
       missing.get(ticket.token) === ticket.m &&
@@ -209,10 +288,10 @@ export function pullStream(s, { now, send, allowed, admit }) {
           },
           Math.ceil(wait) + Math.min(25, (burst - 1) * step),
         )
-        pumpTimer.unref?.()
+        ;(pumpTimer as { unref?(): void }).unref?.()
         return
       }
-      const [id, x] = inbox.entries().next().value
+      const [id, x] = inbox.entries().next().value!
       inbox.delete(id)
       if (!valid(x) || s.seen.has(x.id)) continue
       // publicId() is asynchronous too. Count it before starting a batch.
@@ -231,7 +310,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
         })
     }
   }
-  function receive(peer, frame) {
+  function receive(peer: string, frame: Uint8Array) {
     const l = links.get(peer)
     if (!l) return false
     const packet = unpack(frame, !!s.p.work, s.application)
@@ -244,7 +323,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
     for (const id of packet.offers.reverse()) note(peer, l, id)
     for (const id of packet.wants) {
       const full = l.sent.get(id)
-      const e = s.events.get(full)
+      const e = full ? s.events.get(full) : undefined
       if (!live(e, now())) continue
       l.sent.delete(id)
       queue(l.replies, e)
@@ -270,7 +349,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
       // await, without retaining a whole packet or aliasing caller memory.
       inbox.set(id, {
         id: r.id,
-        key: r.key && new Uint8Array(r.key),
+        key: r.key ? new Uint8Array(r.key) : undefined,
         line: new Uint8Array(r.line),
         token: id,
         m,
@@ -292,7 +371,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
     if (!links.size) return
     const repair = t >= repairAt
     if (repair) repairAt = Infinity
-    let full,
+    let full: RoomEvent[] | undefined,
       again = false,
       next = repairAt
     for (const l of links.values()) l.wants = []
@@ -321,7 +400,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
     // Local observation order is all we know until the line verifies.
     for (const id of ready.reverse()) {
       if (credit <= 0) break
-      const m = missing.get(id)
+      const m = missing.get(id)!
       for (const [source, hint] of m.sources) {
         const l = links.get(source)
         if (!l) {
@@ -372,7 +451,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
       const replies = [...l.replies.values()].sort(ranked)
       if (!offers.length && !replies.length && !l.wants.length) continue
       const hints = offers.map((e) =>
-        exact || known.get(e.hint) === null ? e.id : e.hint,
+        exact || known.get(e.hint!) === null ? e.id : (e.hint ?? short(e.id)),
       )
       const { frame, count: sentReplies } = encodeInventory(
         s.scope,
@@ -385,6 +464,7 @@ export function pullStream(s, { now, send, allowed, admit }) {
       const sent = send(peer, frame, undefined, s.code)
       for (const id of l.wants) {
         const m = missing.get(short(id))
+        if (!m) continue
         if (!sent) {
           m.peer = undefined
           continue

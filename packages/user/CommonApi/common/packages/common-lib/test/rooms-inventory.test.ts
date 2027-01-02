@@ -1,18 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import './rooms-loader.mjs'
-import { signed, application } from './rooms-inventory-vectors.mjs'
+import './rooms-loader.ts'
+import { signed, application } from './rooms-inventory-vectors.ts'
 const { inventory, unpack, pack, encodeInventory, MAX_PACKET } =
-  await import('../src/rooms/inventory.mjs')
+  await import('../src/rooms/inventory.ts')
 
 for (const [name, frame, app] of [
   ['signed', signed, false],
   ['application', application, true],
-]) {
+] as const) {
   test('Rust PSIO ↔ browser PSSZ inventory, ' + name, () => {
     const shifted = new Uint8Array(frame.length + 12).subarray(7, -5)
     shifted.set(frame)
-    const { scope, effort, offers, wants, replies } = unpack(shifted, !app, app)
+    const decoded = unpack(shifted, !app, app)
+    assert.ok(decoded)
+    const { scope, effort, offers, wants, replies } = decoded
     assert.deepEqual(offers, [0n, 1n << 63n, (1n << 64n) - 1n, '11'.repeat(16)])
     assert.deepEqual(wants, [1n, '22'.repeat(16)])
     assert.equal(replies[0].line.buffer, shifted.buffer)
@@ -31,7 +33,7 @@ for (const [name, frame, app] of [
       undefined,
     )
     assert.equal(
-      unpack(Uint8Array.of(...frame, 0), !app, app).replies[0].line.length,
+      unpack(Uint8Array.of(...frame, 0), !app, app)?.replies[0].line.length,
       7,
     )
   })
@@ -54,7 +56,9 @@ test('room policy limits combined IDs and advertised effort', () => {
 })
 
 test('a batch keeps the longest prefix of ranked replies that fits', () => {
-  const { scope, offers, wants, replies } = unpack(signed, true)
+  const decoded = unpack(signed, true)
+  assert.ok(decoded)
+  const { scope, offers, wants, replies } = decoded
   const all = Array.from({ length: 16 }, (_, i) => ({
     ...replies[0],
     line: new Uint8Array(2500).fill(i),
@@ -63,7 +67,7 @@ test('a batch keeps the longest prefix of ranked replies that fits', () => {
   assert.ok(frame.length <= MAX_PACKET)
   assert.ok(count > 0 && count < all.length)
   assert.deepEqual(
-    unpack(frame).replies.map((r) => r.line[0]),
+    unpack(frame)?.replies.map((r) => r.line[0]),
     all.slice(0, count).map((r) => r.line[0]),
   )
   const packet = inventory.decode(frame)

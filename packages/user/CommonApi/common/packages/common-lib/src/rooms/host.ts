@@ -1,24 +1,95 @@
 // The host owns the authenticated caller, membership source and carrier.
 // Only the object returned by forApp() crosses the local permission boundary.
-import { workMeter, policyAt } from './work.mjs'
-import { pullStream } from './pull.mjs'
-import { inventoryScope, MAX_PACKET } from './inventory.mjs'
-import { judge, hash, join, hex, bytes, u64, rand, publicId } from './codec.mjs'
+import { workMeter, policyAt } from './work.ts'
+import { pullStream } from './pull.ts'
+import { inventoryScope, MAX_PACKET } from './inventory.ts'
+import { judge, hash, join, hex, bytes, u64, rand, publicId } from './codec.ts'
 
-const order = (a, b) =>
+import type { RoomRef, RoomOptions, RoomAdmission } from '../rooms.ts'
+import type { Member } from './codec.ts'
+import type { Policy } from './work.ts'
+import type { RoomEvent } from './pull.ts'
+import type { carrier } from './webrtc.ts'
+
+export type RoomIdentity =
+  | Awaited<ReturnType<typeof judge>>
+  | { key: string; backend: 'application' }
+interface HostOptions {
+  module?: WebAssembly.Module
+  identity?: RoomIdentity
+  openGossip?: boolean
+  admit?: RoomAdmission
+  priority?: RoomOptions['priority']
+  chain: string
+  actor: string
+  member(id: string, room: string): Member | null | undefined
+  policy(ref: RoomRef): Policy | undefined
+  grant(app: string, ref: RoomRef, access: string): boolean
+  send: ReturnType<typeof carrier>['send']
+  now?: () => number
+}
+interface HistoryRequest {
+  token: string
+  until: number
+  left: number
+}
+interface Expected {
+  id: string
+  valid(): boolean
+  hint: bigint
+}
+interface Stream {
+  code: string
+  scope: Uint8Array
+  p: Policy
+  ref: RoomRef
+  work: ReturnType<typeof workMeter>
+  application: boolean
+  stamps: Map<string, { at: number; until: number }>
+  pending: number
+  drops: Record<string, number>
+  generation: bigint
+  events: Map<string, RoomEvent>
+  seen: Map<string, number>
+  rates: Map<string, number>
+  ingress: Map<string, number>
+  attempts: Map<string, number>
+  repair: Map<string, number>
+  asks: Map<string, HistoryRequest>
+  pull?: ReturnType<typeof pullStream>
+  cleanup?: ReturnType<typeof setTimeout>
+  cleanupAt?: number
+}
+type Listener = (reason: string, id?: string) => void
+interface Handle {
+  s: Stream
+  app: string
+  access: string
+  signal: Listener
+  close(): void
+}
+
+const order = (a: RoomEvent, b: RoomEvent) =>
   a.at - b.at || a.tick - b.tick || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-const valid = (n, limit) => Number.isSafeInteger(n) && n > 0 && n <= limit
-function budget(map, key, now, ms, burst) {
+const valid = (n: number, limit: number) =>
+  Number.isSafeInteger(n) && n > 0 && n <= limit
+function budget(
+  map: Map<string, number>,
+  key: string,
+  now: number,
+  ms: number,
+  burst: number,
+) {
   const next = map.get(key) ?? 0
   if (next > now + (burst - 1) * ms) return false
   map.set(key, Math.max(now, next) + ms)
   return true
 }
-function policyFor(p) {
+function policyFor(p: Policy | undefined) {
   if (
     !p ||
     (p.work !== undefined &&
-      p.work !== false &&
+      !Object.is(p.work, false) &&
       p.work !== 0 &&
       (!valid(p.work, 8) || typeof p.start !== 'function')) ||
     (p.adaptive !== undefined &&
@@ -44,7 +115,8 @@ function policyFor(p) {
 const LIVE = 0,
   ASK = 1,
   HISTORY = 2
-const nonzero = (id) => /^[1-9][0-9]{0,19}$/.test(id) && BigInt(id) < 1n << 64n
+const nonzero = (id: string) =>
+  /^[1-9][0-9]{0,19}$/.test(id) && BigInt(id) < 1n << 64n
 export async function createHost({
   module,
   identity,
@@ -58,20 +130,21 @@ export async function createHost({
   grant,
   send,
   now = Date.now,
-}) {
+}: HostOptions) {
   actor = String(actor)
   if (!nonzero(actor) || typeof chain !== 'string' || !chain)
     throw Error('Missing channel identity')
   const application = admit !== undefined
   if (application && (!openGossip || typeof admit !== 'function' || !identity))
     throw Error('Application admission needs a public routing identity')
-  const core = identity ?? (await judge(module))
+  if (!identity && !module) throw Error('Missing room verifier')
+  const core = identity ?? (await judge(module!))
   if (openGossip && actor !== (await publicId(bytes(core.key))))
     throw Error('Session key does not match actor')
-  const streams = new Map(),
-    handles = new Set()
+  const streams = new Map<string, Stream>(),
+    handles = new Set<Handle>()
   let stopped = false
-  function standing(id, ref) {
+  function standing(id: string, ref: RoomRef) {
     const row = member(id, ref.room)
     return row &&
       !row.banned &&
@@ -80,7 +153,7 @@ export async function createHost({
       ? row
       : null
   }
-  function permitted(h) {
+  function permitted(h: Handle) {
     const row = standing(actor, h.s.ref)
     const p = policy(h.s.ref)
     return (
@@ -94,11 +167,11 @@ export async function createHost({
       grant(h.app, h.s.ref, h.access)
     )
   }
-  function notify(s, id) {
+  function notify(s: Stream, id?: string) {
     s.generation++
     for (const h of handles) if (h.s === s) h.signal('changed', id)
   }
-  function discard(s, e) {
+  function discard(s: Stream, e: RoomEvent) {
     s.events.delete(e.id)
     try {
       e.priority?.release?.()
@@ -106,7 +179,7 @@ export async function createHost({
       /* cleanup must remain independent of the local policy */
     }
   }
-  function trim(s, time) {
+  function trim(s: Stream, time: number) {
     let dirty = false
     for (const e of s.events.values())
       if (
@@ -128,7 +201,7 @@ export async function createHost({
       s.attempts,
     ])
       for (const [k, v] of map)
-        if ((v.until ?? v) <= time) {
+        if ((typeof v === 'number' ? v : v.until) <= time) {
           map.delete(k)
           if (map === s.seen) s.pull?.forget(k)
         }
@@ -137,7 +210,7 @@ export async function createHost({
   // Ephemeral channels must release payloads even when nobody sends or
   // requests another line. Batch nearby cleanup work behind a single timer.
   // Reads, inventory and repair always enforce the exact deadline themselves.
-  function expireIdle(s, deadline) {
+  function expireIdle(s: Stream, deadline: number) {
     if (
       (!s.p.minRemainingMs && !openGossip) ||
       deadline >= (s.cleanupAt ?? Infinity)
@@ -154,27 +227,27 @@ export async function createHost({
       for (const expiry of s.seen.values()) next = Math.min(next, expiry)
       expireIdle(s, next)
     }, delay)
-    s.cleanup.unref?.()
+    ;(s.cleanup as { unref?(): void }).unref?.()
   }
   function sweep() {
     for (const h of handles) if (!permitted(h)) h.close()
     for (const s of streams.values()) trim(s, now())
   }
-  function ordered(s) {
+  function ordered(s: Stream) {
     return [...s.events.values()].sort(order)
   }
   async function insert(
-    s,
-    time,
-    author,
-    line,
-    history,
-    origin,
-    proof,
-    request,
-    publisher,
-    expected,
-    stillPublishing = () => true,
+    s: Stream,
+    time: number,
+    author: string,
+    line: Uint8Array,
+    history: boolean,
+    origin: string | null,
+    proof: Member | null,
+    request?: HistoryRequest | null,
+    publisher?: Handle | null,
+    expected?: Expected,
+    stillPublishing: () => boolean = () => true,
   ) {
     const current = proof || standing(author, s.ref)
     if (!current) return
@@ -191,11 +264,12 @@ export async function createHost({
       return
     // Each check owns its WASM result across the await. Reserve neither
     // actor quota nor an event ID until the signature is authenticated.
+    if (!('verify' in core)) return
     let result
     ++s.pending
     try {
       if (!history && time < (s.rates.get(author) ?? 0)) return
-      let validation = s.p
+      let validation: Policy | null = s.p
       if (s.p.work) {
         if (line.length < 6) return
         const block = new DataView(line.buffer, line.byteOffset).getUint32(
@@ -235,7 +309,7 @@ export async function createHost({
           if (history)
             return (
               !!request &&
-              request === s.asks.get(origin) &&
+              request === s.asks.get(origin!) &&
               now() < request.until
             )
           const ms = 1000 / s.p.perSecond
@@ -269,7 +343,7 @@ export async function createHost({
       ![...handles].some((h) => h.s === s && permitted(h)) ||
       (history &&
         (!request ||
-          request !== s.asks.get(origin) ||
+          request !== s.asks.get(origin!) ||
           after >= request.until)) ||
       s.seen.size >= 8192 ||
       (s.rates.size >= 4096 && !s.rates.has(author)) ||
@@ -313,20 +387,20 @@ export async function createHost({
   // The pull queue hands us an owned record. The app gets an independent
   // snapshot and cannot modify the bytes retained or forwarded by the room host.
   async function acceptApp(
-    s,
-    line,
-    origin,
-    expected,
-    publisher,
-    current,
-    ttlMs,
+    s: Stream,
+    line: Uint8Array,
+    origin: string | null,
+    expected: Expected | null,
+    publisher?: Handle,
+    current: () => boolean = () => true,
+    ttlMs = s.p.ttl * 1000,
   ) {
     const p = s.p,
       start = now()
     const allowed = () =>
       !stopped &&
       streams.get(s.code) === s &&
-      (publisher ? permitted(publisher) && current() : expected.valid())
+      (publisher ? permitted(publisher) && current() : expected?.valid())
     if (s.stamps.size >= 4096 || s.rates.size >= 4096) trim(s, start)
     const ms = 1000 / p.perSecond,
       burst = Math.min(p.perSecond, 8)
@@ -354,7 +428,7 @@ export async function createHost({
       )
         return
       let limited = false
-      const available = (identity, issuedAt) => {
+      const available = (identity: string, issuedAt: number) => {
         if (
           typeof identity !== 'string' ||
           !identity.length ||
@@ -372,7 +446,7 @@ export async function createHost({
         return (!last || issuedAt > last.at) && (!!last || s.stamps.size < 4096)
       }
       const body = line.slice()
-      const result = await admit(body, { ref: s.ref, available, now: start })
+      const result = await admit?.(body, { ref: s.ref, available, now: start })
       if (!result && limited && publisher) throw Error('Channel rate limit')
       if (!result || !allowed() || s.seen.has(id) || !capacity()) return
       const {
@@ -424,7 +498,14 @@ export async function createHost({
       --s.pending
     }
   }
-  function commit(s, e, origin, expected, payload, history = false) {
+  function commit(
+    s: Stream,
+    e: RoomEvent,
+    origin: string | null,
+    expected: Expected | null | undefined,
+    payload: Uint8Array,
+    history = false,
+  ) {
     const { expires } = e
     s.seen.set(e.id, expires)
     s.events.set(e.id, e)
@@ -448,21 +529,21 @@ export async function createHost({
           /* ordinary delivery remains available */
         }
       }
-      s.pull.learned(e, origin)
+      s.pull?.learned(e, origin)
       return e.id
     }
     if (!history)
       send(null, join([LIVE], s.scope, u64(e.author), e.line), origin, s.code)
     return e.id
   }
-  function request(s, peer) {
-    if (openGossip) return s.pull.sync(peer)
+  function request(s: Stream, peer: string) {
+    if (openGossip) return s.pull?.sync(peer)
     if (!standing(peer, s.ref) || s.asks.size >= 128 || s.asks.has(peer)) return
     const token = rand(12)
     s.asks.set(peer, { token: hex(token), until: now() + 5000, left: 32 })
     send(peer, join([ASK], s.scope, token), undefined, s.code)
   }
-  function receive(peer, frame, route) {
+  function receive(peer: string, frame: Uint8Array, route?: string) {
     if (
       stopped ||
       !(frame instanceof Uint8Array) ||
@@ -474,6 +555,7 @@ export async function createHost({
       ? (route ?? inventoryScope(frame))
       : hex(frame.subarray(1, 33))
     if (route !== undefined && route !== code) return false
+    if (!code) return false
     const s = streams.get(code)
     if (!s) return false
     const time = now()
@@ -483,7 +565,7 @@ export async function createHost({
     )
       return false
     if (!budget(s.attempts, peer, time, 10, 48)) return false
-    if (openGossip) return s.pull.receive(peer, frame)
+    if (openGossip) return s.pull?.receive(peer, frame) ?? false
     if (frame[0] === ASK) {
       if (frame.length !== 45 || !budget(s.repair, peer, time, 2000, 1))
         return false
@@ -528,9 +610,9 @@ export async function createHost({
       request,
     ).then(Boolean, () => false)
   }
-  function forApp(app) {
+  function forApp(app: string) {
     return Object.freeze({
-      async open(ref, access = 'read') {
+      async open(ref: RoomRef, access = 'read') {
         const { room, protocolOwner, protocolName, major } = ref
         if (
           ![room, protocolOwner, protocolName].every(
@@ -611,23 +693,25 @@ export async function createHost({
           if (openGossip) {
             s.drops.queue = 0
             s.drops.backpressure = 0
+            const target = s
             s.pull = pullStream(s, {
               now,
               send,
               allowed: (peer) =>
-                !!standing(peer, s.ref) &&
-                [...handles].some((h) => h.s === s && permitted(h)),
+                !!standing(peer, target.ref) &&
+                [...handles].some((h) => h.s === target && permitted(h)),
               async admit({ key, peer, line, id, token }, valid) {
                 if (application)
-                  return acceptApp(s, line, peer, {
+                  return acceptApp(target, line, peer, {
                     id,
                     valid,
                     hint: token,
                   })
+                if (!key) return
                 const author = await publicId(key)
                 if (!nonzero(author) || !valid()) return
                 return insert(
-                  s,
+                  target,
                   now(),
                   author,
                   line,
@@ -653,8 +737,8 @@ export async function createHost({
           s.p = p
           s.work = workMeter(p.work, p.adaptive, now)
         }
-        const listeners = new Set()
-        const h = {
+        const listeners = new Set<Listener>()
+        const h: Handle = {
           app,
           s,
           access,
@@ -683,7 +767,7 @@ export async function createHost({
           }
         }
         return Object.freeze({
-          subscribe(f) {
+          subscribe(f: Listener) {
             check()
             listeners.add(f)
             return () => listeners.delete(f)
@@ -698,7 +782,7 @@ export async function createHost({
           },
           // Resolve a change notification against the current channel.
           // Recheck access and retention, even after a slow app callback.
-          read(id) {
+          read(id: string) {
             check()
             const e = s.events.get(id)
             if (!e) return
@@ -708,7 +792,7 @@ export async function createHost({
             }
             if (!openGossip) {
               const row = standing(e.author, ref)
-              if (row?.key !== e.key || row.version !== e.version) return
+              if (!row || row.key !== e.key || row.version !== e.version) return
             }
             return {
               author: e.author,
@@ -744,12 +828,16 @@ export async function createHost({
               ),
             }
           },
-          async prepareWork(on) {
+          async prepareWork(on: boolean) {
             check()
             if (on && !p.work) throw Error('Work is disabled')
-            if (on && !(await s.p.start())) throw Error('No work anchor')
+            if (on && !(await s.p.start?.())) throw Error('No work anchor')
           },
-          async publish(body, ttlMs = p.ttl * 1000, current = () => true) {
+          async publish(
+            body: Uint8Array,
+            ttlMs = p.ttl * 1000,
+            current: () => boolean = () => true,
+          ) {
             check()
             if (
               access !== 'publish' ||
@@ -781,13 +869,13 @@ export async function createHost({
               last = entries.at(-1)
             const at = Math.max(time, last?.at || 0),
               tick = at === last?.at ? last.tick + 1 : 0
-            const named = new Set(entries.flatMap((e) => e.parents))
+            const named = new Set(entries.flatMap((e) => e.parents ?? []))
             const parents = entries
               .filter((e) => !named.has(e.id))
               .slice(-2)
               .map((e) => e.id)
               .sort()
-            let mining = p
+            let mining: Policy | null = p
             if (p.work) {
               body = new Uint8Array(body)
               mining = await policyAt(
@@ -804,10 +892,11 @@ export async function createHost({
                 throw Error('Publication expired')
             }
             fresh()
+            if (!('sign' in core)) throw Error('Missing signing identity')
             const line = await core.sign(
               scope,
               actor,
-              standing(actor, ref).version,
+              standing(actor, ref)!.version,
               at,
               tick,
               ttlMs / 1000,
@@ -845,22 +934,22 @@ export async function createHost({
     forApp,
     receive,
     sweep,
-    routes(peer) {
+    routes(peer: string) {
       // Called once per recipient on every send. Check permission and membership
       // here without rescanning the entire message history for every peer.
-      const codes = new Set()
+      const codes = new Set<string>()
       for (const h of handles)
         if (permitted(h) && standing(peer, h.s.ref)) codes.add(h.s.code)
       return [...codes]
     },
-    flow(peer, scope, ready) {
+    flow(peer: string, scope: string, ready: boolean) {
       streams.get(scope)?.pull?.flow(peer, ready)
     },
-    disconnect(peer, scope) {
+    disconnect(peer: string, scope?: string) {
       for (const s of streams.values())
         if (!scope || scope === s.code) s.pull?.detach(peer)
     },
-    sync(peer, scope) {
+    sync(peer: string, scope?: string) {
       sweep()
       for (const s of streams.values())
         if ((!scope || s.code === scope) && [...handles].some((h) => h.s === s))

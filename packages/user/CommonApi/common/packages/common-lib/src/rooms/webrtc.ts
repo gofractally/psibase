@@ -1,10 +1,33 @@
+export interface RoomHost {
+  routes(peer: string): string[]
+  flow(peer: string, scope: string, ready: boolean): void
+  sync(peer: string, scope: string): void
+  disconnect(peer: string, scope?: string): void
+  receive(
+    peer: string,
+    frame: Uint8Array<ArrayBuffer>,
+    scope: string,
+  ): boolean | Promise<boolean>
+}
+type Link = {
+  host: RoomHost
+  connection: RTCPeerConnection
+  channels: Map<string, RTCDataChannel>
+  allowed(scope: string): boolean
+  incoming(event: RTCDataChannelEvent): void
+}
 // For a trusted room host with an existing, authenticated RTCPeerConnection.
 // The caller owns signaling and the connection. We only own our data channels.
-import { MAX_PACKET } from './inventory.mjs'
+import { MAX_PACKET } from './inventory.ts'
 const prefix = 'room-stream-v1-'
 export function carrier(changed = () => {}, pull = false) {
-  const links = new Map()
-  function send(peer, frame, except, scope) {
+  const links = new Map<string, Link>()
+  function send(
+    peer: string | null,
+    frame: Uint8Array,
+    except: string | null | undefined,
+    scope: string,
+  ) {
     let sent = 0
     for (const [id, link] of links) {
       if ((peer !== null && peer !== id) || id === except) continue
@@ -24,7 +47,7 @@ export function carrier(changed = () => {}, pull = false) {
       )
         continue
       try {
-        channel.send(frame)
+        channel.send(frame as Uint8Array<ArrayBuffer>)
         sent++
       } catch {
         /* peer may be closing */
@@ -32,7 +55,7 @@ export function carrier(changed = () => {}, pull = false) {
     }
     return sent
   }
-  function detach(peer) {
+  function detach(peer: string) {
     const link = links.get(peer)
     if (!link) return
     links.delete(peer)
@@ -41,12 +64,17 @@ export function carrier(changed = () => {}, pull = false) {
     for (const ch of link.channels.values()) ch.close()
     link.channels.clear()
   }
-  function attach(host, peer, connection, offerer) {
+  function attach(
+    host: RoomHost,
+    peer: string,
+    connection: RTCPeerConnection,
+    offerer: boolean,
+  ) {
     if (links.has(peer) || links.size >= 16)
       throw Error('Duplicate or excess room route')
-    const channels = new Map()
-    const allowed = (scope) => host.routes(peer).includes(scope)
-    function bind(ch) {
+    const channels = new Map<string, RTCDataChannel>()
+    const allowed = (scope: string) => host.routes(peer).includes(scope)
+    function bind(ch: RTCDataChannel) {
       const scope = ch.label.slice(prefix.length)
       if (
         !allowed(scope) ||
@@ -90,7 +118,7 @@ export function carrier(changed = () => {}, pull = false) {
         }
       }
     }
-    function incoming({ channel }) {
+    function incoming({ channel }: RTCDataChannelEvent) {
       if (!channel.label.startsWith(prefix)) return
       if (offerer) channel.close()
       else bind(channel)
