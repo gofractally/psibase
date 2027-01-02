@@ -108,6 +108,7 @@ export const KS_FIELDS = {
         answer: { secrets: list(bytes("a box's secret", 32)) },
     },
     "ks/account-keys": { answer: { firstContact } },
+    "ks/made-keys": { answer: { owner: key, active: key } },
     "ks/key-ask": { request: { firstContact, nonce: bytes("an ask's random bytes", 16) }, answer: { ask: bytes("an ask", 49) } },
     "ks/key-answer": { request: { ask: bytes("an ask", 49) }, answer: { answer: bytes("an answer", 66, 98) } },
     "ks/key-answer-open": { request: { firstContact, answer: bytes("an answer", 66, 98) }, answer: { key: bytes("a public key", 33, 65) } },

@@ -102,6 +102,15 @@ export interface VaultRecord {
      */
     provisional?: boolean;
     /**
+     * THE NEW ACCOUNT'S TWO PUBLIC KEYS, each as the chain holds a key (its
+     * SubjectPublicKeyInfo bytes), and nothing else. Kept only while the
+     * mark above stands: the page that made the vault writes them once
+     * (`keepMadeKeys`), a vault made anew has none until its own making
+     * writes them (`create`), and they go with the mark (`confirm`). Read
+     * by `madeKeys` alone.
+     */
+    madeKeys?: MadeKeys;
+    /**
      * V IS P, the vault secret from the passkey (derive.ts): a vault made
      * since 2026-12-10 by the passkey itself. Absent: V was made at random
      * in a browser (before then), or came from a backup file.
@@ -685,9 +694,35 @@ export const confirm = async (id: string, since: number) => {
     await update(id, (record) => {
         if (locksOf(record) !== since) throw new LockedMeanwhile();
         if (!record?.provisional) return undefined;
-        const { provisional: _was, ...own } = record;
+        // (The new account's two public keys are kept for as long as the mark: they go with it.)
+        const { provisional: _was, madeKeys: _keys, ...own } = record;
         return own;
     });
+};
+
+/** A new account's two public keys, each as the chain holds a key: its SubjectPublicKeyInfo bytes. */
+export type MadeKeys = { owner: Uint8Array; active: Uint8Array };
+
+/**
+ * The page that made a new account's vault keeps the account's two public keys with it, for as long as the vault
+ * carries the mark of that making: what is asked about the new account later is answered from here, when what the
+ * passkey unlocked is no longer held.
+ *
+ * `since`: the vault's count as its making answered it. Where it moved the record is another making's, and nothing
+ * is written (`LockedMeanwhile`). A record without the mark is written nothing.
+ */
+export const keepMadeKeys = async (id: string, since: number, keys: MadeKeys) => {
+    await update(id, (record) => {
+        if (locksOf(record) !== since) throw new LockedMeanwhile();
+        if (!record?.provisional) return undefined;
+        return { ...record, madeKeys: { owner: keys.owner, active: keys.active } };
+    });
+};
+
+/** The two public keys kept with a vault that carries the mark of a new account's making; nothing for any other vault, and where there is none. */
+export const madeKeys = async (id: string): Promise<MadeKeys | undefined> => {
+    const record = await load(id);
+    return record?.provisional ? record.madeKeys : undefined;
 };
 
 /** What a sealed state holds, opened with the state key; nothing yet where there is no state. */

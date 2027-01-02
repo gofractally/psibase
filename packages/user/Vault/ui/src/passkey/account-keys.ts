@@ -313,11 +313,11 @@ const PKCS8_K1 = Uint8Array.from([
     0x27, 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20,
 ]);
 
+/** The public key of a private key as the chain holds a key: its DER SubjectPublicKeyInfo (compressed point). */
+export const publicKeyDer = (secret: Uint8Array): Uint8Array => concatBytes(SPKI_K1_COMPRESSED, secp256k1.getPublicKey(secret, true));
+
 /** Hex DER SubjectPublicKeyInfo (compressed point) of a private key. */
-export const publicKeyHex = (secret: Uint8Array): string =>
-    bytesToHex(
-        concatBytes(SPKI_K1_COMPRESSED, secp256k1.getPublicKey(secret, true)),
-    );
+export const publicKeyHex = (secret: Uint8Array): string => bytesToHex(publicKeyDer(secret));
 
 /** A private key as a PKCS#8 PEM, for the supervisor's key store only. */
 export const privateKeyPem = (secret: Uint8Array): string => {

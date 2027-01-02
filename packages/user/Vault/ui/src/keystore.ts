@@ -966,6 +966,13 @@ export type KeyStoreOp =
      */
     | { op: "ks/account-keys"; account: string }
     /**
+     * A NEW ACCOUNT'S TWO PUBLIC KEYS, while its vault here carries the mark of that making (store.ts `madeKeys`):
+     * `owner` and `active`, each the SubjectPublicKeyInfo bytes the chain would hold, at sequence 0. Neither member
+     * where no such vault is here: the account's own vault, none, or a frame's own storage under an app's pages.
+     * Public keys only; no passkey is asked for and nothing is opened.
+     */
+    | { op: "ks/made-keys"; account: string }
+    /**
      * THE ASK (ask.ts; the design's 6C), bytes throughout. `ks/key-ask`: the 49 bytes to put beside a message to `to`
      * in `app` (`firstContact`: `to`'s row, as the host read it; `nonce`: 16 fresh random bytes of the host's).
      * `ks/key-answer`: the vault's own key in `app` under `enc`, of `kind` (1 plain, 2 extended), sealed for the one
@@ -1330,6 +1337,11 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const keys = await accountKeysOf(account, v).finally(() => v.fill(0));
             if (!keys) throw noPortable(account);
             return { firstContact: keys.firstContact };
+        }
+        case "ks/made-keys": {
+            // (The vault's own storage only: a frame's own storage under an app's pages holds no vault.)
+            const keys = direct ? await store.madeKeys(store.vaultId(bytesToHex(await chainId()), String(request.account))) : undefined;
+            return keys ? { owner: keys.owner, active: keys.active } : {};
         }
         case "ks/key-ask":
         case "ks/key-answer":
