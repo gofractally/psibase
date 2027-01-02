@@ -137,6 +137,38 @@ export class DockRefused extends Error {
     }
 }
 
+const ENROLL_WHYS = ["not-sign-up-app", "no-sign-up-app", "signed-in", "not-in-front", "bad-name", "bad-request", "bad-resume", "busy", "not-read"] as const;
+/** Why the dock refused `dock.enroll` or `dock.enrollment`, as the dock names it. */
+export type DockEnrollWhy = (typeof ENROLL_WHYS)[number];
+const ENROLL_REFUSED = "Home did not take this request.";
+const ENROLL_UNREAD = "Home's answer could not be read.";
+
+/**
+ * The dock refused `dock.enroll` or `dock.enrollment`. `message` is the dock's own sentence, for the person (this
+ * library's general one where the dock gave none); `why` is the dock's name for the reason, or "refused" for a
+ * reason this library does not know.
+ */
+export class DockEnrollRefused extends Error {
+    readonly why: DockEnrollWhy | "refused";
+    constructor(why: unknown, words: unknown) {
+        super(typeof words === "string" && words ? words.slice(0, 300) : ENROLL_REFUSED);
+        this.name = "DockEnrollRefused";
+        this.why = ENROLL_WHYS.includes(why as DockEnrollWhy) ? (why as DockEnrollWhy) : "refused";
+    }
+}
+
+/**
+ * WHAT BECAME OF A NEW ACCOUNT'S ROUND (`dock.enrollment`). `none`: no round of this app is open in this tab.
+ * `made`: a passkey, a vault and the keys exist for `name`, and the chain's record of the name does not hold the
+ * keys yet. `active`: it holds them. `cancelled`: no vault was made; `words` say why, for the person; said once,
+ * and `none` after it. `request`: the bytes this app gave `dock.enroll`. `owner`, `active`: the new account's two
+ * PUBLIC keys, each as the chain holds a key (`SubjectPublicKeyInfo` bytes). No other key reaches the app.
+ */
+export type DockEnrollment =
+    | { state: "none" }
+    | { state: "made" | "active"; name: string; request: Uint8Array; owner: Uint8Array; active: Uint8Array }
+    | { state: "cancelled"; name: string; request: Uint8Array; words: string };
+
 /** A round of the account's that an app's page cannot make inside a frame: the dock makes it, at the top. */
 export type DockRound = "sign-in" | "switch" | "manage" | "sign-out";
 
@@ -1248,15 +1280,40 @@ export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boo
     };
 };
 
+/**
+ * ONE QUESTION OF THE DOCK WITH A PORT OF ITS OWN FOR THE ONE ANSWER (`dock.enroll`, `dock.enrollment`): posted to the
+ * dock's origin only, and only from a page the dock frames at the top of its tab. Resolves with what the dock
+ * answered, as it came. NO CLOCK RUNS ON IT: a dock that answers nothing leaves the promise open for as long as
+ * this page lives.
+ */
+const askDock = async (message: object): Promise<unknown> => {
+    const target = dockOrigin();
+    // (At the top of its own tab a page has no dock: `start` says so.)
+    if (!target || window.parent !== window.top || !(await start())) throw Error("Open this app in Home.");
+    return new Promise((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        window.parent.postMessage({ dock: DOCK_PROTOCOL, ...message }, target, [port2]);
+        // (Heard only once the question is posted: where it could not be posted the promise rejects with the
+        // browser's own error, and no port is left listening. An answer cannot come before this: it waits in the port.)
+        port1.onmessage = ({ data }) => {
+            port1.close();
+            resolve(data);
+        };
+    });
+};
+
 export const dock = {
     /** Submit an independently signed transaction. Home asks the user before forwarding it.
-     * Prefer a client plugin's ordinary transaction API for user actions. No key is supplied. */
+     * Prefer a client plugin's ordinary transaction API for user actions. No key is supplied.
+     * WHILE NOBODY IS SIGNED IN the call is posted too, and Home's answer decides: it sends only the one
+     * transaction of the host's sign-up app for a new account (`enroll`), with nobody asked. Rejects with an
+     * `Error` whose `message` is Home's words; where Home named its reason, the error has it as `why`. */
     async submitSigned(proof: Uint8Array): Promise<{ status: number; applied: boolean; error?: string }> {
         if (!(proof instanceof Uint8Array) || !proof.length || proof.length > 16384)
             throw Error("Expected a signed transaction of at most 16 KiB.");
         const signed = new Uint8Array(proof);
         const target = dockOrigin();
-        if (!target || window.parent !== window.top || window === window.top || !(await start())?.account)
+        if (!target || window.parent !== window.top || window === window.top || !(await start()))
             throw Error("Open this app in Home and sign in.");
         return new Promise((resolve, reject) => {
             const { port1, port2 } = new MessageChannel();
@@ -1268,12 +1325,40 @@ export const dock = {
                 clearTimeout(timer);
                 port1.close();
                 if (!Number.isInteger(data?.status) || !data.status)
-                    return reject(Error(data?.error || "Home did not confirm this transaction."));
+                    return reject(Object.assign(Error(data?.error || "Home did not confirm this transaction."), typeof data?.why === "string" ? { why: data.why.slice(0, 40) } : {}));
                 resolve({ status: data.status, applied: data.applied === true, error: data.error });
             };
             window.parent.postMessage({ dock: DOCK_PROTOCOL, type: "submit-signed", signed }, target,
                 [port2, signed.buffer]);
         });
+    },
+    /**
+     * FOR THE HOST'S SIGN-UP APP, WHILE NOBODY IS SIGNED IN: a passkey, a vault and the keys are to be made for the
+     * new account `name`. `request`: this app's own value for the round, 16 to 128 bytes, which `enrollment` hands
+     * back (a copy is posted). `resume`: the path of this app the tab comes back to, at most 512 characters.
+     * WHERE THE DOCK BEGINS THE ROUND IT ANSWERS NOTHING AND TAKES THE TAB to the network's sign-in page: the
+     * promise then never settles. It only ever REJECTS: with a `DockEnrollRefused` where the dock refuses, and
+     * with an `Error` on a page the dock does not frame or for an answer that is no refusal.
+     */
+    async enroll(asks: { name: string; request: Uint8Array; resume: string }): Promise<never> {
+        const said = (await askDock({ type: "enroll", name: asks.name, request: asks.request instanceof Uint8Array ? new Uint8Array(asks.request) : asks.request, resume: asks.resume })) as { ok?: unknown; why?: unknown; words?: unknown } | null;
+        throw said?.ok === false ? new DockEnrollRefused(said.why, said.words) : Error(ENROLL_UNREAD);
+    },
+    /**
+     * WHAT BECAME OF THE ROUND `enroll` BEGAN IN THIS TAB (see `DockEnrollment`). The dock is asked each time:
+     * nothing is kept here. Rejects with a `DockEnrollRefused` where the dock refuses, and with an `Error` on a
+     * page the dock does not frame or for an answer that is none of those shapes (a key that is not bytes).
+     */
+    async enrollment(): Promise<DockEnrollment> {
+        const said = (await askDock({ type: "enrollment" })) as { ok?: unknown; why?: unknown; words?: unknown; state?: unknown; name?: unknown; request?: unknown; owner?: unknown; active?: unknown } | null;
+        if (said?.ok === false) throw new DockEnrollRefused(said.why, said.words);
+        if (said?.state === "none") return { state: "none" };
+        if (typeof said?.name === "string" && said.request instanceof Uint8Array) {
+            if ((said.state === "made" || said.state === "active") && said.owner instanceof Uint8Array && said.active instanceof Uint8Array)
+                return { state: said.state, name: said.name, request: said.request, owner: said.owner, active: said.active };
+            if (said.state === "cancelled" && typeof said.words === "string") return { state: "cancelled", name: said.name, request: said.request, words: said.words };
+        }
+        throw Error(ENROLL_UNREAD);
     },
     /** The dock's account name. */
     app: DOCK_APP,
