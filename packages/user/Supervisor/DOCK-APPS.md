@@ -36,8 +36,10 @@ dock asks for without one, section 2) and about where a browser tab is sent
   (`{{root}}` is filled in by the node with the network's own host);
 - **an app whose policy leaves the dock out cannot open in the dock.** The
   browser refuses to draw it there, its page never says hello, and after a
-  moment the dock says "<App> cannot open inside this page" and offers a
-  tab of its own (Home `desk.ts` `whyNotShown`). Escrow was found exactly so
+  moment the dock says "<App> cannot open inside this page", with a press
+  that loads the frame anew and, for an app in the person's list, one that
+  takes it off the home screen. It offers no tab at the app's own address
+  (Home `arrive.ts` `mutedWords`, `mutedRemove`). Escrow was found exactly so
   (gofractally/psibase#2514: it had the default of that time, which named
   the site alone), and the Bitcoin wallet with a policy of its own that
   forbade every frame;
