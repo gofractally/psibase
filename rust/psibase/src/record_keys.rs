@@ -41,7 +41,8 @@ pub struct Keyed<Keys: RecordKeys>(pub Keys::Record);
 impl<Keys: RecordKeys> Keyed<Keys> {
     /// A record seen as a row of the table.
     pub fn of(record: &Keys::Record) -> &Self {
-        // SAFETY: `Keyed` is `repr(transparent)` over the record.
+        // SAFETY: `Keyed` is `repr(transparent)` over the record, and it has
+        // no invariant of its own: every record is a valid `Keyed`.
         unsafe { &*(record as *const Keys::Record).cast::<Self>() }
     }
 }
