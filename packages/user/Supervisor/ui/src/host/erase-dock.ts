@@ -33,7 +33,7 @@
 // document tells that frame from another page of this origin that the dock
 // frames (an app's slot that loaded one). What holds it:
 //   - THE DOCK POSTS THE WORD ONLY TO THE WINDOW OF THE ONE FRAME IT MADE AS
-//     ITS HOST, addressed to this origin (Home carry.ts `startCarrier`), as
+//     ITS HOST, addressed to this origin (Home carry.ts `startHostFrame`), as
 //     its `keys-open` goes only to the frame it opened as "Account & keys"
 //     (../sign-in/in-dock.ts); and it takes the answer only from that window.
 //   - ONLY `/host.html` LISTENS FOR IT (../host-entry.ts). The sign-in page,

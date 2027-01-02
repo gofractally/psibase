@@ -73,6 +73,15 @@ export const roundAddress = (origin: string, place: string, enter?: unknown, why
     return `${origin}/sign-in.html?${query}`;
 };
 
+/**
+ * THE ADDRESS OF AN ENROLLMENT'S ROUND (enroll.ts), at the supervisor's `origin`: the network's sign-in page, which
+ * takes `word` and `name` for the round the supervisor's frame was told of, has the vault's page make a passkey and a
+ * vault for the new name, and sends the tab back to `place` of the dock. `app`: the dock, always. `place`: WITHOUT A
+ * FRAGMENT, as every place the dock gives a page it sends the tab to (kept-fragment.ts `placeForRound`).
+ */
+export const enrollAddress = (origin: string, place: string, word: string, name: string): string =>
+    `${origin}/sign-in.html?${new URLSearchParams({ app: DOCK, path: place, enroll: word, account: name })}`;
+
 /** What the dock does with the frame's word that this device could not sign. */
 export type KeyLead = "by-itself" | "note" | "nothing";
 
