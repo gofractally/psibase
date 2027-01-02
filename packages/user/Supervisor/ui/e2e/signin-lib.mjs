@@ -3,8 +3,15 @@
 // the chain and the browser say afterwards. Lifted from sign-in-flow.mjs.
 //
 // A script that uses this is run from a directory that holds it, the script,
-// signup-steps.mjs, open-lines.mjs, request-record.mjs and secret-on-page.mjs:
+// signup-steps.mjs, person-by-key.mjs, open-lines.mjs, request-record.mjs and secret-on-page.mjs:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
+//
+// A WALK'S NEW PERSON (`signUp`, `newAccount`) IS MADE BY THE CHAIN'S OPERATOR AND TAKEN IN BY A KEY FILE
+// (person-by-key.mjs): the build's tool makes the account over the node's own socket, and the person takes it in on
+// the sign-in page. So a walk that makes a person is also handed PSIBASE (the build's psibase) and CHAIN_DIR (the
+// node's folder, with its socket), and BOOT_KEY on a chain booted with a key. A WALK THAT IS HANDED ONLY AN ADDRESS
+// HAS NO DOOR: at its first new person it writes one line, closes its browser and ends with the status 2. A walk
+// that makes no person is never asked for the door.
 //
 // WHAT EVERY WALK ON THIS PRINTS OF ITS REQUESTS (request-record.mjs, which says what a line holds): where a step
 // fails, and at the walk's end (`done`), for every window a line of counts, the requests that were asked and not
@@ -22,6 +29,7 @@
 // holds ca.pem), as signed-log.mjs takes it, and production-signed-log.mjs can then run a script that uses this as
 // its WALK. Without PSIBASE_CA the browser is started as before and trusts what the machine trusts.
 import { openLines } from "./open-lines.mjs";
+import { noDoor, operatorDoor, personByKey } from "./person-by-key.mjs";
 import { OWN_PATH, requestRecord } from "./request-record.mjs";
 import { secretLines, secretPages, someHoldsKey } from "./secret-on-page.mjs";
 import { HOW, NAME_FORM, S, T, carryOn as carry, equip, noHandle, openVault, promptedAt, visible } from "./signup-steps.mjs";
@@ -514,10 +522,32 @@ export const toFirstScreen = async (page) => {
 export const carryOn = (p, name, options = {}) => carry(p, met(name), { host: `${app}.${root}`, ...options });
 /** "New here?": the first screen's button for the sign-in provider. */
 export const PROVIDER = "#start-new:not([hidden]) #start-providers button >> nth=0";
-/** Signs up from the first screen: the provider, the username, its passkey, in. */
-export const signUp = async (p, name, options) => {
-    await p.page.click(PROVIDER);
-    return carryOn(p, name, options);
+/** The chain's operator, from what the walk was handed (person-by-key.mjs `operatorDoor`); none for a walk that was handed only an address. */
+const door = operatorDoor({ host });
+/**
+ * A NEW PERSON OF THE WALK, from the sign-in page's first screen (person-by-key.mjs): the operator makes the account
+ * with a key file, the person takes it in on the sign-in page in two rounds, and is carried on to the app (`host`:
+ * another place they are on their way to). From then on the account signs with the person's passkey; ITS OWNER KEY
+ * STAYS THE KEY FILE'S, whose place is `p.ownerKeyFile` (never printed). Gives what was done, each thing once, as
+ * `carryOn` does (`did.pressed` too). (The name is told to this library, and its kind said, where the walk has not.)
+ * `by: "secret-key"` with `typeSecret`: for a visitor with no passkey, who types their secret key in its place.
+ * A WALK WITH NO DOOR ENDS HERE: the one line, its browser closed, the status 2.
+ */
+export const signUp = async (p, name, options = {}) => {
+    if (!door) await noDoor({ close: () => browser.close() });
+    const to = options.host ?? `${app}.${root}`;
+    const made = await personByKey(p, met(name), {
+        operator: door,
+        host: to,
+        // (The account's keys page: the sign-in page's manage step, by its address, as this library's walks go there.)
+        toKeys: (page, who) => page.goto(`${SIGN_IN}?step=manage&app=${to.split(".")[0]}&path=/&account=${who}`),
+        secrets: { read: secretRead, on: () => secretOn(p), off: () => noSecretOn(p) },
+        asks: () => prompts(p),
+        ...(options.by ? { by: options.by, typeSecret: options.typeSecret } : {}),
+        ...(options.limit ? { limit: options.limit } : {}),
+    });
+    p.ownerKeyFile = made.ownerKeyFile;
+    return made.did;
 };
 /** From the first screen through the provider to the screen that asks for the username. */
 export const toNameScreen = async (p, handle) => {
@@ -566,7 +596,7 @@ export const done = async (note = "") => {
     if (end.failed) process.exit(1);
 };
 
-/** Signs a new visitor up as `name` on the way to the app, and returns them. */
+/** A new visitor, made a person of the walk as `name` on the way to the app (`signUp`), and returned. */
 export const newAccount = async (label, name, hasPrf = true) => {
     const p = await person(label, hasPrf);
     await toFirstScreen(p.page);

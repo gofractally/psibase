@@ -119,8 +119,9 @@ await step(a, `the account's key, pasted as text, signs the browser in as ${K}: 
     await page.goto(importUrl);
     await page.waitForSelector("#import-key", { timeout: T });
     await page.fill("#import-for", K);
-    await page.fill("#import-key", toWif(key.pair));
+    // (The picture of the form is taken BEFORE the key is typed: none is taken with a key in the field.)
     await snap(a, "import");
+    await page.fill("#import-key", toWif(key.pair));
     await page.click("#import-go");
     await carryOn(a, K);
     check((await sessionSub(a)) === K, `the app's session is ${await sessionSub(a)}`);
