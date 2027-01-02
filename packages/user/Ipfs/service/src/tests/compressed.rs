@@ -564,7 +564,11 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
                 header(&reply, "Vary").as_str(),
                 header(&reply, "ETag")
             ),
-            ("br", "Accept-Encoding, Sec-Fetch-Dest", format!("\"{cid}\"")),
+            (
+                "br",
+                "Accept-Encoding, Sec-Fetch-Dest",
+                format!("\"{cid}\"")
+            ),
             "{target}"
         );
         assert_eq!(header(&reply, "Psibase-Site-Version"), version, "{target}");
