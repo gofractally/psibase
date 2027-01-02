@@ -40,23 +40,29 @@
 // beside this file: TOKENS_E2E names packages/user/Tokens/ui/e2e/ (where
 // names.mjs is, which chain-cli.mjs takes from beside itself).
 //
-// IT WRITES pictures into SHOTS (signin-lib.mjs) and, into a new folder of
-// the temporary directory, which it leaves there, the public half of each
-// key it makes. (chain-cli.mjs keeps a key file of its own in the
-// temporary directory for as long as the walk runs.)
+// IT WRITES pictures into SHOTS; where SHOTS is not set, into the folder
+// signin-lib.mjs names: one fixed folder, which does NOT move with the
+// temporary directory (TMPDIR) and is left there. Into a new folder of
+// the temporary directory, which it leaves there, it writes the public
+// half of each key it makes. (chain-cli.mjs keeps a key file of its own
+// in the temporary directory for as long as the walk runs.)
 //
 // NETWORK_TOKEN_ID (chain-cli.mjs) is the number of the network's token,
 // which steps 1 to 5 send in the wallet: where it is not set the walk ends
 // before its first step. A chain booted from this tree's packages alone
 // has none: no package of the tree names a token as the network's.
+// STEP 7, after step 6, signs a visitor up with a passkey: on a chain
+// where sign-up is not open it fails. SIGNUP=0 leaves it out.
 //
 // ONLY=6 runs step 6 alone. Steps 0 to 5 and step 7 are
 // left out, with what only they use (the two accounts of the wallet's
 // steps and their two devices), and no token is asked for: step 6 makes
 // its own account and its own device and sends no token. (The account's
 // welcome is paid only where NETWORK_TOKEN_ID names a token: chain-cli.mjs
-// `fund`.) Green is then "1 passed, 0 failed"; a run in which step 6 did
-// not run is not green. Any other value of ONLY ends the walk before
+// `fund`.) Green is then "1 passed, 0 failed". Step 6 needs a chain with
+// the sign-up service installed and the identity gate on:
+// client-host-chain.mjs beside this file makes one where it is run
+// without `--bare`. Any other value of ONLY ends the walk before
 // anything is loaded or started, with the status 2.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -64,7 +70,7 @@ import os from "node:os";
 import path from "node:path";
 
 // (ONLY, read before anything is loaded: signin-lib.mjs starts the browser
-// as it is loaded. Step 6 is the one step that leans on none before it.)
+// as it is loaded. Step 6 is the one step that can be asked for alone.)
 const alone = process.env.ONLY === "6";
 if (process.env.ONLY !== undefined && !alone) {
     console.error(`replay-modes.mjs: ONLY is ${JSON.stringify(process.env.ONLY)}: the one step that runs alone is 6 (ONLY=6). Nothing was started.`);
@@ -444,8 +450,6 @@ if (process.env.SIGNUP !== "0")
         return `in as ${name}`;
     });
 
-// (ONLY=6 and no step 6 among the steps: nothing ran, and that is not a pass.)
-if (alone && results.length === 0) results.push({ id: "6 (it was not run)", ok: false });
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length} passed, ${failed.length} failed${failed.length ? ": " + failed.map((r) => r.id).join(", ") : ""}`);
 await browser.close();

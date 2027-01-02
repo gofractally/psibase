@@ -32,10 +32,13 @@
 //                      printed.
 //     RUN_PREFIX=<path>  how the run folder's path begins (default /tmp/client-host-chain-): this program makes a
 //                      new folder of its own, <path>XXXXXX, and that folder is all it ever removes. A whole path from
-//                      the root, in a folder that is there and that a folder can be made in, of at most 84 bytes:
-//                      the node's socket lies under it (<path>XXXXXX/chain/socket), and the path of a unix socket
-//                      holds 103 bytes on macOS and 107 on Linux; the shorter is the rule on both. Anything else is
-//                      refused before anything is made. (With the default the socket's path is 42 bytes.)
+//                      the root in its plain form (no part that is `.` or `..`, no doubled slash), not ending in the
+//                      letter X (the system may take an X at the end for a character of its own, and the folder
+//                      would not begin as the path does), in a folder that is there and that a folder can be made
+//                      in, of at most 84 bytes: the node's socket lies under it (<path>XXXXXX/chain/socket), and
+//                      the path of a unix socket holds 103 bytes on macOS and 107 on Linux; the shorter is the rule
+//                      on both. Anything else is refused before anything is made. (With the default the socket's
+//                      path is 42 bytes.)
 //   The rest of the environment is passed on to the walk, or to the program, as it is (CHROME, SHOTS, CONSOLE,
 //   HELD_CAP_MS, ...).
 //
@@ -45,14 +48,14 @@
 // THE SHARED LIBRARY'S BUILT ENTRY, common-lib's dist/tapos.js in this tree (the library's build makes it), is what
 // the node's head is read with: without it nothing is made or started.
 //
-// SIGN-UP IS NOT OPENED ON THIS CHAIN, AND NO NETWORK TOKEN IS ASKED FOR. This program installs the sign-up service,
-// which the sign-in page asks whether a name is an account, and does nothing more to it: it writes it no
-// configuration, makes no inviting account, pays nobody, and writes no `psi-token`. The reason: a chain booted from
-// this tree's packages has no network token and no service that makes an invite, so there is nothing here to open
-// sign-up with. A visitor of this chain is an account made over the node's socket (PSIBASE and CHAIN_DIR, below) and
-// brought to the browser by the sign-in page's key import. A walk that signs a visitor up on this chain, or that reads
-// a network token of it, fails where it does that: client-host.mjs beside this file signs its visitor up, at its
-// first step.
+// SIGN-UP IS NOT OPENED ON THIS CHAIN, AND NO NETWORK TOKEN IS ASKED FOR. This program installs the sign-up service
+// (not on the bare chain), which the sign-in page asks whether a name is an account, and does nothing more to it: it
+// writes it no configuration, makes no inviting account, pays nobody, and writes no `psi-token`. The reason: a chain
+// booted from this tree's packages has no network token and no service that makes an invite, so there is nothing
+// here to open sign-up with. A visitor of this chain is an account made over the node's socket (PSIBASE and
+// CHAIN_DIR, below) and brought to the browser by the sign-in page's key import. A walk that signs a visitor up on
+// this chain, or that reads a network token of it, fails where it does that: client-host.mjs beside this file signs
+// its visitor up, at its first step.
 //
 // THE WALK, OR THE PROGRAM, IS GIVEN: PSIBASE_HOST, PSIBASE (the build's psibase), CHAIN_DIR (the chain's folder: its
 // socket, and node.log, in which the node tells every request it answered: its loggers are set to debug before its
@@ -127,10 +130,18 @@ const refuse = (why) => {
 };
 const given = (name) => (process.env[name] ? [[name, process.env[name]]] : []);
 if (!/^[a-z][a-z0-9-]*\.localhost$/.test(host)) refuse(`PSIBASE_HOST is not one name under .localhost: ${host}`);
-// THE RUN FOLDER'S BEGINNING (RUN_PREFIX): a whole path, in a folder a new folder can be made in, short enough for the
-// node's socket under it. It is the beginning of a name and never a folder named whole: the folder is made here, below.
+// THE RUN FOLDER'S BEGINNING (RUN_PREFIX): a whole path in its plain form, not ending in X, in a folder a new folder
+// can be made in, short enough for the node's socket under it. It is the beginning of a name and never a folder named
+// whole: the folder is made here, below.
 const runPrefix = process.env.RUN_PREFIX ?? RUN_PREFIX_DEFAULT;
 if (!path.isAbsolute(runPrefix)) refuse(`RUN_PREFIX is not a whole path from the root: ${JSON.stringify(runPrefix)}`);
+// (Its plain form: the system makes the folder where the path leads, links followed; the folders in it are then named
+// here by the path's text, in which a `..` is folded away. The two are one place for certain only where no part is
+// `.` or `..` and no slash is doubled.)
+if (path.normalize(runPrefix) !== runPrefix) refuse(`RUN_PREFIX is not in its plain form (a part of it is . or .., or a slash is doubled): ${JSON.stringify(runPrefix)}`);
+// (The system's maker of a new folder may take an X at the prefix's end for a character of its own: the folder would
+// then not begin as the prefix does, and only a folder that does is removed here.)
+if (runPrefix.endsWith("X")) refuse(`RUN_PREFIX ends in the letter X, which the system may replace as it makes the folder: ${JSON.stringify(runPrefix)}`);
 /** The folder the run folder is made in: the prefix up to its last slash. */
 const runIn = runPrefix.slice(0, runPrefix.lastIndexOf("/") + 1);
 const canHold = (folder) => {
@@ -304,17 +315,17 @@ for (const kind of ["uncaughtException", "unhandledRejection"])
 
 let toolsRun = 0;
 /**
- * A program run to its end: an argument array, no shell. What it said goes to a file of the run folder's `log` (not
- * with `quiet`), and none of it is printed but the last lines of its complaint where it failed. Its standard output.
+ * A program run to its end: an argument array, no shell. What it said goes to a file of the run folder's `log`, and
+ * none of it is printed but the last lines of its complaint where it failed. Its standard output.
  */
-const tool = (what, file, args, { input, quiet = false } = {}) =>
+const tool = (what, file, args) =>
     new Promise((resolve, reject) => {
         notEnding(what);
         const name = `${String(++toolsRun).padStart(2, "0")}-${path.basename(file)}-${args[0].replace(/[^a-z0-9]/gi, "")}.log`;
         const child = execFile(file, args, { maxBuffer: 1 << 26 }, (error, stdout, stderr) => {
             state.tool = undefined;
             try {
-                if (!quiet) fs.writeFileSync(path.join(dirs.log, name), `${stdout}${stderr}`);
+                fs.writeFileSync(path.join(dirs.log, name), `${stdout}${stderr}`);
             } catch {
                 /* the run folder is gone: the run is ending */
             }
@@ -322,12 +333,12 @@ const tool = (what, file, args, { input, quiet = false } = {}) =>
             reject(new Error(`${what} failed (${error.signal ? `ended by ${error.signal}` : `status ${error.code}`}): ${String(stderr).trim().split("\n").slice(-5).join(" | ").slice(0, 600)}`));
         });
         state.tool = child;
-        // (A program that does not read what it is given ends first: that is not a failure of its own.)
+        // (It is given nothing to read. That it has ended before it is told so is not a failure of its own.)
         child.stdin?.on("error", () => undefined);
-        child.stdin?.end(input ?? "");
+        child.stdin?.end();
     });
 /** The build's psibase, over the node's socket. */
-const psibase = (what, args, options) => tool(what, tools.psibase, [...args, "-a", `http://${host}/`, "--proxy", `unix:${socket}`], options);
+const psibase = (what, args) => tool(what, tools.psibase, [...args, "-a", `http://${host}/`, "--proxy", `unix:${socket}`]);
 const read = (reply, resolve) => {
     const chunks = [];
     reply.on("data", (c) => chunks.push(c));
