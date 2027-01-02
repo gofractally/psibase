@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { api, beginErrorWords, createsAccounts, failedWords, hostLine, inviteErrorWords, noAccountsWords, providerErrorWords } from "../src/common.js";
+import { api, beginErrorWords, createsAccounts, failedWords, hostLine, inviteErrorWords, noAccountsWords, providerErrorWords, whyClosedWords } from "../src/common.js";
 // The library's reader of the same answers, which these pages cannot import: held to the same words below.
 import { failedAnswer } from "../../../../user/CommonApi/common/packages/common-lib/src/refusal.ts";
 // The sign-in page's sentence where no account is made, which these pages cannot import either: held word for word below.
@@ -120,6 +120,14 @@ test("where no account is created the page says so in its heading, and under it 
     assert.doesNotMatch(`${words.title} ${words.lede}`, /invit/i);
     // (The fault: the words of a host that does create them.)
     assert.doesNotMatch(`${words.title} ${words.lede}`, /Create an account/);
+});
+
+test("where the host says why it makes no account now, the page has that sentence; where it says none, nothing", () => {
+    const why = "Sign-up by invitation is closed: this host has no campaign set to issue invitations for.";
+    assert.equal(whyClosedWords({ open: false, providers: [], why }), why);
+    assert.equal(whyClosedWords({ open: false, why: `  ${why}\n` }), why);
+    for (const none of [undefined, null, "closed", {}, { why: "" }, { why: "   " }, { why: 7 }, { why: null }, { why: ["x"] }, { why: "x".repeat(301) }])
+        assert.equal(whyClosedWords(none), undefined, JSON.stringify(none));
 });
 
 test("the line under the heading names the network's host, not this service's own address", () => {

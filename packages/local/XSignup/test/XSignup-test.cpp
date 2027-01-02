@@ -40,6 +40,7 @@
 #include <services/system/Spki.hpp>
 #include <services/user/Tokens.hpp>
 #include "Guest.hpp"
+#include "InviteStub.hpp"
 
 using namespace psibase;
 using namespace LocalService;
@@ -1338,4 +1339,236 @@ TEST_CASE("x-signup: the name of a sub-account that exists is taken")
                   .setSubName(AccountNumber{primary, std::uint8_t{2}}, "qsubd")
                   .succeeded());
    all();
+}
+
+namespace
+{
+   const auto stub = TestService::InviteStub::service;
+
+   struct IssuerInfo
+   {
+      bool                         ready;
+      std::string                  why;
+      std::optional<AccountNumber> invite_service;
+      std::optional<AccountNumber> campaign;
+      std::vector<char>            key;
+      PSIO_REFLECT(IssuerInfo, ready, why, invite_service, campaign, key)
+   };
+   struct Opening
+   {
+      bool        open;
+      std::string why;
+      PSIO_REFLECT(Opening, open, why)
+   };
+
+   struct HostSettings
+   {
+      bool                       open     = true;
+      std::optional<std::string> service  = "invitestub";
+      std::optional<std::string> campaign = "campaign1";
+      std::optional<std::pair<std::uint32_t, std::uint32_t>> perIdentity = std::pair{3u, 3600u};
+      std::optional<std::pair<std::uint32_t, std::uint32_t>> inAll       = std::pair{100u, 3600u};
+
+      std::string members() const
+      {
+         auto out = std::format(R"("open":{},"dev_provider":true)", open ? "true" : "false");
+         if (service)
+            out += std::format(R"(,"invite_service":"{}")", *service);
+         if (campaign)
+            out += std::format(R"(,"campaign":"{}")", *campaign);
+         if (perIdentity)
+            out += std::format(R"(,"max_per_identity":{},"identity_window_seconds":{})",
+                               perIdentity->first, perIdentity->second);
+         if (inAll)
+            out += std::format(R"(,"max_in_all":{},"all_window_seconds":{})", inAll->first,
+                               inAll->second);
+         return out;
+      }
+   };
+
+   const std::string lockedWords =
+       "Sign-up is not available right now: this node is waiting for its administrator to sign "
+       "in.";
+}  // namespace
+
+TEST_CASE("x-signup: a host that signs invitations is closed, and says why, while it lacks "
+          "something for it")
+{
+   Fixture f;
+   auto    issuer     = [&] { return f.t.http(XSignup::service).get<IssuerInfo>("/issuer"); };
+   auto    opening    = [&] { return f.t.http(XSignup::service).get<Opening>("/status"); };
+   auto    closedWith = [&](const HostSettings& settings, const std::string& sentence)
+   {
+      INFO(sentence);
+      f.configure(settings.members());
+      auto told = opening();
+      CHECK(!told.open);
+      CHECK(told.why == sentence);
+      auto begun = f.begin("dev");
+      CHECK(begun.status == HttpStatus::serviceUnavailable);
+      CHECK(errorOf(begun) == sentence);
+      auto shown = issuer();
+      CHECK(!shown.ready);
+      CHECK(shown.why == sentence);
+   };
+
+   auto unset = issuer();
+   CHECK(!unset.ready);
+   CHECK(unset.why == "Sign-up by invitation is closed: this host has no invite service set.");
+   CHECK(!unset.invite_service);
+   CHECK(!unset.campaign);
+   REQUIRE(unset.key.size() == 65);
+   CHECK(unset.key[0] == 0x04);
+   {
+      SubjectPublicKeyInfo inviterKey{AuthSig::parseSubjectPublicKeyInfo(
+          f.t.http(XSignup::service).get<InviterInfo>("/inviter").key)};
+      auto point = verifier::ecPoint(inviterKey.data, KeyType::secp256r1);
+      REQUIRE(point.size() == 65);
+      CHECK((std::vector<char>(point.begin(), point.end()) != unset.key));
+   }
+
+   closedWith(HostSettings{},
+              "Sign-up by invitation is closed: the invite service this host is set to use, "
+              "invitestub, is not on this network.");
+
+   f.nextBlock();
+   f.t.addService(stub, "InviteStub.wasm");
+   f.configure(HostSettings{}.members());
+   {
+      auto told = opening();
+      CHECK(told.open);
+      CHECK(told.why.empty());
+      auto shown = issuer();
+      CHECK(shown.ready);
+      CHECK(shown.why.empty());
+      REQUIRE(shown.invite_service);
+      CHECK(*shown.invite_service == stub);
+      REQUIRE(shown.campaign);
+      CHECK(*shown.campaign == AccountNumber{"campaign1"});
+      CHECK((shown.key == unset.key));
+      CHECK(f.begin("dev").status == HttpStatus::ok);
+   }
+
+   closedWith(HostSettings{.campaign = std::nullopt},
+              "Sign-up by invitation is closed: this host has no campaign set to issue "
+              "invitations for.");
+   closedWith(HostSettings{.perIdentity = std::nullopt},
+              "Sign-up by invitation is closed: this host's limits on invitations are not set.");
+   closedWith(HostSettings{.inAll = std::nullopt},
+              "Sign-up by invitation is closed: this host's limits on invitations are not set.");
+
+   f.configure(HostSettings{.open = false}.members());
+   {
+      auto told = opening();
+      CHECK(!told.open);
+      CHECK(told.why.empty());
+      CHECK(f.begin("dev").status == HttpStatus::forbidden);
+   }
+
+   f.configure(HostSettings{}.members());
+   REQUIRE(opening().open);
+   f.t.lockVault();
+   {
+      auto told = opening();
+      CHECK(!told.open);
+      CHECK(told.why == lockedWords);
+      auto begun = f.begin("dev");
+      CHECK(begun.status == HttpStatus::serviceUnavailable);
+      CHECK(errorOf(begun) == lockedWords);
+   }
+   f.t.unlockVault();
+   CHECK(opening().open);
+   CHECK((issuer().key == unset.key));
+
+   CHECK(textOf(f.t.http(XSignup::service).get<HttpReply>("/how.js"))
+             .find("whyClosedWords(status)") != std::string::npos);
+}
+
+TEST_CASE("x-signup: the settings of a host that signs invitations are absent until set, and "
+          "refused where they are not in form")
+{
+   Fixture f;
+   auto    put = [&](const std::string& json)
+   { return f.t.http(XSignup::service).put<HttpReply>("/config", RawJson{json}); };
+   auto config = [&]
+   {
+      auto reply = f.t.http(XSignup::service).get<HttpReply>("/config");
+      REQUIRE(reply.status == HttpStatus::ok);
+      return psio::from_ijson<psio::json_value>(textOf(reply));
+   };
+   auto noneSet = [&]
+   {
+      auto said = config();
+      for (const std::string name :
+           {"invite_service", "campaign", "max_per_identity", "identity_window_seconds",
+            "max_in_all", "all_window_seconds"})
+      {
+         INFO(name);
+         const auto* value = said.find(name);
+         CHECK((!value || (!value->as_string() && !value->as_number())));
+      }
+   };
+   noneSet();
+
+   struct Wrong
+   {
+      std::string              json;
+      std::vector<std::string> says;
+   };
+   for (const auto& wrong :
+        {Wrong{R"({"invite_service":"Not An Account!"})",
+               {"`invite_service`", "Not An Account!", "account"}},
+         Wrong{R"({"campaign":7})", {"`campaign`", "account"}},
+         Wrong{R"({"max_per_identity":-1})", {"`max_per_identity`", "whole number"}},
+         Wrong{R"({"identity_window_seconds":"long"})",
+               {"`identity_window_seconds`", "whole number"}},
+         Wrong{R"({"max_in_all":-1})", {"`max_in_all`", "whole number"}},
+         Wrong{R"({"all_window_seconds":"long"})", {"`all_window_seconds`", "whole number"}},
+         Wrong{R"({"max_per_identity":3})",
+               {"`max_per_identity`", "`identity_window_seconds`", "together"}},
+         Wrong{R"({"identity_window_seconds":60})",
+               {"`max_per_identity`", "`identity_window_seconds`", "together"}},
+         Wrong{R"({"max_in_all":3})", {"`max_in_all`", "`all_window_seconds`", "together"}},
+         Wrong{R"({"all_window_seconds":60})",
+               {"`max_in_all`", "`all_window_seconds`", "together"}},
+         Wrong{R"({"max_per_identity":3,"identity_window_seconds":0})",
+               {"`identity_window_seconds`", "1 or more"}},
+         Wrong{R"({"max_in_all":3,"all_window_seconds":0})",
+               {"`all_window_seconds`", "1 or more"}}})
+   {
+      INFO(wrong.json);
+      auto reply = put(wrong.json);
+      CHECK(reply.status == HttpStatus::badRequest);
+      auto said = textOf(reply);
+      INFO(said);
+      for (const auto& part : wrong.says)
+         CHECK(said.find(part) != std::string::npos);
+   }
+   noneSet();
+
+   REQUIRE(put(R"({"inviter":"signupsvc",)" + HostSettings{}.members() + "}").status ==
+           HttpStatus::ok);
+   {
+      auto said = config();
+      auto text = [&](std::string_view name)
+      {
+         const auto* value = said.find(name);
+         return value && value->as_string() ? std::string{*value->as_string()} : std::string{};
+      };
+      auto number = [&](std::string_view name)
+      {
+         const auto* value = said.find(name);
+         auto n = value && value->as_number() ? value->as_number()->as_uint64() : std::nullopt;
+         return n ? static_cast<std::int64_t>(*n) : std::int64_t{-1};
+      };
+      CHECK(text("invite_service") == "invitestub");
+      CHECK(text("campaign") == "campaign1");
+      CHECK(number("max_per_identity") == 3);
+      CHECK(number("identity_window_seconds") == 3600);
+      CHECK(number("max_in_all") == 100);
+      CHECK(number("all_window_seconds") == 3600);
+   }
+
+   REQUIRE(put(R"({"inviter":"signupsvc"})").status == HttpStatus::ok);
+   noneSet();
 }

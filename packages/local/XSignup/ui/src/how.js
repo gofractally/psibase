@@ -36,7 +36,7 @@
 // goes there itself. The ticket is the service's own name for this sign-up:
 // it is in the address of this host's pages only, and the pages send no
 // referrer.
-import { $, api, appAddress, appName, beginErrorWords, createsAccounts, hostLine, localPath, noAccountsWords, notice, providerErrorWords, root, rootName, signInAddress } from "./common.js";
+import { $, api, appAddress, appName, beginErrorWords, createsAccounts, hostLine, localPath, noAccountsWords, notice, providerErrorWords, root, rootName, signInAddress, whyClosedWords } from "./common.js";
 
 const query = new URLSearchParams(location.search);
 const app = appName(query.get("app"));
@@ -85,6 +85,8 @@ const start = async () => {
         $("login").href = signInAddress(app, path);
         $("login-row").hidden = false;
         $("leave").textContent = "Back";
+        const why = whyClosedWords(status);
+        if (why) notice(why);
         return;
     }
     document.title = "Create an account";

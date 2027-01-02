@@ -3,12 +3,23 @@
 // WHAT X-SIGNUP ASKS OF THE NETWORK'S INVITE SERVICE, IF THE NETWORK HAS ONE.
 //
 // The base system has no invite service. A network built on it may install
-// one, on the account `invite` (SystemService::Accounts::inviteService), and
-// x-signup then lets new people in through it: the node's inviting account
-// makes an invite, and the account is made at the invite service's own
-// page. This header is x-signup's own statement of the part of that service
-// it uses, so that the base builds without the service's source (as
-// Transact asks a billing service that the network configures):
+// one, and x-signup then lets new people in through it, in one of two
+// ways. This header is x-signup's own statement of the part of that
+// service it uses, so that the base builds without the service's source
+// (as Transact asks a billing service that the network configures).
+//
+// A HOST THAT SIGNS INVITATIONS (the operator names the service's account,
+// SignupConfig::invite_service; no account of it is written here). X-signup
+// makes one call, `hostStatement`, for the invitation statement of a
+// visitor's temporary key and the digest of it that the host signs
+// (StatementAsked, HostStatement). The statement is the service's own
+// bytes: x-signup reads no member of it, holds no description of its
+// layout, and signs the digest as it came.
+//
+// AN INVITE MADE ON CHAIN (the operator names no service; it is looked for
+// on the account `invite`, SystemService::Accounts::inviteService): the
+// node's inviting account makes an invite, and the account is made at the
+// invite service's own page. Of this road x-signup uses:
 //
 //   - three calls it makes and reads the answers of: getGiftCost, getGift,
 //     getInvite;
@@ -35,6 +46,7 @@
 // none. It is held to the service where the service lives
 // (tools/basesdk/untested-in-the-base.txt).
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <psibase/AccountNumber.hpp>
@@ -166,5 +178,40 @@ namespace LocalService
                    method(getGiftCost),
                    method(getGift, inviteId),
                    method(getInvite, inviteId))
+
+      /// An invitation statement for a host to sign, as `hostStatement`
+      /// answers it: two members, in this order.
+      ///
+      /// `statement` is the invite service's own bytes. X-signup reads no
+      /// member of them and hands them on as they came. `digest` is what
+      /// the host signs: these 32 bytes as they came, not a hash x-signup
+      /// takes of anything.
+      struct HostStatement
+      {
+         std::vector<char>            statement;
+         std::array<std::uint8_t, 32> digest;
+      };
+      PSIO_REFLECT(HostStatement, statement, digest);
+
+      /// The one call a host that signs invitations makes. The account it
+      /// is made to is the operator's setting
+      /// (SignupConfig::invite_service): this names none.
+      struct StatementAsked
+      {
+         /// The invitation statement for `temporaryKey` in the campaign
+         /// `child`, to be signed by `issuerKey`. Each key is one P-256
+         /// point, not compressed: the 65 bytes 04 X Y. `child` is the
+         /// host's setting (SignupConfig::campaign); `issuerKey` is the
+         /// point of the key in the host's vault; `temporaryKey` is what
+         /// the visitor's browser sent. The service fills every term of
+         /// the statement, and an invitation's id comes from the temporary
+         /// key: one such key is spent once in a campaign. It changes
+         /// nothing: it is asked while a request is answered. Where it
+         /// aborts, the host signs nothing.
+         HostStatement hostStatement(psibase::AccountNumber    child,
+                                     std::vector<std::uint8_t> issuerKey,
+                                     std::vector<std::uint8_t> temporaryKey);
+      };
+      PSIO_REFLECT(StatementAsked, method(hostStatement, child, issuerKey, temporaryKey))
    }  // namespace AsksInvite
 }  // namespace LocalService

@@ -121,6 +121,8 @@ export const noAccountsWords = (network) => ({
     lede: closedWords(network),
 });
 
+export const whyClosedWords = (status) => (typeof status?.why === "string" && status.why.trim() && status.why.length <= 300 ? status.why.trim() : undefined);
+
 /** The line under the heading: whose sign-up service this is, by the node's host. */
 export const hostLine = (host) => `The sign-up service of ${host}`;
 

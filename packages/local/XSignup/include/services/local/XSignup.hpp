@@ -88,6 +88,24 @@ namespace LocalService
       /// checking anything. Never enable on a public node.
       bool                        dev_provider = false;
       std::vector<SignupProvider> providers;
+      /// THE INVITE SERVICE THIS HOST SIGNS INVITATIONS FOR: its account on
+      /// the network. Left out (the default): this host signs none, and
+      /// what is above is all there is. Set: see XSignup, "A HOST THAT
+      /// SIGNS INVITATIONS".
+      std::optional<psibase::AccountNumber> invite_service;
+      /// The campaign account the invitations are issued for. It is this
+      /// setting and never a request's. What a campaign gives, for how long
+      /// and on what terms is the campaign's, on chain: this service cannot
+      /// see it and has no setting for it.
+      std::optional<psibase::AccountNumber> campaign;
+      /// The most invitations one provider identity is signed in
+      /// `identity_window_seconds`, and that time. Both or neither.
+      std::optional<std::uint32_t> max_per_identity;
+      std::optional<std::uint32_t> identity_window_seconds;
+      /// The most invitations signed in all in `all_window_seconds`,
+      /// whoever asks, and that time. Both or neither.
+      std::optional<std::uint32_t> max_in_all;
+      std::optional<std::uint32_t> all_window_seconds;
       PSIO_REFLECT(SignupConfig,
                    open,
                    inviter,
@@ -96,7 +114,13 @@ namespace LocalService
                    max_per_day,
                    max_total,
                    dev_provider,
-                   providers)
+                   providers,
+                   invite_service,
+                   campaign,
+                   max_per_identity,
+                   identity_window_seconds,
+                   max_in_all,
+                   all_window_seconds)
    };
    using SignupConfigTable = psibase::Table<SignupConfig, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(SignupConfigTable)
@@ -460,6 +484,18 @@ namespace LocalService
    /// No provider token or secret goes on chain, and the chain does not
    /// know which identity an account was invited for.
    ///
+   /// A HOST THAT SIGNS INVITATIONS. The operator may name the invite
+   /// service of the network that this host signs invitations for
+   /// (SignupConfig::invite_service). This service names none itself: the
+   /// account is the operator's setting. Signing needs all of this: the
+   /// service's account, holding code on this network; the campaign
+   /// account; both limits, each with its window; and THE ISSUER KEY,
+   /// `x-signup.issuer` in the node's vault, a P-256 key the vault makes
+   /// at its first use. The key signs invitation digests and nothing else.
+   /// While the service is named and one of them is missing, or the vault
+   /// is locked, sign-up is closed, and `/status` (`why`), `/begin` and
+   /// `/issuer` say which in one sentence.
+   ///
    /// HTTP interface (host `x-signup.`). Replies are JSON; an error is
    /// `{"error": text}` (with `"code"` where one is listed). Bytes are hex.
    /// Everything but the administrator endpoints and the service's own
@@ -478,7 +514,11 @@ namespace LocalService
    ///   locked; the inviting account cannot pay for an invite), that
    ///   reason in words; empty otherwise. `gift` and `fuel`: what an invite
    ///   made now would carry, as decimals (empty when it cannot be said);
-   ///   `unit`: what the token is called.
+   ///   `unit`: what the token is called. On a host that signs
+   ///   invitations: `open` where it is set to invite and has all that
+   ///   signing one needs; `why` is the sentence for what is missing;
+   ///   `gift`, `fuel` and `unit` are empty (what an invitation gives is
+   ///   its campaign's, which this service cannot see).
    /// - `GET /check_name?name=`: `{ok, problem, taken}`.
    /// - `POST /oauth/start {provider, browser, resume, purpose: "recover",
    ///   account}`: begins a provider sign-in by which the calling guest
@@ -546,6 +586,8 @@ namespace LocalService
    ///   was asked for; `timeout`: it could not be reached or did not answer
    ///   in time).
    ///   Another browser gets `other-browser` and changes nothing.
+   ///   On a host that signs invitations and lacks something for it, no
+   ///   sign-up is begun: 503 with the sentence that says what is missing.
    /// - `POST /ticket/info {ticket}`, from this host's own pages only:
    ///   `{state: "started"|"verified", handle, provider (its label)}`; 404
    ///   for a ticket that is not known, 410 for one that has expired (its
@@ -592,12 +634,16 @@ namespace LocalService
    ///   that made the invite, while the ticket lives. Any other request,
    ///   an invite this node did not make, or a sign-up that named no
    ///   destination: null. Nothing in an invite's link decides it.
-   /// - `GET|PUT /config`, `GET /inviter`, `POST /inviter/accept`: node
-   ///   administrators only.
+   /// - `GET|PUT /config`, `GET /inviter`, `POST /inviter/accept`,
+   ///   `GET /issuer`: node administrators only.
    ///   `/config` is a SignupConfig: `{open, inviter, gift, fuel,
-   ///   max_per_day, max_total, dev_provider, providers}`; a PUT may leave
-   ///   out any member, which then has its default (`fuel` and `max_total`:
-   ///   none). The GET also says `oauth_callback`: the address a sign-in
+   ///   max_per_day, max_total, dev_provider, providers, invite_service,
+   ///   campaign, max_per_identity, identity_window_seconds, max_in_all,
+   ///   all_window_seconds}`; a PUT may leave
+   ///   out any member, which then has its default (`fuel`, `max_total`
+   ///   and the six of a host that signs invitations: none; a limit
+   ///   without its window, a window without its limit and a window of 0
+   ///   seconds are refused). The GET also says `oauth_callback`: the address a sign-in
    ///   provider is to be given as this service's (what an operator
    ///   registers at the provider), as this service sends it. `/inviter`: `{account, key, ready, made_today, made_total,
    ///   unfinished, balance, deposit, fuel, invite_cost, unit, covers}`:
@@ -622,6 +668,13 @@ namespace LocalService
    ///   here and handed to the node), so that payments to it land in its
    ///   balance: its own act, which only this node can sign. Where nobody
    ///   bills there is no token to accept, and it is answered so.
+   ///   `/issuer`: `{ready, why, invite_service, campaign, key}`: what a
+   ///   host that signs invitations signs with and for. `key`: the issuer
+   ///   key's public point, the 65 bytes 04 X Y, to be approved for the
+   ///   campaign where the invite service wants it; empty while the vault
+   ///   gives none. `ready`: all that signing an invitation needs is
+   ///   there; `why`: while it is not, the sentence that says what is
+   ///   missing. `invite_service` and `campaign`: the settings, or null.
    ///
    /// What the operator does: creates the inviting account with the key
    /// `/inviter` shows, sends it fuel, asks `POST /inviter/accept`, and

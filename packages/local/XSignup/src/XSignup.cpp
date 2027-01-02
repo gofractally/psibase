@@ -660,6 +660,96 @@ namespace
       return record && (record->active.key.data == key->data || record->owner.key.data == key->data);
    }
 
+   // SAFETY: THE ISSUER KEY SIGNS INVITATION DIGESTS AND NOTHING ELSE. No
+   // call of `NodeVault::sign` or of VaultSign names it but the one that
+   // signs the digest an invite service returned.
+   constexpr std::string_view issuerKeyName = "issuer";
+
+   constexpr auto noServiceText =
+       "Sign-up by invitation is closed: this host has no invite service set.";
+   constexpr auto noCampaignText =
+       "Sign-up by invitation is closed: this host has no campaign set to issue invitations for.";
+   constexpr auto noLimitsText =
+       "Sign-up by invitation is closed: this host's limits on invitations are not set.";
+   constexpr auto noIssuerKeyText =
+       "Sign-up by invitation is closed: this host's vault gives no key to sign invitations with.";
+   constexpr auto issuerKeyFormText =
+       "Sign-up by invitation is closed: the key this host signs invitations with is not a "
+       "P-256 key.";
+
+   std::optional<std::vector<std::uint8_t>> issuerPoint(std::string& why)
+   {
+      if (!NodeVault::unlocked())
+      {
+         why = lockedText;
+         return std::nullopt;
+      }
+      std::string vaultWhy;
+      auto        der = NodeVault::spki(issuerKeyName, vaultWhy);
+      if (!der)
+      {
+         why = noIssuerKeyText;
+         return std::nullopt;
+      }
+      auto point = psibase::verifier::ecPoint(
+          std::span<const unsigned char>{reinterpret_cast<const unsigned char*>(der->data()),
+                                         der->size()},
+          psibase::KeyType::secp256r1);
+      if (point.size() != 65 || point[0] != 0x04)
+      {
+         why = issuerKeyFormText;
+         return std::nullopt;
+      }
+      return std::vector<std::uint8_t>(point.begin(), point.end());
+   }
+
+   struct Issuing
+   {
+      AccountNumber             service;
+      AccountNumber             campaign;
+      std::vector<std::uint8_t> key;
+      std::uint32_t             maxPerIdentity = 0;
+      std::chrono::seconds      identityWindow{0};
+      std::uint32_t             maxInAll = 0;
+      std::chrono::seconds      allWindow{0};
+   };
+
+   std::optional<Issuing> issuingNow(const SignupConfig& config, std::string& why)
+   {
+      if (!config.invite_service)
+      {
+         why = noServiceText;
+         return std::nullopt;
+      }
+      if (!config.campaign)
+      {
+         why = noCampaignText;
+         return std::nullopt;
+      }
+      if (!config.max_per_identity || !config.identity_window_seconds || !config.max_in_all ||
+          !config.all_window_seconds)
+      {
+         why = noLimitsText;
+         return std::nullopt;
+      }
+      if (!hasCode(*config.invite_service))
+      {
+         why = "Sign-up by invitation is closed: the invite service this host is set to use, " +
+               config.invite_service->str() + ", is not on this network.";
+         return std::nullopt;
+      }
+      auto key = issuerPoint(why);
+      if (!key)
+         return std::nullopt;
+      return Issuing{.service        = *config.invite_service,
+                     .campaign       = *config.campaign,
+                     .key            = std::move(*key),
+                     .maxPerIdentity = *config.max_per_identity,
+                     .identityWindow = std::chrono::seconds{*config.identity_window_seconds},
+                     .maxInAll       = *config.max_in_all,
+                     .allWindow      = std::chrono::seconds{*config.all_window_seconds}};
+   }
+
    // ----------------------------------------------------- recovery grants
 
    std::optional<SignupRecoveryGrant> grantOf(std::string_view guest)
@@ -908,7 +998,14 @@ namespace
       Status status{.guest = session.guest};
       status.inviter = config.inviter;
       status.host    = to<XHttp>().rootHost(req.host);
-      if (chainIsBooted())
+      if (chainIsBooted() && config.invite_service)
+      {
+         std::string why;
+         status.open = config.open && issuingNow(config, why).has_value();
+         if (config.open && !status.open)
+            status.why = std::move(why);
+      }
+      else if (chainIsBooted())
       {
          auto offered = offeredNow(config);
          status.open  = config.open && offered.can && inviterReady(config);
@@ -2632,6 +2729,12 @@ namespace
          return ownError(HttpStatus::forbidden, closedText);
       if (!NodeVault::unlocked())
          return ownError(HttpStatus::serviceUnavailable, lockedText);
+      if (config.invite_service)
+      {
+         std::string why;
+         if (!issuingNow(config, why))
+            return ownError(HttpStatus::serviceUnavailable, why);
+      }
       // WHERE THE VISITOR WAS GOING is taken here, at the start, and nowhere
       // later, without its fragment. One that has not the shape is dropped, and nothing is said:
       // the sign-up is not the worse for a link somebody wrote badly.
@@ -3408,6 +3511,12 @@ namespace
       std::optional<std::uint32_t>               max_total;
       std::optional<bool>                        dev_provider;
       std::optional<std::vector<SignupProvider>> providers;
+      std::optional<AccountNumber>               invite_service;
+      std::optional<AccountNumber>               campaign;
+      std::optional<std::uint32_t>               max_per_identity;
+      std::optional<std::uint32_t>               identity_window_seconds;
+      std::optional<std::uint32_t>               max_in_all;
+      std::optional<std::uint32_t>               all_window_seconds;
       PSIO_REFLECT(ConfigInput,
                    open,
                    inviter,
@@ -3416,7 +3525,13 @@ namespace
                    max_per_day,
                    max_total,
                    dev_provider,
-                   providers)
+                   providers,
+                   invite_service,
+                   campaign,
+                   max_per_identity,
+                   identity_window_seconds,
+                   max_in_all,
+                   all_window_seconds)
    };
 
    // WHAT IS WRONG WITH THE FORM OF A CONFIGURATION THAT WAS SENT, in words
@@ -3424,14 +3539,17 @@ namespace
    // it takes, by its name. Nothing if every member this service knows has
    // its form (a member it does not know is not looked at: it is dropped).
    //
-   // Nothing that was sent is said back but an `inviter` that is no
-   // account name, which is a name somebody typed: a configuration may
-   // carry what its sender took for a secret.
+   // Nothing that was sent is said back but an `inviter`, an
+   // `invite_service` or a `campaign` that is no account name, which is a
+   // name somebody typed: a configuration may carry what its sender took
+   // for a secret.
    constexpr std::string_view configShape =
        "A sign-up configuration is {`open`: true or false, `inviter`: an account name, `gift`: "
        "an amount such as \"100\", `fuel`: an amount, `max_per_day`: a whole number, "
        "`max_total`: a whole number, `dev_provider`: true or false, `providers`: a list of "
-       "{`name`, `client_id`, ...}}; any member may be left out.";
+       "{`name`, `client_id`, ...}, `invite_service`: an account name, `campaign`: an account "
+       "name, `max_per_identity`, `identity_window_seconds`, `max_in_all` and "
+       "`all_window_seconds`: whole numbers}; any member may be left out.";
 
    std::optional<std::string> configFault(std::span<const char> body)
    {
@@ -3456,26 +3574,29 @@ namespace
       for (std::string_view name : {"open", "dev_provider"})
          if (const auto* value = given(name); value && !value->as_bool())
             return "`" + std::string{name} + "` is true or false.";
-      if (const auto* value = given("inviter"))
-      {
-         const auto* text = value->as_string();
-         if (!text)
-            return "`inviter` is the name of an account, as text.";
-         if (text->empty() || text->starts_with('#') || !isAccountNumberText(*text))
+      for (std::string_view name : {"inviter", "invite_service", "campaign"})
+         if (const auto* value = given(name))
          {
-            // (As it was typed, where it can be shown as a name: short, and plain characters.)
-            bool plain = text->size() <= 32 &&
-                         std::ranges::all_of(*text, [](unsigned char c) { return c >= 0x20 && c < 0x7f && c != '"' && c != '\\'; });
-            return "`inviter`: " + (plain ? "\"" + *text + "\" is" : std::string{"that is"}) +
-                   " not an account name (lower-case letters, digits and hyphens, at most 24 "
-                   "characters, with an optional numbered subaccount).";
+            const auto* text = value->as_string();
+            if (!text)
+               return "`" + std::string{name} + "` is the name of an account, as text.";
+            if (text->empty() || text->starts_with('#') || !isAccountNumberText(*text))
+            {
+               // (As it was typed, where it can be shown as a name: short, and plain characters.)
+               bool plain = text->size() <= 32 &&
+                            std::ranges::all_of(*text, [](unsigned char c) { return c >= 0x20 && c < 0x7f && c != '"' && c != '\\'; });
+               return "`" + std::string{name} +
+                      "`: " + (plain ? "\"" + *text + "\" is" : std::string{"that is"}) +
+                      " not an account name (lower-case letters, digits and hyphens, at most 24 "
+                      "characters, with an optional numbered subaccount).";
+            }
          }
-      }
       for (std::string_view name : {"gift", "fuel"})
          if (const auto* value = given(name); value && !value->as_string())
             return "`" + std::string{name} +
                    "` is an amount as text, such as \"100\" or \"2.5\".";
-      for (std::string_view name : {"max_per_day", "max_total"})
+      for (std::string_view name : {"max_per_day", "max_total", "max_per_identity",
+                                    "identity_window_seconds", "max_in_all", "all_window_seconds"})
          if (const auto* value = given(name); value && !whole(*value))
             return "`" + std::string{name} + "` is a whole number, 0 or more.";
       if (const auto* value = given("providers"))
@@ -3531,8 +3652,28 @@ namespace
       config.max_total    = input.max_total;
       config.dev_provider = input.dev_provider.value_or(config.dev_provider);
       config.providers    = input.providers.value_or(config.providers);
+      config.invite_service          = input.invite_service;
+      config.campaign                = input.campaign;
+      config.max_per_identity        = input.max_per_identity;
+      config.identity_window_seconds = input.identity_window_seconds;
+      config.max_in_all              = input.max_in_all;
+      config.all_window_seconds      = input.all_window_seconds;
       if (config.inviter == AccountNumber{})
          why = "`inviter` is the name of an account.";
+      else if (config.invite_service && *config.invite_service == AccountNumber{})
+         why = "`invite_service` is the name of an account.";
+      else if (config.campaign && *config.campaign == AccountNumber{})
+         why = "`campaign` is the name of an account.";
+      else if (config.max_per_identity.has_value() != config.identity_window_seconds.has_value())
+         why = "`max_per_identity` and `identity_window_seconds` are set together: the most "
+               "invitations one sign-in is given, and the seconds that is counted over.";
+      else if (config.max_in_all.has_value() != config.all_window_seconds.has_value())
+         why = "`max_in_all` and `all_window_seconds` are set together: the most invitations "
+               "given in all, and the seconds that is counted over.";
+      else if (config.identity_window_seconds && *config.identity_window_seconds == 0)
+         why = "`identity_window_seconds` is 1 or more.";
+      else if (config.all_window_seconds && *config.all_window_seconds == 0)
+         why = "`all_window_seconds` is 1 or more.";
       else if (!decimalShape(config.gift))
          why = "`gift` is an amount as a decimal, such as \"100\" or \"2.5\"; \"0\" for none.";
       else if (config.fuel && !decimalShape(*config.fuel))
@@ -3569,11 +3710,21 @@ namespace
       PSIO_REFLECT(SecretsView, secrets, vault_unlocked)
    };
 
+   struct IssuerInfo
+   {
+      bool                         ready = false;
+      std::string                  why;
+      std::optional<AccountNumber> invite_service;
+      std::optional<AccountNumber> campaign;
+      std::vector<char>            key;
+      PSIO_REFLECT(IssuerInfo, ready, attr(why, utf8), invite_service, campaign, key)
+   };
+
    std::optional<HttpReply> serveAdmin(const HttpRequest& req, std::optional<std::int32_t> socket)
    {
       auto target = req.path();
       if (target != "/config" && target != "/secrets" && target != "/inviter" &&
-          target != "/inviter/accept")
+          target != "/inviter/accept" && target != "/issuer")
          return std::nullopt;
       // Before the check: see adminPreflight
       if (req.method == "OPTIONS")
@@ -3632,6 +3783,24 @@ namespace
          }
          HttpReply reply{.contentType = "application/json", .headers = std::move(headers)};
          psio::to_ijson(view, reply.body);
+         return reply;
+      }
+
+      if (target == "/issuer")
+      {
+         if (req.method != "GET")
+            return HttpReply::methodNotAllowed(req);
+         auto        config = readConfig();
+         IssuerInfo  info{.invite_service = config.invite_service, .campaign = config.campaign};
+         std::string noKey;
+         if (auto point = issuerPoint(noKey))
+            info.key.assign(point->begin(), point->end());
+         if (!chainIsBooted())
+            info.why = "This node is not connected to a network yet.";
+         else
+            info.ready = issuingNow(config, info.why).has_value();
+         HttpReply reply{.contentType = "application/json", .headers = std::move(headers)};
+         psio::to_ijson(info, reply.body);
          return reply;
       }
 
