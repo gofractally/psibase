@@ -31,7 +31,10 @@
 //       "The show is over"     the show of the page that asked is over, on the channel it came on
 //       "Removed, nobody told" the second sample app whose page opens is no longer one of the person's apps, and
 //                              Home's mount is NOT told: its rows stay as they were drawn until it next asks what
-//                              Home knows (at a press of a row, at a show that comes, or when it is told of a change)
+//                              Home knows (at a press of a row, at a show that comes, or when it is told of a
+//                              change). AT A PRESS THE RULE RULES THE ROW PRESSED AND THE ROW CLOSED FOR IT, NO
+//                              OTHER: a second row of that app would still be a button after that press. The
+//                              state with this press has one row of that app
 //       "One fewer"            the page that asked shows the same stored actions again without the first: each of
 //                              the others stands one place before where it stood
 // Noted on the page (`data-shows`), for whoever counts: the frames the mount made and has not taken away; the origin

@@ -4,6 +4,9 @@
 // load and what its page says to the rule, and says how tall the rows are. It notes how far a row's list was
 // scrolled when the row was opened, for the rule's word on moving that list; and where a draw takes what held the
 // keyboard out of the document (a row's button, an owner's page), it puts the keyboard on the button the rule names.
+// ONLY THERE: a list that goes to the back stays in the document, not displayed, so the rule is not asked then, nor
+// when that list comes to the front again. Nothing here notes what held the keyboard in such a list or gives the
+// keyboard back to it: where the keyboard is from then on is the browser's.
 // Everything of the browser and of Home is handed in (`ShowRowsDeps`), so that Home's page and the dummy page run
 // this same file: the dummy page hands in stand-ins (show-rows-mock.ts).
 //
@@ -55,7 +58,13 @@ export type ShowRowsDeps = {
     mark(app: string): Node;
     /** What the app's listing calls it, as Home knows it; "": it knows none. */
     name(app: string): string;
-    /** Whether the account's own list is read since Home started as it, and what Home knows now of the reasons a page may be framed by: the two `knowsOf` is handed (show-rows.ts). */
+    /**
+     * Whether the account's own list is read since Home started as it, and what Home knows now of the reasons a page
+     * may be framed by: the two `knowsOf` is handed (show-rows.ts). THE MOUNT ASKS FOR BOTH ANEW AT EACH OF ITS THREE
+     * ASKERS (a press of a row, a show that comes, the word that what Home may frame changed), hands them to the rule
+     * for that one event and keeps neither: what is handed here is read when it is asked. Between two askers the rows
+     * are what the rule last made of them.
+     */
     listRead(): boolean;
     known(): Known;
     /** Home's clock (ms). */
@@ -181,7 +190,11 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         deps.tall(on.hidden ? 0 : on.offsetHeight);
         // (What held the keyboard is out of the document now, a row's button made again or an owner's page taken:
         // the rule says which row's button takes the keyboard, if any. The list is not moved to that button: where the
-        // person scrolled to is theirs also when the keyboard is handed over at an event that is not theirs.)
+        // person scrolled to is theirs also when the keyboard is handed over at an event that is not theirs. SO THE
+        // KEYBOARD MAY REST ON A BUTTON THAT IS OUT OF SIGHT, AND THAT IS A CHOICE. Nothing here brings that button
+        // into sight: the person's next key that goes from control to control is left to do it, by the browser's own
+        // showing of the control the keyboard comes to. A Space or Enter presses the button unseen, and where that
+        // opens its row, the page's first showing moves the list to the row as `bringsToSight` rules.)
         const to = keys && !keys.node.isConnected ? keysGoTo(pictureOf(state, Number(keys.list.dataset.page), deps.name), keys.at, keys.held, keys.ticket) : undefined;
         if (keys && to !== undefined) (keys.list.children[to]?.firstElementChild as HTMLElement | null)?.focus({ preventScroll: true });
         // (Where its list stands as a row is opened, once all of this is drawn: the rule moves the list to that row at

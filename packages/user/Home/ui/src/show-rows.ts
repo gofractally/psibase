@@ -270,7 +270,8 @@ export type FrameDid = { slot: Slot; word?: string; tall?: number; now?: "greete
  * THE ONE MOVE BELONGS TO THE FIRST SHOWING, AND THAT IS A CHOICE: a row whose page is first shown while its list is
  * not the one drawn is NOT brought into sight when its page comes to the front later; where the person left that
  * list is theirs. WHAT IS COMPARED is how far the list is scrolled at two moments, not what the person did: a place
- * the browser changed between them reads as the person's, and the list is left.
+ * the browser changed between them reads as the person's, and the list is left; and a person who scrolled away and
+ * back to where the list stood reads as one who did not scroll, and the list IS moved.
  */
 export const bringsToSight = (did: FrameDid, page: number, front: number | undefined, place: { was: number; is: number }): boolean => did.first === true && page === front && place.was === place.is;
 

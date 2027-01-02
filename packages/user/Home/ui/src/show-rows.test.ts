@@ -383,7 +383,7 @@ describe("WHAT HOME MAY FRAME CHANGED: an open row goes where a loaded frame of 
     });
 });
 
-describe("A PRESS OPENS BY WHAT HOME KNOWS AT THE PRESS, not by what the row was before: whether the press or the change of what Home may frame came first decides nothing (rowPressed)", () => {
+describe("A PRESS OPENS BY WHAT HOME KNOWS AT THE PRESS, not by what the row was before: whether the press or the change of what Home may frame came first decides nothing, FOR A ROW THAT WAS RULED ONE THAT OPENS (rowPressed)", () => {
     const again = (state: ShowRows, facts: Facts) => ruledAgain(state, knowing(facts));
     /** One row, of `auth-sig`, open from the start, its page shown: Home may frame that app as the show comes. */
     const shownOne = () => pageGreeted(showCame(noRows(), show([row(1, "auth-sig")]), now(T, { knows: knows(["auth-sig"]) })), 1);

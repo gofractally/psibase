@@ -731,6 +731,8 @@ const sixteen =
         if (!(await scrolledTo({ page, check }, LINE(6)))) throw new Error("the rows could not be scrolled back to row 6 again");
         const away = await now(page);
         if (!(away.scroll.top > 0)) throw new Error("row 6 is in sight again with the rows not scrolled at all");
+        // (The check below is of a button that is out of sight: one in sight may take the keyboard with no move of the rows, whatever the mount does.)
+        if (away.rows[15].line.bottom > away.place.top && away.rows[15].line.top < away.place.bottom) throw new Error("the last row's button is in sight before the stored actions are shown again");
         if (!(await press(AGAIN))) return;
         // (Two frames of the page: a browser that brings what takes the keyboard into sight has done so by then.)
         await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
