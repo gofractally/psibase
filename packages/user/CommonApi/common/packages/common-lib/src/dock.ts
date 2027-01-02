@@ -159,11 +159,13 @@ export class DockEnrollRefused extends Error {
 
 const ENROLL_CAUSES = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart", "other-keys"] as const;
 /**
- * Why a round is over with no account for the app, as the dock names it (`DockEnrollment`'s `cause`): no vault was
- * made; or, `other-keys`, a vault was made and the chain holds a record of the name's keys that is not that vault's
- * two, each the first of its kind. NOT A REFUSAL'S `why`: `not-read` and `not-made` name refusals too
- * (`DockEnrollWhy`; a refused `submitSigned`), and stand for other things there. A CAUSE THIS LIBRARY DOES NOT KNOW
- * REACHES THE APP AS `not-made`, with the dock's own words (`dock.enrollment`).
+ * Why a round ended, as the dock names it (`DockEnrollment`'s `cause`). `other-keys`:
+ * a vault was made, and the chain holds a record of the name's keys that is not that vault's two, each the first of
+ * its kind. NOT A REFUSAL'S `why`: `not-read` and `not-made` name refusals too (`DockEnrollWhy`; a refused
+ * `submitSigned`), and stand for other things there. A CAUSE THIS LIBRARY DOES NOT KNOW REACHES THE APP AS `not-made`,
+ * with the dock's own words (`dock.enrollment`). `kept-apart` IS ALSO GIVEN WHERE THE SIGN-IN PAGE NEVER CAME TO TAKE
+ * THE REQUEST and no page of its origin has left its mark in this browser yet, with nothing kept apart: an app adds
+ * no advice of its own by it.
  */
 export type DockEnrollCause = (typeof ENROLL_CAUSES)[number];
 
@@ -173,11 +175,11 @@ export type DockEnrollCause = (typeof ENROLL_CAUSES)[number];
  * (`dock.activate`): none was begun, or the one that was begun was not applied. WITH `words`: one was not applied,
  * and `words` say so, for the person. The dock gives them with ONE answer (with a later one too only where the tab's
  * store did not take the write that lets them go). `sent`: the first transaction was begun, and the chain's record
- * of the name does not hold the two keys. `active`: it holds them. `cancelled`: the round is over; `cause` names why,
- * for the app, and `words` say it, for the person; said once, and `none` after it. `request`: the bytes this app gave
- * `dock.enroll`.
- * `owner`, `active`: the new account's two PUBLIC keys, each as the chain holds a key (`SubjectPublicKeyInfo`
- * bytes). No other key reaches the app.
+ * of the name does not hold the two keys. `active`: it holds them. `cancelled`: this round ended and gives the app no
+ * account to finish. In nearly every end no vault was made; the ends where one was are in DOCK-APPS.md, section 16;
+ * `cause` names why, for the app, and `words` say it, for the person; said once, and `none` after it. `request`: the
+ * bytes this app gave `dock.enroll`. `owner`, `active`: the new account's two PUBLIC keys, each as the chain holds a
+ * key (`SubjectPublicKeyInfo` bytes). No other key reaches the app.
  */
 export type DockEnrollment =
     | { state: "none" }
@@ -1330,12 +1332,12 @@ export const dock = {
         const signed = new Uint8Array(proof);
         const target = dockOrigin();
         if (!target || window.parent !== window.top || window === window.top || !(await start()))
-            throw Error("Open this app in Home and sign in.");
+            throw Error("Open this app in Home.");
         return new Promise((resolve, reject) => {
             const { port1, port2 } = new MessageChannel();
             const timer = setTimeout(() => {
                 port1.close();
-                reject(Error("No confirmation. Check Activity before trying again."));
+                reject(Error("No confirmation. It may still have gone through: look before trying again."));
             }, 100000);
             port1.onmessage = ({ data }) => {
                 clearTimeout(timer);

@@ -3,7 +3,7 @@
 // where a vault was made. Each over a storage of the test's own.
 import { describe, expect, it } from "vitest";
 
-import { type ActivationNote, type EnrollOutcome, type Kept, endOutcome, isWord, keepOutcome, keepWords, keyOf, leaveNote, madeKept, noteUntaken, outcomeOf, takeActivationNote, takeNote } from "./enroll-note";
+import { type ActivationNote, type EnrollOutcome, type Kept, endOutcome, endOutcomeFor, isWord, keepOutcome, keepWords, keyOf, leaveNote, madeKept, noteUntaken, outcomeOf, takeActivationNote, takeNote } from "./enroll-note";
 
 /** Two rounds' words, made up here: 32 characters each. */
 const WORD = "a".repeat(32);
@@ -196,6 +196,29 @@ describe("the outcome (the sign-in page -> the frame under the dock)", () => {
         expect(outcomeOf(kept, WORD, "alice")).toEqual(MADE_READ);
         endOutcome(kept, WORD);
         expect([outcomeOf(kept, WORD, "alice"), rows.size]).toEqual([undefined, 0]);
+    });
+
+    it("ONE THAT SAYS A VAULT WAS MADE IS ENDED BY ITS NAME (the sign-in page, for a new round of that name), whichever round's it is: kept under another round's word, it is gone, read by nobody, and no \"a vault was made is kept\"", () => {
+        const { kept, rows } = storage();
+        keepOutcome(kept, { ...MADE, word: OTHER });
+        endOutcomeFor(kept, "alice");
+        expect([rows.size, outcomeOf(kept, OTHER, "alice"), madeKept(kept)]).toEqual([0, undefined, false]);
+    });
+
+    it("ONE THAT SAYS NO VAULT WAS MADE IS LEFT AS IT LIES BY AN END BY NAME: it names no key, and its round is still read its cause", () => {
+        const { kept, rows } = storage();
+        keepOutcome(kept, TAKEN);
+        const lay = rows.get(OUTCOME_KEY);
+        endOutcomeFor(kept, "alice");
+        expect([rows.get(OUTCOME_KEY) === lay, outcomeOf(kept, WORD, "alice")]).toEqual([true, TAKEN]);
+    });
+
+    it("ANOTHER NAME'S OUTCOME IS LEFT AS IT LIES BY AN END BY NAME: it is read as it was kept, with its two keys", () => {
+        const { kept, rows } = storage();
+        keepOutcome(kept, MADE);
+        const lay = rows.get(OUTCOME_KEY);
+        endOutcomeFor(kept, "bob");
+        expect([rows.get(OUTCOME_KEY) === lay, outcomeOf(kept, WORD, "alice")]).toEqual([true, MADE_READ]);
     });
 
     /** The words a new account's first transaction was turned down in, made up here. */

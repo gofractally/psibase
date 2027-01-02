@@ -56,7 +56,7 @@ import {
 } from "./handover-request";
 import { arrivedFrom } from "./arrived-from";
 import { nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt, takeRecorded, takeServed } from "./destination";
-import { keepOutcome, keepWords, madeKept, outcomeOf, takeActivationNote, takeNote } from "../enroll-note";
+import { endOutcomeFor, keepOutcome, keepWords, madeKept, outcomeOf, takeActivationNote, takeNote } from "../enroll-note";
 import { enrollNamed, enrollStep } from "./enroll-round";
 import { activateNamed, activateStep, finishingWords, passkeyNeededWords } from "./activate-round";
 import { pushActivation } from "./activation-tx";
@@ -2401,6 +2401,8 @@ const begin = async () => {
         return enrollStep(enrollNamed(query), back, {
             going: { app: destination.app, path: destination.path },
             note: () => takeNote(window.localStorage, Date.now()),
+            // (An outcome this origin keeps for the name that says a vault was made, before the visitor is sent on.)
+            end: (name) => endOutcomeFor(window.localStorage, name),
             // (The app the note named goes with the tab's own record of the visit, and into no address.)
             make: ({ name, word, app }) => makePasskey(name, { isNew: true, fresh: false }, { kind: "enroll", name, word, app }),
             // (The new passkey's own session, as a sign-up's is made: `guestLogin`. It is the one thing this page

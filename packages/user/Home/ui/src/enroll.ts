@@ -93,9 +93,15 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *   no-secret               in the vault's own words too (Vault ui passkey/passkey.ts `createPasskey`). The passkey
  *                           the device made stays on the device and opens nothing: no vault was made with it.
  *   not-made                one sentence for every end it stands for: the person gave the passkey up; the network
- *                           makes no accounts or did not answer the sign-in page; the making failed; the tab came
- *                           back with no outcome; or the new passkey's session could not be made, where the passkey
- *                           and a vault that is not yet an account's are left in this browser.
+ *                           cannot check a new account's key, or did not answer the vault's page that asked it; the
+ *                           making failed; the tab came back with no outcome; the new passkey's session could not be
+ *                           made, or what came back of it was not whole and this round's (its two keys, the round's
+ *                           app), where the passkey and a vault that is not yet an account's are left in this
+ *                           browser; or A LATER ROUND TOOK THE PLACE OF THIS ROUND'S OUTCOME (any name's, once it
+ *                           has an outcome of its own; this name's, once the sign-in page took its note: Supervisor
+ *                           ui enroll-note.ts). In that last end this round's vault WAS made, and its account may
+ *                           exist by now: the sentence is then said of a setting up that was completed, and what
+ *                           it made stands unless the later round made it anew for the name.
  *   kept-apart              one sentence for the one place it is said (Supervisor ui host/enroll.ts): nobody took the
  *                           frame's note, and the frame's storage has no mark of a page of its origin. Nothing was
  *                           made. NO ADVICE IS GIVEN: the frame cannot tell a browser that keeps a frame's storage
