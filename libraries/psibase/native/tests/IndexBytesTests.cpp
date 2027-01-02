@@ -272,9 +272,8 @@ TEST_CASE("The actions the node gives an index service")
       CHECK(MethodNumber{line[1]}.value == number(line[2]));
       ++count;
    }
-   CHECK(count == 2);
+   CHECK(count == 1);
    CHECK(indexMethod == MethodNumber{"index"});
-   CHECK(endBlockMethod == MethodNumber{"endBlock"});
 
    count = 0;
    for (const auto& line : lines("index-action", 11))
@@ -293,16 +292,4 @@ TEST_CASE("The actions the node gives an index service")
       ++count;
    }
    CHECK(count == 4);
-
-   count = 0;
-   for (const auto& line : lines("end-block-action", 6))
-   {
-      const auto action = endBlockAction(
-          AccountNumber{number(line[1])},
-          EndBlockArgs{static_cast<BlockNum>(number(line[2])), blockTime(line[3])});
-      CHECK(action.rawData == unhex(line[5]));
-      CHECK(psio::to_pssz(action) == unhex(line[4]));
-      ++count;
-   }
-   CHECK(count == 2);
 }

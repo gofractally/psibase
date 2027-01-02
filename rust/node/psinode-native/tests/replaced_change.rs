@@ -1723,9 +1723,7 @@ fn a_listed_checker_accepts_by_true_only() {
 ///    producers, finality by one signature. Nothing of a refused put is
 ///    written.
 /// 2. WHAT A FIRST BLOCK'S SERVICE WRITES AS BEFORE: the row as it is;
-///    the root of events, which is of the row's block header and not of
-///    its consensus (taken in the first block as in the next); a change
-///    of the producers.
+///    a change of the producers.
 /// 3. THE FIRST BLOCK ENDS WITH NOTHING IN OFFICE and with what was asked
 ///    and what the state holds pending. A node that loads its state as
 ///    the current one holds what a node that followed the headers holds,
@@ -1828,8 +1826,6 @@ fn a_first_blocks_service_does_not_write_the_consensus_in_office() {
         assert!(refused.is_err(), "{name}");
     }
     let refused: Result<(), String> = Err(CURRENT_NOT_WRITTEN.to_string());
-    let root_of_first = psibase::sha256(b"the first block's root of events");
-    let root_of_next = psibase::sha256(b"the next block's root of events");
     let asked = producers(&["a", "b"], None);
 
     // THE FIRST BLOCK: after the genesis transaction, a script of the
@@ -1875,10 +1871,6 @@ fn a_first_blocks_service_does_not_write_the_consensus_in_office() {
             assert_eq!(status_of(&bc.db).consensus, begun.consensus, "{name}");
         }
 
-        // 2. The root of events, which is not of the consensus: taken.
-        let mut row = status_of(&bc.db);
-        row.current.eventMerkleRoot = root_of_first;
-        node.put(bc, &[Put::Status(row)]);
         // A change of the producers, with the consensus in office handed
         // back as it was read: taken.
         let change = Producing::ask(bc, |consensus| consensus.data = asked.clone());
@@ -1911,7 +1903,6 @@ fn a_first_blocks_service_does_not_write_the_consensus_in_office() {
         [account("verify-x")]
     );
     assert_eq!(header2.newConsensus.as_ref(), Some(&pending.consensus));
-    assert_eq!(header2.eventMerkleRoot, root_of_first);
     // A node that loads this state as its current one holds what a node
     // that followed the chain's headers holds: no verify services and
     // no limits.
@@ -1923,17 +1914,15 @@ fn a_first_blocks_service_does_not_write_the_consensus_in_office() {
     assert_eq!(as_a_snapshot(&node), None);
 
     // THE NEXT BLOCK begins with the change in office and nothing
-    // pending. Its root of events is written as the first block's was.
+    // pending.
     let bc = node.start();
-    let mut row = status_of(&bc.db);
+    let row = status_of(&bc.db);
     assert_eq!(row.consensus.current, pending.consensus);
     assert_eq!(row.consensus.next, None);
-    row.current.eventMerkleRoot = root_of_next;
     node.put(&bc, &[Put::Status(row)]);
     let (header3, state3) = node.finish(bc);
     assert!(state3.is_some());
     assert_eq!(header3.newConsensus, None);
-    assert_eq!(header3.eventMerkleRoot, root_of_next);
     let status = stored_status(&node);
     assert_eq!(status.consensus.current, pending.consensus);
     assert_eq!(status.consensus.next, None);
@@ -2493,40 +2482,25 @@ fn a_first_blocks_put_with_no_change_is_taken_and_the_node_makes_the_change() {
     assert_eq!(header3.newConsensus, None);
 }
 
-/// OF THE STATUS ROW A SERVICE WRITES THE CHANGE IT ASKS FOR AND THE ROOT
-/// OF EVENTS, AND NOTHING ELSE (gofractally/psibase#3430;
-/// doc/consensus/claims-build.md, 4.3, "The status row is not a way
-/// in"). Every other member of the row is the node's: the chain's id,
-/// the head, the chain's debug status, the consensus in office, and the
-/// header of the block being built, which the block's end forms the
-/// block's own header from. A put that differs from the row before it
-/// in any of them is refused, in a chain's first block and in every
-/// other, whatever else it holds.
+/// OF THE STATUS ROW A SERVICE WRITES THE CHANGE IT ASKS FOR AND NOTHING
+/// ELSE (gofractally/psibase#3430; doc/consensus/claims-build.md, 4.3, "The
+/// status row is not a way in"). Every other member of the row is the
+/// node's: the chain's id, the head, the chain's debug status, the
+/// consensus in office, and the header of the block being built, its
+/// merkle root included. A put that differs from the row before it in any
+/// of them is refused, in a chain's first block and in every other,
+/// whatever else it holds.
 ///
 /// What the run shows, in a first block and in a later one. One put for
-/// each member of the node's, with that member alone changed: REFUSED,
-/// in one text. The same with the two members a service does write
-/// changed too: refused. The chain's debug status keeps its own words,
-/// in a first block too. Nothing of a refused put is written. THE TWO A
-/// SERVICE WRITES ARE TAKEN: the root of events, which the block's
-/// header then carries, and a change of the producers, which the block
-/// announces.
-///
-/// A SERVICE BUILT BEFORE THE ROW GAINED A MEMBER is refused too. Such a
-/// service reads every member it knows and packs the row back without
-/// the one it does not: its put is the row before WITHOUT a trailing
-/// member the row before has, and nothing else is changed. SEEN BY A RUN
-/// before this line was written: the bare `transact` the consensus
-/// simulation boots with, stored when the header had no deployment root,
-/// put the row back without the root of the head's header at every
-/// change it asked for. Before the rule that put was taken, and the
-/// state's row lost a member that is the node's; with the rule it is
-/// refused, and such a service is built again. The row is written here
-/// as that service wrote it; no module of an older form is kept for it.
+/// each member of the node's, with that member alone changed: REFUSED, in
+/// one text. The same with the change a service does write: refused. The
+/// chain's debug status keeps its own words, in a first block too. Nothing
+/// of a refused put is written. A change of the producers is TAKEN, and
+/// the block announces it.
 #[test]
-fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
-    const REST_NOT_WRITTEN: &str = "a service writes only the pending change and the root of \
-         events of the status row: the rest is the node's";
+fn a_service_writes_only_the_change_of_the_status_row() {
+    const REST_NOT_WRITTEN: &str =
+        "a service writes only the pending change of the status row: the rest is the node's";
     const DEBUG_FIXED: &str = "the chain's debug status does not change";
     let refused: Result<(), String> = Err(REST_NOT_WRITTEN.to_string());
     let status_of = |bc: &Rc<BlockContext>| -> StatusRow {
@@ -2535,11 +2509,11 @@ fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
             .unwrap()
             .expect("a status row")
     };
-    let root: psibase::Checksum256 = [9u8; 32].into();
     let other: psibase::Checksum256 = [7u8; 32].into();
 
     type Change<'a> = &'a dyn Fn(&mut StatusRow);
-    let members: [(&str, Change); 13] = [
+    let members: [(&str, Change); 14] = [
+        ("the merkle root", &|row| row.current.merkleRoot = other),
         ("the block's number", &|row| row.current.blockNum += 1),
         ("the block before", &|row| row.current.previous = other),
         ("the block's time", &|row| {
@@ -2591,12 +2565,11 @@ fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
                 refused,
                 "{block}: {name}, alone"
             );
-            row.current.eventMerkleRoot = root;
             row.consensus.next = asked_row.consensus.next.clone();
             assert_eq!(
                 node.try_put(bc, &[Put::Status(row)]),
                 refused,
-                "{block}: {name}, with a change and a root of events"
+                "{block}: {name}, with a change"
             );
             assert_eq!(Producing::status_bytes(bc), bytes, "{block}: {name}");
         }
@@ -2609,41 +2582,12 @@ fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
         );
         assert_eq!(Producing::status_bytes(bc), bytes, "{block}");
 
-        // The row as a service built before the header had its last
-        // member packs it: the head's header without the deployment
-        // root, a trailing optional, so the bytes are those of the
-        // header as it was before the member; nothing else changed.
-        // (A chain's first block has no head in the row yet.)
         let has_head = begun.head.is_some();
-        if let Some(head) = &begun.head {
-            assert!(
-                head.header.deploymentRoot.is_some(),
-                "{block}: the head's header has a deployment root"
-            );
-            let mut row = begun.clone();
-            row.head.as_mut().unwrap().header.deploymentRoot = None;
-            let as_it_is = bytes.as_ref().expect("a status row");
-            assert!(psio::to_pssz(&row).len() < as_it_is.len(), "{block}");
-            assert_eq!(
-                node.try_put(bc, &[Put::Status(row)]),
-                refused,
-                "{block}: the head's header without its last member"
-            );
-            assert_eq!(Producing::status_bytes(bc), bytes, "{block}");
-        }
-
-        // The two a service writes: each alone, then both.
-        let mut row = begun.clone();
-        row.current.eventMerkleRoot = other;
-        node.put(bc, &[Put::Status(row.clone())]);
-        assert_eq!(status_of(bc), row, "{block}: the root of events");
+        // What a service writes: the change.
         let mut row = begun.clone();
         row.consensus.next = asked_row.consensus.next.clone();
         node.put(bc, &[Put::Status(row.clone())]);
         assert_eq!(status_of(bc), row, "{block}: the change");
-        row.current.eventMerkleRoot = root;
-        node.put(bc, &[Put::Status(row.clone())]);
-        assert_eq!(status_of(bc), row, "{block}: both");
         has_head
     };
 
@@ -2653,7 +2597,6 @@ fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
     });
     assert_eq!(node.stored_head(), 2);
     let header2 = node.block(2).block.header.clone();
-    assert_eq!(header2.eventMerkleRoot, root);
     assert_eq!(
         header2.newConsensus.map(|announced| announced.data),
         Some(producers(&["a"], None))
@@ -2667,7 +2610,6 @@ fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
     );
     let (header3, state3) = node.finish(bc);
     assert!(state3.is_some(), "block 3 is made");
-    assert_eq!(header3.eventMerkleRoot, root);
     assert_eq!(
         header3.newConsensus.map(|announced| announced.data),
         Some(producers(&["a", "b", "c"], None))
@@ -2812,8 +2754,8 @@ fn a_change_is_numbered_for_the_block_it_is_asked_in() {
 #[test]
 fn a_service_does_not_write_the_number_of_the_block_being_built() {
     use psinode_native::header_validation::CHANGE_PENDING;
-    const REST_NOT_WRITTEN: &str = "a service writes only the pending change and the root of \
-         events of the status row: the rest is the node's";
+    const REST_NOT_WRITTEN: &str = "a service writes only the pending change of the status row: \
+         the rest is the node's";
     let refused: Result<(), String> = Err(REST_NOT_WRITTEN.to_string());
     let status_of = |bc: &Rc<BlockContext>| -> StatusRow {
         bc.db
@@ -4315,6 +4257,7 @@ fn a_state_signature_is_checked_on_the_list_and_not_on_the_whole_state() {
     let checksum = StateChecksum {
         serviceRoot: [0x51; 32].into(),
         nativeRoot: [0x52; 32].into(),
+        stateRoot: [0; 20],
         eventsRoots: None,
         headDelta: None,
     };

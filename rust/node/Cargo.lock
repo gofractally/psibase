@@ -2610,6 +2610,7 @@ dependencies = [
  "psibase_code",
  "psibase_macros",
  "psibase_names",
+ "psibase_provable",
  "psio",
  "rand_core 0.6.4",
  "regex",
@@ -2774,6 +2775,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase_provable"
+version = "0.29.0"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "psibase_vault"
 version = "0.29.0"
 dependencies = [
@@ -2879,6 +2887,7 @@ dependencies = [
  "log",
  "p256",
  "psibase",
+ "psibase_provable",
  "psinode-difftest",
  "psinode-native",
  "psinode-storage",

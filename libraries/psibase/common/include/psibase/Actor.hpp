@@ -421,7 +421,7 @@ namespace psibase
    /// (packages/user/Merkle/INTERFACE.md), made as the emitting service.
    /// The `merkle` service forms the leaf {emitter, key, value} with its
    /// caller as the emitter and puts it in the block's tree; the block's
-   /// header commits to the leaves (`eventMerkleRoot`).
+   /// header after it commits to the leaves (`merkleRoot`).
    ///
    /// For an event declared in a service's `Events::Merkle` the proxy gives:
    /// thread 0; key: the event's name as a number (`MethodNumber`), 8 bytes

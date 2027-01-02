@@ -2097,41 +2097,6 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             }
             None => {}
         }
-        // Optional, public deployment receipts only. The normal /native/
-        // admin dispatch, lock gate and session handling are unchanged.
-        if crate::deployment::enabled(&req.target) && !node.system.vault_gate.closed() {
-            if let Some(meter) = node.system.usage_meter() {
-                meter.enforce_quota(usage_record.as_ref());
-            }
-            // Only Upgrade requests use the stream. A regular GET to the
-            // same path is still the account receipt for the name "stream".
-            if req.target == crate::deployment::STREAM && req.headers.contains("upgrade") {
-                let same_origin = req.headers.get("origin").is_none_or(|o| {
-                    std::str::from_utf8(o)
-                        .is_ok_and(|o| o != "null" && remove_scheme(o) == req_host)
-                });
-                if node.thread || !same_origin || !crate::deployment::valid_upgrade(&req) {
-                    send_now(builder.bad_request("Invalid deployment stream handshake"));
-                } else {
-                    let link = node
-                        .deployment_feed
-                        .borrow_mut()
-                        .subscribe(node, usage_record.clone());
-                    match link {
-                        Ok(link) => reply.take().expect("not answered yet")(Outcome::Upgrade {
-                            response: accept_response(&req),
-                            link,
-                        }),
-                        Err(_) => {
-                            send_now(builder.error(503, "Signed deployment stream unavailable"))
-                        }
-                    }
-                }
-            } else {
-                send_now(crate::deployment::response(node, &req, &builder));
-            }
-            return Ok(());
-        }
         data.body = req.body.clone();
 
         let system = &node.system;

@@ -375,11 +375,6 @@ pub struct BlockContext {
     pub is_producing: Cell<bool>,
     pub is_read_only: bool,
     pub is_genesis_block: Cell<bool>,
-    /// The root of the deployment tree in the header of the block before
-    /// this one (`start`): what the tree's root row names when the end of
-    /// this block reads it. For a chain's first block, the root of the
-    /// tree with no leaf.
-    deployment_previous: Cell<Checksum256>,
     /// In the genesis block: the debug status of the genesis record, once
     /// a genesis action has run.
     pub genesis_debug: Cell<Option<bool>>,
@@ -538,20 +533,9 @@ pub struct BlockContext {
     /// events (the record is the last subjective entry of the block's
     /// first transaction).
     index_record_count: Cell<Option<u32>>,
-    /// What the join gave: the root for the header (on a chain with a
-    /// root service) and how long this thread waited. `None` for a block
-    /// without index threads, or before `write_revision`.
-    pub index_result: RefCell<Option<(Option<Checksum256>, std::time::Duration)>>,
-    /// In the context an index thread runs its services in: the root the
-    /// thread's cannot-fail service reported for the block
-    /// (`indexSetRoot`), and whether the service running now cannot fail.
-    pub index_root: Cell<Option<Checksum256>>,
-    /// In the context an index thread runs its services in: the chain's
-    /// root service, the only one whose `indexSetRoot` counts. In a
-    /// block's own context: the same, as the state said when the block
-    /// began (`IndexConfigRow::eventRootService`).
-    pub index_root_service: Cell<Option<AccountNumber>>,
-    pub index_cannot_fail: Cell<bool>,
+    /// How long this thread waited at the join. `None` for a block without
+    /// index threads, or before `write_revision`.
+    pub index_waited: Cell<Option<std::time::Duration>>,
     this: Weak<BlockContext>,
 }
 
@@ -645,7 +629,6 @@ impl BlockContext {
             is_producing: Cell::new(is_producing),
             is_read_only,
             is_genesis_block: Cell::new(false),
-            deployment_previous: Cell::new(psibase::deployments::empty()),
             genesis_debug: Cell::new(None),
             need_genesis_action: Cell::new(false),
             started: Cell::new(false),
@@ -695,10 +678,7 @@ impl BlockContext {
             index: RefCell::new(None),
             history_threaded: Cell::new(false),
             index_record_count: Cell::new(None),
-            index_result: RefCell::new(None),
-            index_root: Cell::new(None),
-            index_root_service: Cell::new(None),
-            index_cannot_fail: Cell::new(false),
+            index_waited: Cell::new(None),
             this: this.clone(),
         })
     }
@@ -918,22 +898,6 @@ impl BlockContext {
                 blockNum: current.header.blockNum,
             });
         }
-        // The deployment tree this block's end starts from: the one the
-        // head's header names, and for a chain's first block the tree with
-        // no leaf. Every chain has the tree from its first block; nothing
-        // of this node's settings is asked. A head without a root is in no
-        // state this node made or took: a store that is opened is asked
-        // (`ForkDb::new`, `fork_db::check_own_deployment_head`) and so is
-        // a snapshot (`fork_db::check_deployment_head`). So it is this
-        // node's state that is wrong, and no block's.
-        self.deployment_previous.set(match &status.head {
-            Some(head) => head.header.deploymentRoot.ok_or_else(|| {
-                Error::Storage(
-                    "deployment tree: the head of this node's state has no deploymentRoot".into(),
-                )
-            })?,
-            None => psibase::deployments::empty(),
-        });
         status.current = current.header.clone();
         if !self.is_read_only {
             self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
@@ -970,9 +934,6 @@ impl BlockContext {
             ]);
             self.index_record_count.set(None);
             self.history_threaded.set(false);
-            // (read before the block's first transaction: what the block
-            // before left)
-            self.index_root_service.set(index_config.root_service());
             // The block's index work begins with the block: the threads
             // are given events as transactions are applied, and read
             // their `events` databases as the block before left them.
@@ -988,7 +949,6 @@ impl BlockContext {
                         current.header.time,
                         self.db.get_base_revision(),
                         self.is_producing.get(),
-                        index_config.root_service(),
                     ));
                 }
             }
@@ -1006,11 +966,6 @@ impl BlockContext {
 
     /// C++ `start(Block&&)`: a received block.
     pub fn start_block(&self, src: Block) -> Result<()> {
-        // A block whose header has no root of the deployment tree is
-        // refused before anything of it is applied, whoever hands it in.
-        // (Which root it must have is not asked here: the end of the
-        // block computes it, and the block's id is of the header with it.)
-        crate::header_validation::deployment_root(&src.header)?;
         // What the block says of attesting delta sets is held to the
         // rules in `start`, before anything else of the block is applied.
         *self.delta_attest.borrow_mut() = Some(DeltaAttest::Receive {
@@ -1689,25 +1644,22 @@ impl BlockContext {
         };
         current.header.trxHash = trx_hash;
         status.current.trxHash = trx_hash;
-        current.header.eventMerkleRoot = status.current.eventMerkleRoot;
-        // On a chain that names a root service
-        // (`IndexConfigRow::eventRootService`) the header's event root is the
-        // last root that service reported in this block, read after the
-        // join (PB-E5, PB-E6); zero when it reported none. On a chain
-        // without one the root is the status row's, as before.
-        if let Some(root) = joined.as_ref().and_then(|joined| joined.root) {
-            current.header.eventMerkleRoot = root;
-            status.current.eventMerkleRoot = root;
+        // What can be proven of the block before. A received header's own is
+        // never copied: with another one the block's id is another.
+        {
+            let before = Database::new(
+                self.system_context.shared_database.clone(),
+                self.db.get_base_revision(),
+            );
+            let _session = before.start_read()?;
+            let previous = status
+                .head
+                .as_ref()
+                .map_or(current.header.blockNum - 1, |head| head.header.blockNum);
+            current.header.merkleRoot = crate::state_tree::finish(&self.db, &before, previous)
+                .map_err(crate::deployments::own)?;
+            status.current.merkleRoot = current.header.merkleRoot;
         }
-
-        // Kept in this revision and its delta before hashing/signing. The
-        // received value is never copied: the executor recomputes the ID.
-        current.header.deploymentRoot = Some(crate::deployments::finish(
-            &self.db,
-            self.deployment_previous.get(),
-            &self.db.take_deployment_candidates(),
-        )?);
-        status.current.deploymentRoot = current.header.deploymentRoot;
         // Also calculates blockId
         let mut head = BlockInfo::new(current.header.clone());
         // authCode can be loaded from the database. We don't need an extra
@@ -1836,7 +1788,7 @@ impl BlockContext {
                     self.db.adopt_root(DbId::WriteOnly, revision)?;
                 }
             }
-            *self.index_result.borrow_mut() = Some((joined.root, joined.waited));
+            self.index_waited.set(Some(joined.waited));
         }
 
         // Without index threads: the block waits for its history index
@@ -3103,6 +3055,17 @@ impl BlockContext {
         (id, trace, result)
     }
 
+    /// The refusal of a transaction that is over a limit of the block. A
+    /// producer that took it from its queue offers it again in a later
+    /// block if it `fits_alone`; else no block has room for it.
+    pub(crate) fn no_room(&self, fits_alone: bool, why: &str, over: &str) -> Error {
+        if self.defer_uncompiled_code.get() && fits_alone {
+            *self.deferral.borrow_mut() = Some(why.into());
+            return Error::Deferred(why.into());
+        }
+        Error::caused(Cause::Limit, over)
+    }
+
     /// One event of the transaction that began at `transaction_start`.
     /// Fails if the block cannot take it.
     pub fn emit_event(
@@ -3117,18 +3080,9 @@ impl BlockContext {
         // The limit is checked the same way everywhere. Nothing else here
         // may depend on whether this node keeps the events.
         if count[k] >= self.max_events.get()[k] {
-            // A producer that took the transaction from its queue offers it
-            // again in a later block, unless the transaction is over the
-            // limit by itself: then no block has room for it.
-            if self.defer_uncompiled_code.get()
-                && count[k] - transaction_start[k] < self.max_events.get()[k]
-            {
-                let why = "the block has no room for the transaction's events";
-                *self.deferral.borrow_mut() = Some(why.into());
-                return Err(Error::Deferred(why.into()));
-            }
-            return Err(Error::caused(
-                Cause::Limit,
+            return Err(self.no_room(
+                count[k] - transaction_start[k] < self.max_events.get()[k],
+                "the block has no room for the transaction's events",
                 "transaction exceeds the events a block may emit",
             ));
         }
@@ -3245,17 +3199,9 @@ impl BlockContext {
     ) -> Result<u32> {
         let count = self.index_event_count.get();
         if count >= crate::index_threads::MAX_BLOCK_INDEX_EVENTS {
-            // As for the other events: a producer offers the transaction
-            // again in a later block unless it is over the limit alone.
-            if self.defer_uncompiled_code.get()
-                && count - self.index_tx_start.get() < crate::index_threads::MAX_BLOCK_INDEX_EVENTS
-            {
-                let why = "the block has no room for the transaction's index requests";
-                *self.deferral.borrow_mut() = Some(why.into());
-                return Err(Error::Deferred(why.into()));
-            }
-            return Err(Error::caused(
-                Cause::Limit,
+            return Err(self.no_room(
+                count - self.index_tx_start.get() < crate::index_threads::MAX_BLOCK_INDEX_EVENTS,
+                "the block has no room for the transaction's index requests",
                 "transaction exceeds the index requests a block may hold",
             ));
         }

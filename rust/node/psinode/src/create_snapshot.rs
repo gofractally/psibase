@@ -550,6 +550,9 @@ pub fn create_snapshot(
     if options.blocks {
         write_db(&database, DbId::BlockProof, &mut out, None)?;
     }
+    // What can be proven: held by `stateRoot`
+    write_db(&database, DbId::MerkleRows, &mut out, None)?;
+    let state_root = native(psinode_native::state_tree::advance(&database))?.root;
     // Rust only: the `events` databases of index threads 1 to 3, after the
     // databases with lower numbers: every row the state holds. An empty
     // database writes nothing, so a chain without index requests has the
@@ -583,8 +586,10 @@ pub fn create_snapshot(
         }
         events_roots[i] = merkle.root();
     }
-    let state = StateChecksum::with_events(service_root, native_root, events_roots, events_rows)
-        .with_head_delta(head_delta);
+    let mut state =
+        StateChecksum::with_events(service_root, native_root, events_roots, events_rows)
+            .with_head_delta(head_delta);
+    state.stateRoot = state_root;
     write_block_data(shared, &need_commit, &mut out)?;
     // write_footer
     out.row(SNAPSHOT_FOOTER_ID, &state.key(), &psio::to_pssz(&state))?;
@@ -828,6 +833,7 @@ mod tests {
                 state: StateChecksum {
                     serviceRoot: [1; 32].into(),
                     nativeRoot: [2; 32].into(),
+                    stateRoot: [0; 20],
                     eventsRoots: None,
                     headDelta: None,
                 },
@@ -1271,6 +1277,7 @@ mod tests {
         let state = StateChecksum {
             serviceRoot: [1; 32].into(),
             nativeRoot: [2; 32].into(),
+            stateRoot: [3; 20],
             eventsRoots: None,
             headDelta: None,
         };
@@ -1289,7 +1296,7 @@ mod tests {
         expected.extend_from_slice(&packed);
         assert_eq!(bytes, expected);
         // and the reader of the difference tests reads it back
-        assert!(packed.ends_with(&[2; 32]));
+        assert!(packed.ends_with(&[3; 20]));
     }
 
     #[test]

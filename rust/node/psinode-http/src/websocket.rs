@@ -1084,7 +1084,6 @@ pub fn on_message(node: &Rc<Node>, key: u64, data: Vec<u8>, binary: bool) {
 pub fn on_closed(node: &Rc<Node>, key: u64) {
     node.work.count(crate::node::Work::SocketCloses);
     let Some(socket) = find(node, key) else {
-        node.deployment_feed.borrow_mut().disconnected(key);
         return;
     };
     let was_normal = socket.normal.replace(false);

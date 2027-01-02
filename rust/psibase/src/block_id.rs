@@ -296,19 +296,19 @@ impl core::fmt::Display for PackedHeaderError {
 impl std::error::Error for PackedHeaderError {}
 
 /// The fixed-size members of a packed header, `previous` to
-/// `eventMerkleRoot`: 152 bytes after the four of the fixed part's size.
+/// `merkleRoot`: 152 bytes after the four of the fixed part's size.
 const HEADER_FIXED_MEMBERS: usize = 152;
 /// The places after them, in order: `newConsensus`, `authCode`,
-/// `previousDelta`, `deltaSet`, `deploymentRoot`.
+/// `previousDelta`, `deltaSet`.
 const AUTH_CODE_PLACE: usize = 1;
-const KNOWN_PLACES: usize = 5;
+const KNOWN_PLACES: usize = 4;
 
 /// The bytes a block's id is the hash of (`hashed` of
 /// doc/consensus/header-v2.md, section 2), from a header's packed bytes:
 /// the header packed with `authCode` absent and every other member as it
-/// is, including all delta and deployment commitments. The bytes must be exactly the packing
+/// is, including all delta commitments. The bytes must be exactly the packing
 /// of the header ([`exact_pssz`]): a member this build does not know (a
-/// place after `deploymentRoot`) is refused, as a place at the end that holds
+/// place after `deltaSet`) is refused, as a place at the end that holds
 /// nothing is.
 ///
 /// Borrowed when the bytes are that already (a header without
@@ -850,52 +850,36 @@ mod tests {
         authCode: Option<Vec<crate::BlockHeaderCode>>,
     }
 
+    /// A header with the place after `deltaSet` that headers had for the
+    /// root of the deployment tree is no header any more.
     #[test]
-    fn deployment_root_is_signed_across_all_optional_slot_combinations() {
-        for mask in 0..16 {
-            let mut header = BlockHeader {
-                blockNum: 17,
-                newConsensus: (mask & 1 != 0).then(crate::Consensus::default),
-                authCode: (mask & 2 != 0).then(|| {
-                    vec![crate::BlockHeaderCode {
-                        vmType: 0,
-                        vmVersion: 1,
-                        code: vec![10, 11, 12],
-                    }]
-                }),
-                previousDelta: (mask & 4 != 0).then(crate::StateDeltaRef::default),
-                deltaSet: (mask & 8 != 0).then(|| crate::DeltaSetRef {
-                    through: 15,
-                    id: [5; 32].into(),
-                }),
-                ..Default::default()
-            };
-            let old = psio::to_pssz(&header);
-            let old_id = block_id(&header);
-            header.deploymentRoot = Some([0; 32].into());
-            let bytes = psio::to_pssz(&header);
-            assert_eq!(bytes[0], 172);
-            let decoded: BlockHeader = crate::exact_pssz(&bytes).unwrap();
-            assert_eq!(decoded, header);
-            let reader: HeaderBefore = psio::from_pssz(&bytes).unwrap();
-            assert_eq!(reader.newConsensus, header.newConsensus);
-            assert_eq!(reader.authCode, header.authCode);
-            let without = BlockHeader {
-                authCode: None,
-                ..header.clone()
-            };
-            assert_eq!(
-                &header_without_auth_code(&bytes).unwrap()[..],
-                psio::to_pssz(&without)
-            );
-            let id = packed_header_block_id(&bytes).unwrap();
-            assert_eq!(id, block_id(&without));
-            assert_ne!(id, old_id);
-            header.deploymentRoot = Some([1; 32].into());
-            assert_ne!(id, block_id(&header));
-            header.deploymentRoot = None;
-            assert_eq!(old, psio::to_pssz(&header));
+    fn a_fifth_place_is_refused() {
+        let header = BlockHeader {
+            blockNum: 17,
+            deltaSet: Some(crate::DeltaSetRef {
+                through: 15,
+                id: [5; 32].into(),
+            }),
+            ..Default::default()
+        };
+        let packed = psio::to_pssz(&header);
+        assert!(header_without_auth_code(&packed).is_ok());
+        // One place more, present, after the four; the offsets of those
+        // before it are four bytes further
+        let fixed = HEADER_FIXED_MEMBERS + 4 * KNOWN_PLACES;
+        let mut five = ((fixed + 4) as u32).to_le_bytes().to_vec();
+        five.extend_from_slice(&packed[4..4 + HEADER_FIXED_MEMBERS]);
+        for place in packed[4 + HEADER_FIXED_MEMBERS..4 + fixed].chunks_exact(4) {
+            let offset = u32::from_le_bytes(place.try_into().unwrap()) + 4;
+            five.extend_from_slice(&offset.to_le_bytes());
         }
+        five.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        five.extend_from_slice(&packed[4 + fixed..]);
+        five.push(1);
+        five.extend_from_slice(&[7; 32]);
+        // (A reader that takes what it does not know reads it)
+        assert_eq!(psio::from_pssz::<BlockHeader>(&five).unwrap(), header);
+        assert!(header_without_auth_code(&five).is_err());
     }
 
     fn unhex(text: &str) -> Vec<u8> {
@@ -1033,12 +1017,7 @@ mod tests {
 
         // The headers of the file, with authCode too: the id of the bytes as
         // they lie in a signed block is the file's.
-        for case in file["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .chain(file["deploymentCases"].as_array().unwrap())
-        {
+        for case in file["cases"].as_array().unwrap().iter() {
             let header: BlockHeader =
                 psio::from_pssz(&unhex(case["header"].as_str().unwrap())).unwrap();
             let signed = psio::to_pssz(&SignedBlock {
@@ -1067,10 +1046,9 @@ mod tests {
         let file: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let cases = file["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 7);
+        assert_eq!(cases.len(), 8);
         cases
             .iter()
-            .chain(file["deploymentCases"].as_array().unwrap())
             .map(|case| {
                 let bytes = |name: &str| unhex(case[name].as_str().unwrap());
                 (
@@ -1244,7 +1222,7 @@ mod tests {
                 commitNum: 8,
                 consensusState: [2; 32].into(),
                 trxHash: [3; 32].into(),
-                eventMerkleRoot: [4; 32].into(),
+                merkleRoot: [4; 32].into(),
                 newConsensus: consensus.then(crate::Consensus::default),
                 authCode: code.then(|| {
                     vec![crate::BlockHeaderCode {
@@ -1258,12 +1236,11 @@ mod tests {
                     size: 99,
                 }),
                 deltaSet: None,
-                deploymentRoot: None,
             };
             let bytes = psio::to_pssz(&header);
             let before: HeaderBefore = psio::from_pssz(&bytes).unwrap();
             assert_eq!(before.trxMerkleRoot, header.trxHash);
-            assert_eq!(before.eventMerkleRoot, header.eventMerkleRoot);
+            assert_eq!(before.eventMerkleRoot, header.merkleRoot);
             assert_eq!(before.newConsensus, header.newConsensus);
             assert_eq!(before.authCode, header.authCode);
             if delta {
@@ -1542,12 +1519,7 @@ mod tests {
                 &mut counts,
             );
         }
-        for case in file["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .chain(file["deploymentCases"].as_array().unwrap())
-        {
+        for case in file["cases"].as_array().unwrap().iter() {
             let bytes = unhex(case["header"].as_str().unwrap());
             neighbours::<BlockHeader>("a header", &bytes, &mut counts);
             let header: BlockHeader = psio::from_pssz(&bytes).unwrap();

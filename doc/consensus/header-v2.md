@@ -1,8 +1,6 @@
 # The block header with `trxHash` and `previousDelta`
 
-The [deployment directory](deployment-directory.md) specifies the deployment root that every
-block's header carries, the tree it is the root of, and the encoding of a proof.
-
+[Provable state](provable-state.md) specifies `merkleRoot`, which every block's header carries.
 
 Two changes to a block's header were built apart and are one definition
 here: block sections (`block-sections.md`: `trxHash`, over a tree of the
@@ -17,11 +15,9 @@ both to stand in one node. The detail of each stays in its own file.
 **State:** the Rust node implements it, together with index threads
 (branch `claude/rs-index-v2`; section 10 is where the two meet). The
 codec of the node program written in C++ supports the same fields and
-IDs, including `deploymentRoot` and the vectors of section 3. The node
-program written in C++ has that codec and not the rule of the
-deployment root (section 1, rules 5 and 6; `deployment-directory.md`):
-it keeps no tree, makes no root and checks none, and it gets the rule
-after the Rust node. It does not yet run index requests. Section 12
+IDs and the vectors of section 3. The node program written in C++ does
+not have the rule of `merkleRoot` (section 1, rule 6): it keeps no
+tree, makes no root and checks none. It does not yet run index requests. Section 12
 describes how it handles chains that make those requests.
 
 Owner, 2026-12-09, on landing index threads and this header as one change:
@@ -43,12 +39,11 @@ BlockHeader {
     commitNum:       BlockNum
     consensusState:  Checksum256
     trxHash:         Checksum256                       // was trxMerkleRoot
-    eventMerkleRoot: Checksum256
+    merkleRoot:      Checksum256                       // was eventMerkleRoot
     newConsensus:    optional<Consensus>
     authCode:        optional<vector<BlockHeaderCode>>
     previousDelta:   optional<StateDeltaRef>
     deltaSet:        optional<DeltaSetRef>
-    deploymentRoot:  optional<Checksum256>
 }
 
 StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
@@ -71,10 +66,7 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
 4. The bytes are the PSSZ of the record, with the rule for trailing
    optionals: the optionals that are absent *at the end* are left out, and
    the four-byte fixed size that begins the record says how many places
-   are there. This table is of headers without `deltaSet` and without
-   `deploymentRoot`: the sizes of the codec. No block's header is
-   without `deploymentRoot` (rule 6), and with it the fixed part is
-   that of rule 5.
+   are there. This table is of headers without `deltaSet` (rule 5).
 
    | `newConsensus` | `authCode` | `previousDelta` | Fixed part |
    |---|---|---|---|
@@ -92,51 +84,18 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
    hold each case; a twin is read against them, not against this
    paragraph.
 
-5. `deploymentRoot` is the fifth optional place, after `deltaSet`. With
-   it the fixed part has 172 bytes (`ac 00 00 00`): the 152 of rule 1
-   and five places of four bytes. The root is the header's last 32
-   bytes. An absent `newConsensus`, `previousDelta` or `deltaSet` before
-   it takes its place and no bytes; an absent `authCode` takes its place
-   and the one byte `00` (rule 4). A root of 32 zero bytes is a root
-   like any other: it has its 32 bytes and it is in the id. The packed
-   type also reads and writes a header without the member: with
-   `deltaSet` present its fixed part has 168 bytes, and without it the
-   sizes of rule 4. Such bytes are a header to the codec. Rule 6 refuses
-   them as the header of a block.
-6. Every block's header has `deploymentRoot`, 32 bytes: the root of the
-   deployment tree as the block leaves it (`deployment-directory.md`).
-   A header without it is refused wherever a node takes a header
-   (`rust/node/psinode-native/src/header_validation.rs`,
-   `deployment_root`). There is no switch: no setting of a node and no
-   row of a chain's state turns the rule on or off, and it holds from a
-   chain's first block. The member stays optional in the packed type;
-   the rule is that every block has it. A node never copies the root of
-   a block it is sent. It makes the root from its own state and the id
-   from its own header, and a block with another id is refused
-   (`rust/node/psinode-native/src/block_context.rs`, `write_revision`;
-   `fork_db.rs`, "blockId does not match"). In
-   `vectors/block-header-v2.json` the seven `cases` have no member: they
-   stay as cases of the codec, each marked `"use": "codec"`, a header no
-   block may carry. The four `deploymentCases` are marked
-   `"use": "rule"` and have the form a block's header has. An exact
-   reader built before the member refuses a header with it. A reader
-   that skips what it does not know reads the members it knows, and
-   cannot make the signed bytes again by packing only those.
-
-   With a root in every header, exact packing (section 4, L3) is the
-   only rule of a header's form that refuses a sixth place after the
-   root, whether the place holds a member no node knows or holds
-   nothing. The rule above does not: the header has its root. A reader
-   that skips what it does not know would take each such form as a
-   header, the one it was made from, with an id of its own. What refuses
-   is the comparison of the bytes given with the packing of what was
-   read from them: `exact_by_packing_again`,
-   `rust/psibase/src/block_id.rs:61-70`, behind `exact_pssz` (lines
-   37-57), asked for a header's bytes at lines 340-342. The two forms
-   are `unknownSixthAfterDeploymentRoot` and
-   `sixthEmptyAfterDeploymentRoot` of `refused` in the vectors, made at
-   `rust/node/psinode-net/tests/block_header_v2.rs:244-249` and held at
-   lines 549-597 of that file.
+5. `deltaSet` is the fourth optional place and the last. With it the fixed
+   part has 168 bytes (`a8 00 00 00`). A fifth place is refused, whether
+   it holds a member no node knows or nothing: section 4, L3.
+6. `merkleRoot` is in the place `eventMerkleRoot` had, and is as long: what
+   can be proven of the block BEFORE this one
+   ([provable-state.md](provable-state.md)). Every block's header has it,
+   from a chain's first block, and there is no switch. A node never copies
+   the root of a block it is sent. It makes the root from its own state
+   and the id from its own header, and a block with another id is refused
+   (`rust/node/psinode-native/src/block_context.rs`; `fork_db.rs`, "blockId
+   does not match"). Until this fork a header ended with an optional
+   `deploymentRoot`, which is gone: an account's code is under `merkleRoot`.
 
 ## 2. The id
 
@@ -147,8 +106,7 @@ id     = SHA-256(hashed), then blockNum, most significant byte first,
 ```
 
 The hash includes `newConsensus`, `previousDelta` and `deltaSet`
-whenever present, and `deploymentRoot`, which every block's header has
-(section 1, rule 6). Removing `authCode` preserves the ID. The
+whenever present. Removing `authCode` preserves the ID. The
 body is in the id only through `trxHash`; the state before the block is in
 it through `previousDelta`.
 
@@ -197,13 +155,6 @@ the id is the hash of) and `id`:
 | `newConsensusAndPreviousDelta` | 7 | yes | | yes | |
 | `all` | 7 | yes | yes | yes | the id of `newConsensusAndPreviousDelta` |
 
-The seven cases above have no `deploymentRoot`. They are marked
-`"use": "codec"`: cases of the packing and of the id, which no block may
-carry (section 1, rule 6). The four `deploymentCases` of the same file
-are marked `"use": "rule"` and have the form a block's header has: a
-zero root, a root after `authCode`, a root after `previousDelta`, and
-all five places.
-
 The cases of block 7 above differ in nothing but the three members. The test
 holds every case to section 2 from the file's bytes alone, then requires
 the node's functions to agree. `rust/node/psinode/tests/light_records.rs`
@@ -223,7 +174,7 @@ left out: the same bytes and ids), `state-deltas.json` and
 | The block log (`DbId::blockLog`, key the block number) | the stored block (`block-sections.md`, section 11): `01`, `le32(n)`, then the PSSZ of the header at bytes 5 to 5 + n, plain in every form of the row | as the block has it |
 | `BlockMessage` (34), `BlockHeaderMessage`, the snapshot messages | PSSZ of `SignedBlock`; a header message has `Block::header_only` (empty sections, `proofHash` zero, `proofs` absent) | as the block has it |
 | `BlockPartsMessage` (47) | the stored block form | as the block has it |
-| The node's light records (`DbId` 96 `blockConfirm`, 97 `producerChange`, 98 `firstBlock`; `rust/node/psinode-native/LIGHT-RECORDS.md`) and what a snapshot's headers derive for them | `hashed` of section 2: `startHeader`, `commitHeader`, `endHeader`, `finality.headers`, the row of `firstBlock`. Both delta fields and `deploymentRoot` are kept. A reader refuses a header with `authCode` | absent |
+| The node's light records (`DbId` 96 `blockConfirm`, 97 `producerChange`, 98 `firstBlock`; `rust/node/psinode-native/LIGHT-RECORDS.md`) and what a snapshot's headers derive for them | `hashed` of section 2: `startHeader`, `commitHeader`, `endHeader`, `finality.headers`, the row of `firstBlock`. Both delta fields are kept. A reader refuses a header with `authCode` | absent |
 | A snapshot file | rows of the block log as the PSSZ of `Block` (not the stored form), header-only without `--blocks` | as the block has it |
 | The `db` service (`blockHeader`, `blockHeaders`: `BlockHeaderRead.header`) | the header's bytes as they lie in the block log row (S2) | as the block has it |
 | State deltas for a joiner (`/native/admin/rs/state-delta/<N>/next-header`, the delta message of the stream) | `hashed` of block N + 1 | absent |
@@ -274,8 +225,7 @@ for the same bytes with or without it; L3 keeps a second byte string
 for the same object from existing at all.
 
 Why both: PSSZ lets a reader skip places it does not know. A header with
-six places whose fourth (`deltaSet`), fifth (`deploymentRoot`) and unknown
-sixth hold nothing can be read as the header without them, but its bytes
+five places whose fourth (`deltaSet`) and unknown fifth hold nothing can be read as the header without them, but its bytes
 hash to another id. A node that
 hashed the bytes and a node that packed what it read would disagree
 about the block; a node that packed and hashed would still store and
@@ -365,9 +315,8 @@ What L3 does not reach, and why that is sound:
 | How a part of a stored block is compressed | The row is not hashed. Two rows with the same parts inflated are the same block |
 | Rows of the node's own store read back | They were held to L3 when they came in, and are read through the same functions |
 
-The 23 `refused` cases of `block-header-v2.json` include an unknown sixth
-place after an absent `deploymentRoot`, with and without `deltaSet`, and
-after a root. They
+The ten `refused` cases of `block-header-v2.json` include an unknown fifth
+place, with and without `deltaSet`. They
 also exercise a redundant empty fourth or first place. The last has its
 place more INSIDE the header: a producer's claim of `newConsensus` with a
 fixed part of 40 where a claim's is 36. A transaction's claim of that
@@ -850,23 +799,23 @@ has what was run since.)
 
 Index threads (`rust/node/psinode-native/INDEX-THREADS.md`) run a block's
 index requests on threads of their own, in the databases `events1`,
-`events2`, `events3` (`DbId` 17, 18, 19). They give the block three
-things: the record of the index requests that failed, the header's
-`eventMerkleRoot` on a chain with a root service, and the writes to the
-three databases. This section says where each goes in a block of this
+`events2`, `events3` (`DbId` 17, 18, 19). They give the block two
+things: the record of the index requests that failed, and the writes to
+the three databases. (The header's `merkleRoot` is not theirs: it is of
+the block before, [provable-state.md](provable-state.md).) This section says where each goes in a block of this
 header. The rules are M1 to M5.
 
 ### M1. The join comes first
 
 The **join** is the point where the thread that builds or executes the
 block has waited for every index thread to finish the block's index
-requests, the root service's `endBlock` and the removal of erased rows.
+requests and the removal of erased rows.
 
 1. The join happens when the block is closed, before anything of the
    header is decided.
 2. After the join, in this order: the record of failed events is known
    (M2); its leaf is fed to the tree and `trxHash` is finished (M3);
-   `eventMerkleRoot` is set; the id is computed; the block is signed.
+   `merkleRoot` is set; the id is computed; the block is signed.
 3. The writes of the index threads enter the block's write log after the
    join and before the block's delta is closed (M5).
 
@@ -985,7 +934,7 @@ The order of the checks, for a block a node is given:
 | Arrival (R7, step 3) | The tree is made with the section's leaf as M3 says, and `trxHash` must be the header's | `block body does not match trxHash` |
 | Before the block's first transaction runs | The section, if present, is a valid record: the one record of what it says (INDEX-THREADS.md, `unpack_record`) | `the block's record of failed events is not valid` |
 | At the join | The record's count is the number of index requests the block made; an absent section on a block where an index request failed here, a marked request that was indexed here, an unmarked request that failed here, and a marked request of the thread that cannot fail each refuse the block | `the block's record of failed events does not match its index requests`, or the index thread's own message |
-| After the join | The header the node built (with `eventMerkleRoot`) must have the block's id | as before |
+| After the join | The header the node built must have the block's id | as before |
 
 A node does not make the tree twice (R7): the tree checked at arrival
 has the section's leaf, and execution holds the node's own failures to
@@ -1015,8 +964,8 @@ the section.
    same roots.
 5. **In the header, through `previousDelta`.** The header of block N + 1
    names the delta of block N, so it commits to every write block N made
-   to the events databases. `eventMerkleRoot` is another thing: the root
-   the chain's root service reported, computed by that service.
+   to the events databases. `merkleRoot` is another thing: it is of
+   what block N committed to, and of no row of these databases.
 6. **In the state checksum.** `StateChecksum.eventsRoots` holds the roots
    of the three databases as a whole (INDEX-THREADS.md, "Snapshots and
    the signed state checksum"). A delta holds one block's changes; a root
@@ -1116,21 +1065,18 @@ takes the segment file's size (`sync_live.py`, `segment_bytes`).
 ## 12. The node program written in C++ at header-v2 and index requests
 
 The twin in the node program written in C++ has this header and
-everything in sections 1 to 9, except the rule of the deployment root
+everything in sections 1 to 9, except the rule of `merkleRoot`
 (section 1, rule 6). It does not yet run index requests (section 10,
 `INDEX-THREADS.md`). On a chain where nothing asks for them the two node
-programs make and accept the same blocks, except under the rule of the
-deployment root: the node program written in C++ makes no root
-(`libraries/psibase/common/include/psibase/block.hpp:543-546`;
-`libraries/psibase/native/src/BlockContext.cpp` sets no `deploymentRoot`
-in the header it makes), so it cannot make or follow a chain under that
-rule until its twin of the rule is written. Where something does ask
+programs would make and accept the same blocks but for that root, which
+the node program written in C++ does not make, so it cannot make or
+follow a chain until its twin of the rule is written. Where something does ask
 for index requests, the node program written in C++ refuses, at the
 first place the difference could reach its state:
 
 | What a chain does | The node program written in C++ |
 |---|---|
-| `setCode` of a module that imports `indexEvent`, `indexSetRoot`, `indexGasStated` or `sha256` | refuses the action: the transaction fails on it |
+| `setCode` of a module that imports `indexEvent`, `indexGasStated` or `sha256` | refuses the action: the transaction fails on it |
 | A block with a `failedEvents` section | refuses the block |
 | A write to native table 24 (`IndexConfigRow`) | refuses the write |
 

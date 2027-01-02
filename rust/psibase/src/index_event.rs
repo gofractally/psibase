@@ -12,7 +12,7 @@
 //! This module is the calls and the shapes only. The service macros are
 //! built on it.
 
-use crate::{native_raw, AccountNumber, BlockNum, BlockTime, Checksum256, MethodNumber};
+use crate::{native_raw, AccountNumber, BlockNum, BlockTime, MethodNumber};
 
 /// The index thread of the index services that cannot fail
 /// ([`crate::CodeRow::INDEX_CANNOT_FAIL`]): only they are indexed there,
@@ -34,19 +34,9 @@ pub const INDEX_TOMBSTONE: u32 = 1;
 /// The action of an index service the node calls for each index request
 /// made to it: `index`, with [`IndexArgs`], sender 0.
 pub const INDEX_ACTION: &str = "index";
-/// The action of the chain's root service
-/// ([`crate::IndexConfigRow::eventRootService`]) the node calls at the end
-/// of every block: `endBlock`, with [`EndBlockArgs`], sender 0.
-pub const END_BLOCK_ACTION: &str = "endBlock";
-
 /// [`INDEX_ACTION`] as a method number.
 pub fn index_method() -> MethodNumber {
     MethodNumber::from(INDEX_ACTION)
-}
-
-/// [`END_BLOCK_ACTION`] as a method number.
-pub fn end_block_method() -> MethodNumber {
-    MethodNumber::from(END_BLOCK_ACTION)
 }
 
 /// The arguments of [`INDEX_ACTION`], in this order. An index service
@@ -76,21 +66,6 @@ pub struct IndexArgs {
     /// The block the request was made in.
     pub blockNum: BlockNum,
     /// That block's time.
-    pub blockTime: BlockTime,
-}
-
-/// The arguments of [`END_BLOCK_ACTION`]:
-///
-/// ```ignore
-/// #[action]
-/// fn endBlock(blockNum: BlockNum, blockTime: BlockTime)
-/// ```
-#[allow(non_snake_case)]
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
-pub struct EndBlockArgs {
-    /// The block that ends.
-    pub blockNum: BlockNum,
-    /// Its time.
     pub blockTime: BlockTime,
 }
 
@@ -138,14 +113,6 @@ pub fn index_tombstone(gas: u64, thread: u32, service: AccountNumber, key: &[u8]
     }
 }
 
-/// For the chain's root service, on its index thread: `root` is the
-/// service's root now. The header of a block has the last root the service
-/// reported in it (32 zero bytes if none). A report by any other service
-/// is not kept.
-pub fn index_set_root(root: &Checksum256) {
-    unsafe { native_raw::indexSetRoot(root.as_ptr(), root.len() as u32) }
-}
-
 /// For a privileged service, in a transaction: the gas the transaction's
 /// index requests have stated so far. What a service that bills
 /// transactions adds to the bill.
@@ -187,12 +154,6 @@ mod tests {
                 args
             );
         }
-        let end = EndBlockArgs {
-            blockNum: 9,
-            blockTime: time,
-        };
-        assert_eq!(psio::to_pssz(&end), psio::to_pssz(&(9u32, time)));
         assert_eq!(index_method(), MethodNumber::from("index"));
-        assert_eq!(end_block_method(), MethodNumber::from("endBlock"));
     }
 }

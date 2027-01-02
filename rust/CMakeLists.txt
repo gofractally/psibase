@@ -667,7 +667,7 @@ add_test(
 # `rust` step of the top CMakeLists.txt).
 add_test(
     NAME rs-test-terminal
-    COMMAND env PSICL_VAULT_WASM=${CMAKE_CURRENT_BINARY_DIR}/wasm32-unknown-unknown/release/psibase_vault.wasm cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psicl -p psibase_vault -p psibase_app_keys -p psibase_names -p reserved-names -p psibase-load
+    COMMAND env PSICL_VAULT_WASM=${CMAKE_CURRENT_BINARY_DIR}/wasm32-unknown-unknown/release/psibase_vault.wasm cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psicl -p psibase_vault -p psibase_app_keys -p psibase_names -p psibase_provable -p reserved-names -p psibase-load
 )
 set_tests_properties(rs-test-terminal PROPERTIES TIMEOUT 1800)
 

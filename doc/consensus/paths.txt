@@ -53,6 +53,9 @@ rust rust/psibase/src/merkle.rs
 rust rust/psibase/src/kv_merkle.rs
 rust rust/psibase/src/snapshot.rs
 rust rust/psibase/src/native_tables.rs
+rust rust/psibase/src/deployments.rs
+rust rust/psibase_provable/src/
+both rust/psibase_provable/tests/
 
 # The store both nodes read and write
 cpp  libraries/psibase/native/src/psitriStorage.cpp

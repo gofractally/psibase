@@ -36,7 +36,7 @@ BlockHeader {
     commitNum:       BlockNum
     consensusState:  Checksum256
     trxHash:         Checksum256        // was trxMerkleRoot
-    eventMerkleRoot: Checksum256
+    merkleRoot:      Checksum256        // provable-state.md
     newConsensus:    optional<Consensus>
     authCode:        optional<vector<BlockHeaderCode>>
 }
@@ -545,7 +545,7 @@ hex; `time` is decimal text, in seconds.
 | `executionRoot` | the root of the tree over them: the empty string for the block without transactions, 32 bytes for the block of one, 16 bytes otherwise |
 | `proofPreimage`, `proofHash` | what section 2 hashes for the proofs section, and its SHA-256 |
 | `trxHash` | the SHA-256 of the root and the proof hash |
-| `previous`, `blockNum`, `time`, `producer`, `term`, `commitNum`, `consensusState` | the header's other members (`eventMerkleRoot` zero, the optional ones absent) |
+| `previous`, `blockNum`, `time`, `producer`, `term`, `commitNum`, `consensusState` | the header's other members (`merkleRoot` zero, the optional ones absent) |
 | `header` | the PSSZ of the header |
 | `blockId` | the id |
 | `signedBytes` | what the producer signs: `00 ce a8 42`, then the id |

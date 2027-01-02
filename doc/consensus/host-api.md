@@ -465,8 +465,7 @@ block-start transaction.
   16,384 executions in one block. A trial run counts as the real one does.
 - The call after count `0xffffff` fails the transaction:
   `getSequence: the block has no more sequence numbers`.
-- A transaction that is not included, an index request that fails and a block-end call of the
-  root service that fails put the count back to what it was before them. Nothing is stored.
+- A transaction that is not included and an index request that fails put the count back to what it was before them. Nothing is stored.
 - Index gas: `HOST_CALL`.
 
 ### `getCalledServices` (gofractally/psibase#3275)

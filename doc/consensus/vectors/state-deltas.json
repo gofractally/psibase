@@ -2,7 +2,7 @@
   "definition": "doc/consensus/state-deltas.md",
   "magic": "50535344",
   "version": 1,
-  "note": "bytes are lower-case hex; database is the number in the delta: 0 native, 1 service, 2 to 5 events0 to events3; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta. refusedWhenApplied: deltas whose form is right (a reader reads them to the end; a merge takes them as any other) and that a node refuses to apply to its state, at the first record of database 2: events0 is each node's own history index and no part of the chain's state (section 14)",
+  "note": "bytes are lower-case hex; database is the number in the delta: 0 native, 1 service, 2 to 5 events0 to events3, 6 the merkle rows; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta. refusedWhenApplied: deltas whose form is right (a reader reads them to the end; a merge takes them as any other) and that a node refuses to apply to its state, at the first record of database 2: events0 is each node's own history index and no part of the chain's state (section 14)",
   "vectors": [
     {
       "name": "empty",

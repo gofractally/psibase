@@ -90,7 +90,7 @@ fn index_bytes_vectors() {
         "# index-config-key <key>",
         "# index-config <maxCannotFailEventsPerTransaction> <maxCannotFailEventsPerBlock> <eventRootService> <value>",
         "#   The row IndexConfigRow of the native database. The first line is the row a chain without one is taken to have.",
-        "# state-checksum <serviceRoot> <nativeRoot> <events1 root> <events2 root> <events3 root> <rows in events1> <in events2> <in events3> <headDelta: id/size, or \"-\"> <bytes>",
+        "# state-checksum <serviceRoot> <nativeRoot> <stateRoot> <events1 root> <events2 root> <events3 root> <rows in events1> <in events2> <in events3> <headDelta: id/size, or \"-\"> <bytes>",
         "#   The packed StateChecksum (what producers sign is sha256 of it after 4 fixed bytes).",
         "#   With no row in the three databases the member eventsRoots is absent.",
         "#   headDelta names the state delta of the block the state is of (doc/consensus/state-deltas.md, section 6a):",
@@ -102,8 +102,6 @@ fn index_bytes_vectors() {
         "# method <name> <number>",
         "# index-action <service> <emitter> <key> <value, \"none\" for a tombstone> <eventNum> <gas> <blockNum> <blockTime> <packed Action> <its rawData alone>",
         "#   The action the node gives an index service for a request: sender 0, method index.",
-        "# end-block-action <service> <blockNum> <blockTime> <packed Action> <its rawData alone>",
-        "#   The action the node gives the root service at the end of a block: sender 0, method endBlock.",
         "# sha256 <input> <digest>",
         "#   The host function sha256(data, len, out): the 32 bytes it writes for these input bytes (SHA-256, FIPS 180-4).",
         "# sha256-repeat <byte> <count> <digest>",
@@ -332,7 +330,7 @@ fn index_bytes_vectors() {
             hex(&root_of(rows)[..])
         ));
     }
-    let (service_root, native_root) = ([0x11u8; 32], [0x22u8; 32]);
+    let (service_root, native_root, state_root) = ([0x11u8; 32], [0x22u8; 32], [0x44u8; 20]);
     let some = root_of(&rows);
     // The same checksums for `doc/consensus/vectors/state-checksum.json`
     let mut checksum_cases: Vec<String> = Vec::new();
@@ -349,25 +347,26 @@ fn index_bytes_vectors() {
             size: 0x0102_0304,
         };
         for head_delta in [None, Some(head_delta)] {
-            let checksum = psibase::StateChecksum::with_events(
+            let mut checksum = psibase::StateChecksum::with_events(
                 service_root.into(),
                 native_root.into(),
                 roots,
                 counts,
             )
             .with_head_delta(head_delta);
+            checksum.stateRoot = state_root;
             assert!(checksum.is_canonical());
             let packed = psio::to_pssz(&checksum);
-            // The fixed part: its size, the two roots, then a place of
+            // The fixed part: its size, the three roots, then a place of
             // one byte for eventsRoots when a member follows it or it is
             // there, and one for headDelta when it is there.
             assert_eq!(
                 packed.len(),
                 match (counts == [0; 3], head_delta.is_some()) {
-                    (true, false) => 65,
-                    (false, false) => 162,
-                    (true, true) => 107,
-                    (false, true) => 203,
+                    (true, false) => 85,
+                    (false, false) => 182,
+                    (true, true) => 127,
+                    (false, true) => 223,
                 }
             );
             assert_eq!(
@@ -397,11 +396,12 @@ fn index_bytes_vectors() {
                     None => "null".to_string(),
                 };
                 checksum_cases.push(format!(
-                    "    {{\n      \"name\": \"eventsRoots {}, headDelta {}\",\n      \"serviceRoot\": \"{}\",\n      \"nativeRoot\": \"{}\",\n      \"eventsRows\": [{}, {}, {}],\n      \"eventsRoots\": {events},\n      \"headDelta\": {delta},\n      \"size\": {},\n      \"packed\": \"{}\",\n      \"signed\": \"{}\"\n    }}",
+                    "    {{\n      \"name\": \"eventsRoots {}, headDelta {}\",\n      \"serviceRoot\": \"{}\",\n      \"nativeRoot\": \"{}\",\n      \"stateRoot\": \"{}\",\n      \"eventsRows\": [{}, {}, {}],\n      \"eventsRoots\": {events},\n      \"headDelta\": {delta},\n      \"size\": {},\n      \"packed\": \"{}\",\n      \"signed\": \"{}\"\n    }}",
                     if counts == [0; 3] { "absent".to_string() } else { format!("there (rows {}, {}, {})", counts[0], counts[1], counts[2]) },
                     if head_delta.is_some() { "there" } else { "absent" },
                     full(&service_root),
                     full(&native_root),
+                    full(&state_root),
                     counts[0],
                     counts[1],
                     counts[2],
@@ -411,9 +411,10 @@ fn index_bytes_vectors() {
                 ));
             }
             lines.push(format!(
-                "state-checksum\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "state-checksum\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 hex(&service_root),
                 hex(&native_root),
+                hex(&state_root),
                 hex(&roots[0][..]),
                 hex(&roots[1][..]),
                 hex(&roots[2][..]),
@@ -445,7 +446,7 @@ fn index_bytes_vectors() {
     {
         let refused = psio::to_pssz(&twice);
         let text = format!(
-            "{{\n  \"definition\": \"doc/consensus/state-deltas.md, section 6a; doc/consensus/header-v2.md, section 10\",\n  \"note\": \"bytes are lower-case hex. packed is the PSSZ of StateChecksum {{serviceRoot, nativeRoot, eventsRoots?, headDelta?}}. signed is what a producer signs: 00 ce a8 43, then sha256 of packed. eventsRows is the number of rows in events1, events2, events3: eventsRoots is absent exactly when all three are 0. The same bytes are the lines state-checksum of rust/node/psinode-native/tests/data/index-bytes-vectors.txt. refused: packed bytes a node does not take (a checksum has one form).\",\n  \"vectors\": [\n{}\n  ],\n  \"refused\": [\n    {{\"name\": \"eventsRoots there with three empty databases\", \"packed\": \"{}\"}}\n  ]\n}}\n",
+            "{{\n  \"definition\": \"doc/consensus/state-deltas.md, section 6a; doc/consensus/header-v2.md, section 10\",\n  \"note\": \"bytes are lower-case hex. packed is the PSSZ of StateChecksum {{serviceRoot, nativeRoot, stateRoot, eventsRoots?, headDelta?}}, stateRoot 20 bytes. signed is what a producer signs: 00 ce a8 43, then sha256 of packed. eventsRows is the number of rows in events1, events2, events3: eventsRoots is absent exactly when all three are 0. The same bytes are the lines state-checksum of rust/node/psinode-native/tests/data/index-bytes-vectors.txt. refused: packed bytes a node does not take (a checksum has one form).\",\n  \"vectors\": [\n{}\n  ],\n  \"refused\": [\n    {{\"name\": \"eventsRoots there with three empty databases\", \"packed\": \"{}\"}}\n  ]\n}}\n",
             checksum_cases.join(",\n"),
             full(&refused)
         );
@@ -479,6 +480,10 @@ fn index_bytes_vectors() {
             assert_eq!(
                 full(&checksum.nativeRoot[..]),
                 case["nativeRoot"].as_str().unwrap()
+            );
+            assert_eq!(
+                full(&checksum.stateRoot),
+                case["stateRoot"].as_str().unwrap()
             );
             assert_eq!(
                 checksum.eventsRoots.is_some(),
@@ -518,10 +523,10 @@ fn index_bytes_vectors() {
         assert_eq!(
             forms.into_iter().collect::<Vec<_>>(),
             vec![
-                (false, false, 65),
-                (false, true, 107),
-                (true, false, 162),
-                (true, true, 203)
+                (false, false, 85),
+                (false, true, 127),
+                (true, false, 182),
+                (true, true, 223)
             ]
         );
         for case in file["refused"].as_array().unwrap() {
@@ -531,12 +536,8 @@ fn index_bytes_vectors() {
         }
     }
 
-    // The two actions the node makes
+    // The action the node makes
     lines.push(format!("method\tindex\t{}", psibase::index_method().value));
-    lines.push(format!(
-        "method\tendBlock\t{}",
-        psibase::end_block_method().value
-    ));
     for (key, value, event, gas, block) in [
         (
             &b"k1"[..],
@@ -577,24 +578,6 @@ fn index_bytes_vectors() {
             emitter.value,
             hex(key),
             value.map_or("none".to_string(), hex),
-            hex(&psio::to_pssz(&action)),
-            hex(&data)
-        ));
-    }
-    for block in [7u32, u32::MAX] {
-        let data = psio::to_pssz(&psibase::EndBlockArgs {
-            blockNum: block,
-            blockTime: BlockTime::from_ticks(TIME),
-        });
-        let action = Action {
-            sender: AccountNumber::default(),
-            service,
-            method: psibase::end_block_method(),
-            rawData: data.clone().into(),
-        };
-        lines.push(format!(
-            "end-block-action\t{}\t{block}\t{TIME}\t{}\t{}",
-            service.value,
             hex(&psio::to_pssz(&action)),
             hex(&data)
         ));
@@ -1456,14 +1439,6 @@ fn cases() -> Vec<Case> {
         events: vec![long(), event(AMPLE)],
         edge: false,
     });
-    // The root is reported on the thread of the services that cannot fail
-    fails(
-        "fails-indexSetRoot-on-a-thread-that-counts-gas",
-        "",
-        "",
-        "(call $indexSetRoot (i32.const 100) (i32.const 32))",
-        AMPLE,
-    );
     // Every host function an index service is refused
     for (name, rule) in psinode_native::index_gas::RULES {
         let importable = psizam::admission::HOST_FUNCTIONS
@@ -1533,16 +1508,6 @@ fn cases() -> Vec<Case> {
         &sha256_check(4096, 1100, 8192, &psibase::sha256(&[0u8; 1100]).into()),
     );
     first("thread-1-kvPut", "", PUT);
-    first(
-        "thread-1-indexSetRoot",
-        "",
-        "(call $indexSetRoot (i32.const 100) (i32.const 32))",
-    );
-    first(
-        "thread-1-fails-indexSetRoot-31-bytes",
-        "",
-        "(call $indexSetRoot (i32.const 100) (i32.const 31))",
-    );
     first("thread-1-fails-trap", "", "unreachable");
     first(
         "thread-1-fails-refused-clockTimeGet",
@@ -1802,11 +1767,7 @@ fn index_event_vectors() {
         [Outcome::Fails, Outcome::Ends(_)]
     ));
     // The thread of the services that cannot fail counts nothing
-    for name in [
-        "thread-1-1000-turns",
-        "thread-1-kvPut",
-        "thread-1-indexSetRoot",
-    ] {
+    for name in ["thread-1-1000-turns", "thread-1-kvPut"] {
         assert_eq!(outcomes[name], [Outcome::Ends(0)], "{name}");
     }
     // Nothing here is the node's failure

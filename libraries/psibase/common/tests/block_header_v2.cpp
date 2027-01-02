@@ -59,7 +59,7 @@ TEST_CASE("block header v2: the vectors", "[block][header-v2]")
    auto        doc   = loadVectors();
    const auto& cases = doc["cases"];
    REQUIRE(cases.IsArray());
-   REQUIRE(cases.Size() == 7);
+   REQUIRE(cases.Size() == 8);
    for (const auto& c : cases.GetArray())
    {
       std::string name{c["name"].GetString()};
@@ -75,7 +75,7 @@ TEST_CASE("block header v2: the vectors", "[block][header-v2]")
       CHECK(header.newConsensus.has_value() == c["hasNewConsensus"].GetBool());
       CHECK(header.authCode.has_value() == c["hasAuthCode"].GetBool());
       CHECK(header.previousDelta.has_value() == c["hasPreviousDelta"].GetBool());
-      CHECK_FALSE(header.deploymentRoot.has_value());
+      CHECK(header.deltaSet.has_value() == c["hasDeltaSet"].GetBool());
       CHECK(psio::to_pssz(header) == packed);
 
       // The members as the file names them. Bytes that only go round do not
@@ -90,7 +90,7 @@ TEST_CASE("block header v2: the vectors", "[block][header-v2]")
       CHECK(header.commitNum == members["commitNum"].GetUint());
       CHECK(header.consensusState == checksum(members["consensusState"]));
       CHECK(header.trxHash == checksum(members["trxHash"]));
-      CHECK(header.eventMerkleRoot == checksum(members["eventMerkleRoot"]));
+      CHECK(header.merkleRoot == checksum(members["merkleRoot"]));
 
       // The id of the header, as every part of the node makes it
       CHECK(BlockInfo{header}.blockId == id);
@@ -106,33 +106,6 @@ TEST_CASE("block header v2: the vectors", "[block][header-v2]")
       auto without = header;
       without.authCode.reset();
       CHECK(psio::to_pssz(without) == hashed);
-   }
-}
-
-TEST_CASE("block header v2: deployment roots are signed", "[block][header-v2]")
-{
-   auto        doc   = loadVectors();
-   const auto& cases = doc["deploymentCases"];
-   REQUIRE(cases.IsArray());
-   REQUIRE(cases.Size() == 4);
-   for (const auto& c : cases.GetArray())
-   {
-      INFO("case " << c["name"].GetString());
-      const auto packed = unhex(c["header"]);
-      const auto hashed = unhex(c["hashed"]);
-      const auto id     = checksum(c["id"]);
-      auto header = psio::from_pssz<BlockHeader>(std::span<const char>{packed});
-      CHECK(header.deploymentRoot == checksum(c["deploymentRoot"]));
-      CHECK(psio::to_pssz(header) == packed);
-      CHECK(headerWithoutAuthCode(packed) == hashed);
-      CHECK(packedHeaderBlockId(packed) == id);
-      CHECK(packedHeaderBlockId(hashed) == id);
-      CHECK(BlockInfo{header}.blockId == id);
-      header.deploymentRoot.reset();
-      CHECK(BlockInfo{header}.blockId != id);
-#ifndef COMPILING_WASM
-      CHECK_THROWS(headerWithoutAuthCode(std::span<const char>{packed}.first(packed.size() - 1)));
-#endif
    }
 }
 

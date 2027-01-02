@@ -633,13 +633,11 @@ fn the_header_is_held_to_its_exact_packing_and_has_no_auth_code() {
     }
 
     // A header that a reader which skips would take: places more at the
-    // end of its fixed part, which hold nothing, up to a sixth that no
-    // node knows. (A header has five optional members. Places that stop
-    // at the fifth, empty, are no such form: a reader that skips refuses
-    // an absent last member that has a place. From the file's header of
-    // three places this is the form sixPlacesLastThreeEmpty of
-    // block-header-v2.json; from a header whose last place is that of
-    // deploymentRoot, as every block's is, sixthEmptyAfterDeploymentRoot.)
+    // end of its fixed part, which hold nothing, up to a fifth that no
+    // node knows. (A header has four optional members. Places that stop at
+    // the fourth, empty, are no such form: a reader that skips refuses an
+    // absent last member that has a place. This is the form
+    // fivePlacesLastTwoEmpty of block-header-v2.json.)
     // Not the bytes a header is packed to, so not a header here.
     {
         assert!(header.previousDelta.is_some());
@@ -649,15 +647,8 @@ fn the_header_is_held_to_its_exact_packing_and_has_no_auth_code() {
         let fixed = le32(&bytes, 0) as usize;
         let places = (fixed - 152) / 4;
         assert_eq!(fixed, 152 + 4 * places);
-        assert_eq!(
-            places,
-            if header.deploymentRoot.is_some() {
-                5
-            } else {
-                3
-            }
-        );
-        let more = 6 - places;
+        assert_eq!(places, 3);
+        let more = 5 - places;
         // (the length of the fixed part, and each place there is)
         for at in std::iter::once(0).chain((0..places).map(|place| 4 + 152 + 4 * place)) {
             let moved = le32(&bytes, at) + 4 * more as u32;

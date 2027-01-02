@@ -244,6 +244,41 @@ extern "C" {
     /// doc/consensus/storage-billing.md.
     pub fn kvGetStorageUsage(dest: *mut u8, dest_size: i32) -> i64;
 
+    /// Commits to a key and a value, which the node hashes: the
+    /// `merkleRoot` of the next block's header covers them. A `value_len`
+    /// of `u32::MAX` takes the key out; `value` is then not read.
+    pub fn merkleSet(key: *const u8, key_len: u32, value: *const u8, value_len: u32);
+
+    /// Appends a merkle event to the block's. Returns its place among them.
+    /// `emitter`: the calling service; any account where the caller is the
+    /// service that [`crate::IndexConfigRow::eventRootService`] names.
+    pub fn merkleEvent(
+        emitter: u64,
+        key: *const u8,
+        key_len: u32,
+        value: *const u8,
+        value_len: u32,
+    ) -> u32;
+
+    /// How many times this transaction called [merkleSet] so far.
+    pub fn merkleCount() -> u32;
+
+    /// For a query only: the proof that `key` of the calling service has
+    /// this value (a `value_len` of `u32::MAX`: has none) under the
+    /// `merkleRoot` of the header in the status row (`head`). By the
+    /// destination rule: the event root of the block before that header (20
+    /// bytes), then the proof (`psibase_provable::Proof::to_bytes`), at most
+    /// 3,288 bytes in all. Aborts if it is not so, or if the last block
+    /// changed it: the next block's header proves that.
+    pub fn merkleProve(
+        key: *const u8,
+        key_len: u32,
+        value: *const u8,
+        value_len: u32,
+        dest: *mut u8,
+        dest_size: i32,
+    ) -> i64;
+
     pub fn checkoutSubjective();
     pub fn commitSubjective() -> bool;
     pub fn abortSubjective();
@@ -299,10 +334,6 @@ extern "C" {
         value_len: u32,
         flags: u32,
     ) -> u32;
-
-    /// On an index thread: the root of the calling service, 32 bytes. Kept
-    /// only from the chain's root service.
-    pub fn indexSetRoot(root: *const u8, len: u32);
 
     /// In a transaction, for a privileged service: the gas the
     /// transaction's index requests have stated so far.

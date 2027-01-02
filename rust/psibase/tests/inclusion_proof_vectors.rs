@@ -125,9 +125,7 @@ fn subjective_of(i: u32) -> Vec<Vec<u8>> {
 }
 
 /// The optional members a header can have. `authCode` is never in the
-/// bytes that are hashed, so never in a proof's header. `deploymentRoot`
-/// is in every header (a block without it is no block), so it is no shape
-/// of its own: `make_case` sets it in all of them.
+/// bytes that are hashed, so never in a proof's header.
 #[derive(Clone, Copy, PartialEq)]
 enum Header {
     /// `previousDelta` where the count is odd, as the first cases
@@ -233,7 +231,7 @@ fn make_case(name: &str, count: u32, place: u32, sections: bool, shape: Header) 
         commitNum: block_num - 2,
         consensusState: hash_of("consensus"),
         trxHash: [0; 32].into(),
-        eventMerkleRoot: hash_of("events"),
+        merkleRoot: hash_of("merkle root"),
         newConsensus: has_consensus.then(|| consensus_of(shape)),
         // (never in the hashed bytes; the members after it are, so that
         // the place of authCode is in them and holds nothing)
@@ -248,12 +246,6 @@ fn make_case(name: &str, count: u32, place: u32, sections: bool, shape: Header) 
                 id: hash_of("delta set"),
             }
         }),
-        // Every block's header has the root of the deployment tree. Here
-        // it is the hash of a text and the root of no tree: a proof says
-        // which block a transaction is in, and its reader checks the root
-        // against nothing (it is 32 of the bytes the block's id is the
-        // hash of).
-        deploymentRoot: Some(hash_of("deployment root")),
     };
     let proof_hash = hash_of(&format!("proofs of {name}"));
 
@@ -508,12 +500,11 @@ macro_rules! header_with_finality_claim {
                 pub commitNum: u32,
                 pub consensusState: Checksum256,
                 pub trxHash: Checksum256,
-                pub eventMerkleRoot: Checksum256,
+                pub merkleRoot: Checksum256,
                 pub newConsensus: Option<Record>,
                 pub authCode: Option<Vec<psibase::BlockHeaderCode>>,
                 pub previousDelta: Option<StateDeltaRef>,
                 pub deltaSet: Option<DeltaSetRef>,
-                pub deploymentRoot: Option<Checksum256>,
             }
 
             /// The library's header, with each finality claim as `claim`
@@ -538,7 +529,7 @@ macro_rules! header_with_finality_claim {
                     commitNum: header.commitNum,
                     consensusState: header.consensusState,
                     trxHash: header.trxHash,
-                    eventMerkleRoot: header.eventMerkleRoot,
+                    merkleRoot: header.merkleRoot,
                     newConsensus: header.newConsensus.as_ref().map(|record| Record {
                         data: match &record.data {
                             ConsensusData::CftConsensus(cft) => {
@@ -555,7 +546,6 @@ macro_rules! header_with_finality_claim {
                     authCode: header.authCode.clone(),
                     previousDelta: header.previousDelta.clone(),
                     deltaSet: header.deltaSet.clone(),
-                    deploymentRoot: header.deploymentRoot,
                 }
             }
         }
@@ -779,10 +769,7 @@ exactly this packing (the cases of `refused` from the eleventh on). `header` is 
 block's header as it is hashed, exactly packed and without authCode; EXACTLY PACKED \
 REACHES INTO ITS CONSENSUS RECORD: the last case of `refused` is a proof of another \
 case with one claim of the record in the longer form that a transaction's reader \
-takes (a fixed part of 40), and it is refused though every hash of it holds. Every header here has \
-deploymentRoot, as every block's has: the same 32 bytes in all of them, \
-SHA-256('deployment root'), the root of no tree; a reader of a proof checks it \
-against nothing. A reader: leaf = SHA-256(00, transactionId, \
+takes (a fixed part of 40), and it is refused though every hash of it holds. A reader: leaf = SHA-256(00, transactionId, \
 SHA-256(subjectiveList)); for each step, value = the first 16 bytes of SHA-256(01, \
 previous, le32(level), le32(index), left, right), where what it has is on `side` and \
 `other` is the other one; the last value (or the leaf, with no step) is the root; \

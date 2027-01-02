@@ -28,7 +28,6 @@ pub const IMPORTS: &str = r#"
   (import "env" "kvRemoveRange" (func $kvRemoveRange (param i32 i32 i32 i32 i32 i32 i32) (result i64)))
   (import "env" "kvClose" (func $kvClose (param i32)))
   (import "env" "indexEvent" (func $indexEvent (param i64 i32 i64 i32 i32 i32 i32 i32) (result i32)))
-  (import "env" "indexSetRoot" (func $indexSetRoot (param i32 i32)))
   (import "env" "abortMessage" (func $abortMessage (param i32 i32)))
   (import "env" "setMaxCpuTime" (func $setMaxCpuTime (param i64)))
   (import "env" "indexGasStated" (func $indexGasStated (result i64)))
@@ -136,14 +135,8 @@ pub fn key_of(service: &str, key: &[u8]) -> Vec<u8> {
 
 /// An index service that stores every action it is given, under `e` and
 /// the count of the actions before it, and keeps that count in row `n`:
-/// what it holds depends on the order it was called in. `root`: it also
-/// reports the count as its thread's root.
-pub fn store(_db: DbId, root: bool) -> Vec<u8> {
-    let report = if root {
-        "(i32.store (i32.const 64) (i32.load (i32.const 24))) (call $indexSetRoot (i32.const 64) (i32.const 32))"
-    } else {
-        ""
-    };
+/// what it holds depends on the order it was called in.
+pub fn store(_db: DbId) -> Vec<u8> {
     assemble(format!(
         r#"
 (module
@@ -156,52 +149,30 @@ pub fn store(_db: DbId, root: bool) -> Vec<u8> {
     (i32.store8 (i32.const 23) (i32.const 101))
     (call $kvPut (i32.const 0) (i32.const 23) (i32.const 5) (i32.const 1024) (local.get $size))
     (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
-    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
-    {report}))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))))
 "#,
     ))
 }
 
-/// A root service: it counts its events in row `n` and the blocks it
-/// ended in row `b`, and reports both as its root (the count in the first
-/// four bytes, the blocks in the next four) at every event and at every
-/// end of a block. `trap_at`: its `endBlock` fails, after it has written
-/// and reported, when the count of events is that (0: never). `turns`:
-/// its `endBlock` first makes that many turns of a loop of integer work.
-pub fn tree(trap_at: u32, turns: u32) -> Vec<u8> {
+/// An index service that counts its events in row `n`. It counts them in a
+/// global too, and the event that makes that count `fails_at` fails, after
+/// the service has stored the new count (0: none does).
+pub fn counting(fails_at: u32) -> Vec<u8> {
     assemble(format!(
         r#"
 (module
   {IMPORTS}
   (memory (export "memory") 2)
-  (data (i32.const 16) "nb")
-  (func $load (param $key i32) (param $to i32)
-    (i32.store (local.get $to) (i32.const 0))
-    (drop (call $kvGet (i32.const 0) (local.get $key) (i32.const 1) (local.get $to) (i32.const 4) (i32.const 0))))
-  (func $called (param $self i64) (param $sender i64) (param $size i32)
-    (local $i i32) (local $x i32)
-    (call $load (i32.const 16) (i32.const 64))
-    (call $load (i32.const 17) (i32.const 68))
-    (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {end_block}))
-      (then
-        (i32.store (i32.const 68) (i32.add (i32.load (i32.const 68)) (i32.const 1)))
-        (call $kvPut (i32.const 0) (i32.const 17) (i32.const 1) (i32.const 68) (i32.const 4))
-        (block $done
-          (loop $turn
-            (br_if $done (i32.ge_u (local.get $i) (i32.const {turns})))
-            (local.set $x (i32.add (i32.rotl (i32.xor (local.get $x) (local.get $i)) (i32.const 7)) (i32.const 40503)))
-            (local.set $i (i32.add (local.get $i) (i32.const 1)))
-            (br $turn)))
-        (call $indexSetRoot (i32.const 64) (i32.const 32))
-        (if (i32.and (i32.ne (i32.const {trap_at}) (i32.const 0)) (i32.eq (i32.load (i32.const 64)) (i32.const {trap_at})))
-          (then unreachable)))
-      (else
-        (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (i32.const 1)))
-        (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
-        (call $indexSetRoot (i32.const 64) (i32.const 32))))))
+  (global $seen (mut i32) (i32.const 0))
+  (data (i32.const 16) "n")
+  (func $called (param i64 i64 i32)
+    (global.set $seen (i32.add (global.get $seen) (i32.const 1)))
+    (i32.store (i32.const 64) (i32.const 0))
+    (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4) (i32.const 0)))
+    (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (i32.const 1)))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
+    (if (i32.eq (global.get $seen) (i32.const {fails_at})) (then unreachable))))
 "#,
-        end_block = psibase::MethodNumber::from("endBlock").value as i64,
-        method_at = method_at(),
     ))
 }
 

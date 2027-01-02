@@ -15,12 +15,18 @@ counters, unsigned 64-bit:
 
 | Counter | Database |
 |---|---|
-| `objectiveAdded`, `objectiveRemoved` | `service` and `native`, counted together |
+| `objectiveAdded`, `objectiveRemoved` | `service` and `native`, counted together, and the keys of `merkleSet` |
 | `writeOnlyAdded`, `writeOnlyRemoved` | `writeOnly` |
 
 - All four are zero when the context starts.
-- They are changed by `kvPut`, by `kvRemove`, and by `kvRemoveRange`, which
-  counts as a `kvRemove` of each row it removes; and by nothing else.
+- They are changed by `kvPut`, by `kvRemove`, by `kvRemoveRange`, which
+  counts as a `kvRemove` of each row it removes, and by `merkleSet`; and by
+  nothing else.
+- `merkleSet` adds `cost(40) + cost(104)` = 216 to `objectiveAdded` where the key
+  had no value, and the same to `objectiveRemoved` where it takes out a key
+  that had one: the row of two hashes and the fork it puts in the state tree
+  ([provable-state.md](provable-state.md)). Another value under a key that has
+  one adds nothing.
 - They are never decreased. Nothing a service does undoes a count: not an
   abort, not a call that fails. (A failed transaction leaves no state, so its
   counts are seen by no one.)

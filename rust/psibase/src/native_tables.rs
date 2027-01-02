@@ -70,11 +70,11 @@ pub const RECENT_BLOCK_TABLE: NativeTable = 30;
 /// row, which a service writes.
 pub const CLAIM_GAS_TABLE: NativeTable = 32;
 
-/// The deployment tree, whose root every block's header carries
-/// (`BlockHeader::deploymentRoot`, doc/consensus/deployment-directory.md):
-/// objective, in the `native` database; the node's alone, put and removed
-/// at the end of a block.
-pub const DEPLOYMENT_TABLE: NativeTable = 33;
+/// Of the last block that had merkle events: its event root
+/// ([`EventRootRow`], index 0) and, from the end of the block after it, both
+/// its roots ([`ProvenRootsRow`], index 1). Objective, in the `native`
+/// database; one row each, the node's alone.
+pub const EVENT_ROOT_TABLE: NativeTable = 33;
 
 /// The further code entries of accounts ([`CodeEntriesRow`]): objective,
 /// in the `native` database; one row an account, beside its code row,
@@ -83,6 +83,71 @@ pub const DEPLOYMENT_TABLE: NativeTable = 33;
 pub const CODE_ENTRY_TABLE: NativeTable = 34;
 
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
+
+pub fn event_root_key() -> (NativeTable, NativeIndex) {
+    (EVENT_ROOT_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+
+/// The event root (`psibase_provable::Ordered::Events`) of the last block
+/// that had merkle events. The node puts it at the end of such a block, so
+/// the next block reads it from its start on. If `blockNum` is not the
+/// head's, the head had no event and its event root is 20 zero bytes.
+/// Proven by the `merkleRoot` of header `blockNum + 1`. 24 bytes packed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(definition_will_not_change)]
+pub struct EventRootRow {
+    pub blockNum: BlockNum,
+    pub eventRoot: [u8; 20],
+}
+impl EventRootRow {
+    pub const DB: DbId = DbId::Native;
+}
+
+pub fn proven_roots_key() -> (NativeTable, NativeIndex) {
+    (EVENT_ROOT_TABLE, 1)
+}
+
+/// Both parts of the `merkleRoot` of header `blockNum + 1`
+/// (`psibase_provable::merkle_root`), where block `blockNum` had merkle
+/// events: what a proof of one of them needs besides the event tree. The
+/// node puts it at the end of block `blockNum + 1`, so a service that keeps
+/// it for later reads it in the block after that. 44 bytes packed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(definition_will_not_change)]
+pub struct ProvenRootsRow {
+    pub blockNum: BlockNum,
+    pub stateRoot: [u8; 20],
+    pub eventRoot: [u8; 20],
+}
+impl ProvenRootsRow {
+    pub const DB: DbId = DbId::Native;
+}
 
 /// The key of the row of one slot of the record of recent blocks: the
 /// table (2 bytes), the index (1 byte), the slot (1 byte).
@@ -686,8 +751,8 @@ impl CodeRow {
     pub const ALLOW_CALLBACK_MODE: u64 = 1u64 << 3;
     /// An index service that cannot fail (events.md PB-E12; index threads
     /// prototype, `rust/node/psinode-native/INDEX-THREADS.md`): its index
-    /// requests run without a limit, are never in the record of failed
-    /// events, and it may report its thread's root (`indexSetRoot`). Read
+    /// requests run without a limit and are never in the record of failed
+    /// events. Read
     /// by the node from the row; not a flag the service's code is given.
     pub const INDEX_CANNOT_FAIL: u64 = 1u64 << 4;
     pub const IS_REPLACEMENT: u64 = 1u64 << 32;
@@ -1228,6 +1293,10 @@ impl ProducerChangeRecord {
 pub struct StateChecksum {
     pub serviceRoot: Checksum256,
     pub nativeRoot: Checksum256,
+    /// The state root over what can be proven (`psibase_provable::root` of
+    /// the merkle rows): with the event root in `native` it gives the
+    /// `merkleRoot` of the next header.
+    pub stateRoot: [u8; 20],
     /// The roots of the `events` databases of index threads 1 to 3 (the
     /// owner, 2026-12-09: "Add the events databases to the signed state
     /// checksum, yes"). Absent when all three are empty, and only then
@@ -1274,6 +1343,7 @@ impl StateChecksum {
         StateChecksum {
             serviceRoot,
             nativeRoot,
+            stateRoot: [0; 20],
             eventsRoots: None,
             headDelta: None,
         }
@@ -1292,6 +1362,7 @@ impl StateChecksum {
         StateChecksum {
             serviceRoot,
             nativeRoot,
+            stateRoot: [0; 20],
             eventsRoots: (rows != [0, 0, 0]).then_some(EventsRoots {
                 events1,
                 events2,
@@ -2114,9 +2185,10 @@ impl WasmConfigRow {
 /// service that reads `ConfigRow` with an older form of it, changes a
 /// member and writes it back would drop them.
 ///
-/// Absent: [`IndexConfigRow::default`] (7, 1,000, no root service). The
-/// node checks the row when it is written, whoever writes it, and reads
-/// it at the start of each block: a change holds from the next block.
+/// Absent: [`IndexConfigRow::default`] (7, 1,000, no service). The node
+/// checks the row when it is written, whoever writes it. It reads the two
+/// limits at the start of each block: a change holds from the next block.
+/// It reads `eventRootService` when it is asked: a change holds at once.
 #[derive(
     Debug,
     Clone,
@@ -2139,16 +2211,10 @@ pub struct IndexConfigRow {
     /// The most a block may make. A producer puts off the transaction
     /// that would pass it; a block that passes it is not valid.
     pub maxCannotFailEventsPerBlock: u32,
-    /// The index service whose root is the header's `eventMerkleRoot`
-    /// (the owner, 2026-12-09: "native can read the root of the tree and
-    /// store it in the block header"); account 0 for none. With it named,
-    /// at the end of every block the node calls its action
-    /// `endBlock(blockNum, blockTime)` on the index thread of the services
-    /// that cannot fail, and the header takes the last root the service
-    /// reported in the block (`indexSetRoot`), or 32 zero bytes. Naming a
-    /// service here trusts it as the flag [`CodeRow::INDEX_CANNOT_FAIL`]
-    /// does: nothing limits what `endBlock` does. None: the header's root
-    /// is what the status row holds, as before.
+    /// The one service that may give `merkleEvent` another account as the
+    /// emitter: the service that takes the events of a chain and emits
+    /// each in its sender's name. Account 0: none. Every service may emit
+    /// in its own name without being named here.
     pub eventRootService: AccountNumber,
 }
 
@@ -2172,7 +2238,8 @@ impl IndexConfigRow {
         index_config_key()
     }
 
-    /// The root service, if the chain names one.
+    /// The service that emits merkle events for others, if the chain names
+    /// one.
     pub fn root_service(&self) -> Option<AccountNumber> {
         (self.eventRootService.value != 0).then_some(self.eventRootService)
     }

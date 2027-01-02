@@ -158,7 +158,9 @@ const fn events_tree(thread: u32) -> usize {
         LIGHT_TREE + thread as usize
     }
 }
-const NUM_TREES: usize = 3 + (DbId::NUM_INDEX_THREADS as usize - 1);
+/// `DbId::MerkleTree`
+const STATE_TREE: usize = LIGHT_TREE + DbId::NUM_INDEX_THREADS as usize;
+const NUM_TREES: usize = STATE_TREE + 1;
 
 /// Where the rows of a chain database are in a revision: the tree, and the
 /// byte its keys begin with there (none: the tree is the database).
@@ -178,13 +180,17 @@ fn chain_place(native_prefix: u8, db: DbId) -> Place {
             tree: events_tree(db.events_thread().expect("an events database")),
             prefix: None,
         },
+        DbId::MerkleTree => Place {
+            tree: STATE_TREE,
+            prefix: None,
+        },
         // No database of its own any more: the outgoing auth services in
         // the block's light tree.
         DbId::PrevAuthServices => Place {
             tree: LIGHT_TREE,
             prefix: Some(LightPart::AuthPrevious as u8),
         },
-        // service, blockLog, blockProof
+        // service, blockLog, blockProof, merkleRows
         _ => Place {
             tree: OBJECTIVE_TREE,
             prefix: Some(db as u32 as u8),
@@ -465,6 +471,9 @@ fn load_revision_parts<const N: usize>(
             .get_tree(top_root, &key(BlockPart::EventIndex(thread as u8)))?
             .unwrap_or_default();
     }
+    revision.trees[STATE_TREE] = s
+        .get_tree(top_root, &key(BlockPart::StateTree))?
+        .unwrap_or_default();
     revision.block_id = Some(*block_id);
     Ok(Some(revision))
 }
@@ -507,9 +516,12 @@ fn link_revision_parts<const N: usize>(
     // tester's `commitState`) is the state it is written with now: a part
     // the entry has for a thread that now has stored nothing is removed,
     // or its old rows would be read under the block's id.
-    for thread in 1..DbId::NUM_INDEX_THREADS {
-        let tree = &r.trees[events_tree(thread)];
-        let key = key(BlockPart::EventIndex(thread as u8));
+    // (The state tree the same.)
+    let threads = (1..DbId::NUM_INDEX_THREADS)
+        .map(|thread| (events_tree(thread), BlockPart::EventIndex(thread as u8)));
+    for (tree, part) in threads.chain([(STATE_TREE, BlockPart::StateTree)]) {
+        let tree = &r.trees[tree];
+        let key = key(part);
         if !tree.is_null() {
             session.upsert_tree(top_root, &key, tree)?;
         } else if session.get_tree(&*top_root, &key)?.is_some() {
@@ -2107,10 +2119,12 @@ struct Frame {
     walked: [u64; NUM_TREES],
     /// Where the write log was ([`WriteLog`])
     log_mark: usize,
-    /// How many accounts were noted for the deployment tree
+    /// How many accounts were noted for the state tree
     /// (`DatabaseImpl::deployment_candidates`): those noted since go with
     /// the nested session's changes if it is abandoned.
     candidates: usize,
+    /// The same of `merkle_written` and `merkle_events`
+    merkle: [usize; 2],
 }
 
 /// The write log of a block (`state_deltas.rs`, design:
@@ -2230,13 +2244,18 @@ struct DatabaseImpl {
     // The accounts whose code row or row of code entries this write
     // session put or removed (`deployments::candidate`), in the order of
     // the writes; an account is here once for each. They are what the end
-    // of a block makes leaves of the deployment tree for
+    // of a block makes leaves of the state tree for
     // (`Database::take_deployment_candidates`), so they follow the changes
     // themselves: a nested session that is abandoned (a transaction that
     // fails) takes away what was noted since it began (`abort`), one that
     // is committed leaves its own to the session around it, and the end of
     // the write session clears them (`end_write`).
     deployment_candidates: Vec<u64>,
+    // The paths of `DbId::MerkleRows` this session wrote, and the leaves of
+    // the merkle events it took, each in the order made. They follow the
+    // changes as the candidates do.
+    merkle_written: Vec<psibase_provable::Hash>,
+    merkle_events: Vec<psibase_provable::Hash>,
 
     temporary_db: DbPtr,
     // The most bytes of changes one chain database may hold in this
@@ -2618,6 +2637,8 @@ impl DatabaseImpl {
         self.deferred = Default::default();
         self.frames.clear();
         self.deployment_candidates.clear();
+        self.merkle_written.clear();
+        self.merkle_events.clear();
         for changes in &mut self.pending {
             changes.clear();
         }
@@ -2689,6 +2710,7 @@ impl DatabaseImpl {
             }
             frame.log_mark = self.write_log.as_ref().map_or(0, |log| log.segment.len());
             frame.candidates = self.deployment_candidates.len();
+            frame.merkle = [self.merkle_written.len(), self.merkle_events.len()];
             self.frames.push(frame);
         }
         Ok(())
@@ -2918,6 +2940,8 @@ impl DatabaseImpl {
             // And the accounts it gave the end of the block to look at
             // are not looked at: their rows are as they were.
             self.deployment_candidates.truncate(frame.candidates);
+            self.merkle_written.truncate(frame.merkle[0]);
+            self.merkle_events.truncate(frame.merkle[1]);
             for (i, (root, mark)) in frame.roots.into_iter().zip(frame.marks).enumerate() {
                 self.work.trees[i] = root;
                 self.pending[i].restore(&mark);
@@ -3416,6 +3440,8 @@ impl Database {
                 frames: Vec::new(),
                 write_log: None,
                 deployment_candidates: Vec::new(),
+                merkle_written: Vec::new(),
+                merkle_events: Vec::new(),
                 temporary_db: SharedRoot::null(),
                 subjective_locked: false,
                 subjective_counted: false,
@@ -3751,6 +3777,12 @@ impl Database {
             if let Some(account) = crate::deployments::candidate(db, key) {
                 imp.deployment_candidates.push(account);
             }
+            if db == DbId::MerkleRows {
+                match key.try_into() {
+                    Ok(path) => imp.merkle_written.push(path),
+                    Err(_) => return fail("a merkle row's key is not a path"),
+                }
+            }
             // Logged before the limit is judged: the change is made by now,
             // and the log holds every change made. (A session that is
             // abandoned for the limit cuts its records with its changes.)
@@ -3805,6 +3837,12 @@ impl Database {
             if let Some(account) = crate::deployments::candidate(db, key) {
                 imp.deployment_candidates.push(account);
             }
+            if db == DbId::MerkleRows {
+                match key.try_into() {
+                    Ok(path) => imp.merkle_written.push(path),
+                    Err(_) => return fail("a merkle row's key is not a path"),
+                }
+            }
             if crate::state_delta::is_covered(db) {
                 if let Some(log) = &mut imp.write_log {
                     log.append(db, key, None);
@@ -3823,7 +3861,7 @@ impl Database {
     /// The accounts whose code row or row of code entries the open write
     /// session put or removed, each once, and none of a nested session
     /// that was abandoned: what the end of a block makes leaves of the
-    /// deployment tree for (`deployments::finish`). They are taken: asked
+    /// state tree for (`deployments::finish`). They are taken: asked
     /// again, the answer is what was written since.
     pub(crate) fn take_deployment_candidates(&self) -> std::collections::BTreeSet<u64> {
         let mut imp = self.imp.borrow_mut();
@@ -3831,6 +3869,27 @@ impl Database {
         std::mem::take(&mut imp.deployment_candidates)
             .into_iter()
             .collect()
+    }
+
+    /// The paths of `DbId::MerkleRows` the open write session wrote, in
+    /// the order written. They are taken.
+    pub(crate) fn take_merkle_written(&self) -> Vec<psibase_provable::Hash> {
+        std::mem::take(&mut self.imp.borrow_mut().merkle_written)
+    }
+    /// Appends a leaf to the events of the block the write session is of.
+    /// Returns its place.
+    pub(crate) fn push_merkle_event(&self, leaf: psibase_provable::Hash) -> u32 {
+        let events = &mut self.imp.borrow_mut().merkle_events;
+        events.push(leaf);
+        (events.len() - 1) as u32
+    }
+    /// How many entries and how many events the session has made.
+    pub(crate) fn merkle_counts(&self) -> [usize; 2] {
+        let imp = self.imp.borrow();
+        [imp.merkle_written.len(), imp.merkle_events.len()]
+    }
+    pub(crate) fn take_merkle_events(&self) -> Vec<psibase_provable::Hash> {
+        std::mem::take(&mut self.imp.borrow_mut().merkle_events)
     }
 
     pub fn kv_get_raw(&self, db: DbId, key: &[u8]) -> Result<Option<Vec<u8>>> {

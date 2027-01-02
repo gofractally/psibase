@@ -169,8 +169,7 @@ namespace SystemService
       /// to the reading taken before this call, and what was stored where
       /// no billing service was told since a transaction was last ended:
       /// by blocks' starts, and after the last reading of an earlier
-      /// transaction (what its end stored, and the save of the event
-      /// tree's root, which is the last thing of a transaction)
+      /// transaction (what its end stored)
       psibase::StorageUsage systemStored;
       /// What each root action stored, in order
       std::vector<psibase::StorageUsage> storedByAction;

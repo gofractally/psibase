@@ -364,6 +364,8 @@ pub struct TransactionContext {
     /// How many numbers this execution took from `getSequence`
     /// (`native_functions::SEQUENCE_SHARE`, gofractally/psibase#2655).
     pub sequence_taken: Cell<u32>,
+    /// Calls of `merkleSet` and of `merkleEvent`
+    pub merkle_entries: Cell<[u32; 2]>,
     pub db_mode: Cell<DbMode>,
     /// The code a transaction's claim names asked the node for a call,
     /// whatever came of it: the outcome of the run then hangs on
@@ -546,6 +548,7 @@ impl TransactionContext {
             remaining_stack: Cell::new(0),
             call_depth: Cell::new(0),
             sequence_taken: Cell::new(0),
+            merkle_entries: Cell::new([0; 2]),
             db_mode: Cell::new(db_mode),
             verify_made_call: Cell::new(false),
             subjective_data: RefCell::new(Vec::new()),
@@ -1261,6 +1264,12 @@ impl TransactionContext {
             atrace.error = Some(e.what().into());
         }
         (atrace, result)
+    }
+
+    /// Whether what runs is a call a transaction made in another run mode
+    /// (subjective or callback).
+    pub fn in_changed_mode(&self) -> bool {
+        self.imp.alt_mode.get()
     }
 
     /// C++ `execCalledAction(callerFlags, action, atrace, flags)`: a call

@@ -340,6 +340,65 @@
   },
   {
    "module": "env",
+   "name": "merkleSet",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused",
+   "arguments": "(key, keyLen, value, valueLen)"
+  },
+  {
+   "module": "env",
+   "name": "merkleEvent",
+   "params": [
+    "i64",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused",
+   "arguments": "(emitter, key, keyLen, value, valueLen)"
+  },
+  {
+   "module": "env",
+   "name": "merkleCount",
+   "params": [],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "merkleProve",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "refused",
+   "arguments": "(key, keyLen, value, valueLen, dest, destSize)"
+  },
+  {
+   "module": "env",
    "name": "checkoutSubjective",
    "params": [],
    "results": [],
@@ -464,17 +523,6 @@
    ],
    "gate": "chain",
    "indexGas": "refused"
-  },
-  {
-   "module": "env",
-   "name": "indexSetRoot",
-   "params": [
-    "i32",
-    "i32"
-   ],
-   "results": [],
-   "gate": "chain",
-   "indexGas": "HOST_CALL"
   },
   {
    "module": "env",

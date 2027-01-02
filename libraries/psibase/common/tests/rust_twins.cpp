@@ -405,6 +405,9 @@ namespace
                                  .attestedAt = 260,
                                  .changes    = {{300, 302}, {400, 400}}};
          f.add<DeltaAttestRow>("DeltaAttestRow", {DeltaAttestRow{}, within, revealed, attested});
+         f.add<EventRootRow>("EventRootRow", {EventRootRow{}, EventRootRow{260, {1, 2, 3}}});
+         f.add<ProvenRootsRow>("ProvenRootsRow",
+                               {ProvenRootsRow{}, ProvenRootsRow{260, {1, 2, 3}, {4, 5}}});
          auto withRecord           = two;
          withRecord.failedEvents   = std::vector<char>{0, 12, 0, 3, 0x44, 4};
          auto withCommits          = two;
@@ -550,7 +553,7 @@ namespace
       f.add<BlockDataRow>("BlockDataRow",
                           {BlockDataRow{}, BlockDataRow{digest, std::nullopt},
                            BlockDataRow{digest, bytes}});
-      const snapshot::StateChecksum  stateChecksum{digest, Checksum256{}};
+      const snapshot::StateChecksum  stateChecksum{digest, Checksum256{}, {1, 2, 3}};
       const snapshot::StateSignature stateSignature{AccountNumber{"prod1"}, claim, bytes};
       const SnapshotStateItem        stateItem{stateChecksum, {stateSignature}};
       // What producers sign for a state (doc/consensus/state-deltas.md,
@@ -601,7 +604,8 @@ namespace
       using SystemService::NewAccountMode;
       using SystemService::AuthSig::SubjectPublicKeyInfo;
       f.add<DbId>("DbId", {DbId::service, DbId::writeOnly, DbId::native, DbId::blockLog,
-                           DbId::blockProof, DbId::prevAuthServices, DbId::events1,
+                           DbId::blockProof, DbId::prevAuthServices, DbId::merkleRows,
+                           DbId::merkleTree, DbId::events1,
                            DbId::events2, DbId::events3, DbId::subjective,
                            DbId::nativeSubjective, DbId::session, DbId::nativeSession,
                            DbId::temporary, DbId::blockConfirm, DbId::producerChange,

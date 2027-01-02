@@ -310,7 +310,7 @@ fn aggregate_block() -> (BlockHeader, Checksum256, Vec<ProducerConfirm>) {
         // (of a block without transactions: no root, and the hash of no
         // proofs; doc/consensus/block-sections.md, section 2)
         trxHash: sha256(&sha256(b"")[..]),
-        eventMerkleRoot: [0; 32].into(),
+        merkleRoot: [0; 32].into(),
         newConsensus: None,
         authCode: None,
         previousDelta: Some(StateDeltaRef {
@@ -318,7 +318,6 @@ fn aggregate_block() -> (BlockHeader, Checksum256, Vec<ProducerConfirm>) {
             size: 0,
         }),
         deltaSet: None,
-        deploymentRoot: Some(sha256(b"psibase aggregate proof vector: deployment")),
     };
     let id = block_id(&header);
     let mut commits: Vec<ProducerConfirm> = ["a", "b", "c"]

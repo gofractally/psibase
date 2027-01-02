@@ -161,8 +161,6 @@ pub fn read_light_header(bytes: &[u8]) -> Result<BlockInfo> {
         info.header.authCode.is_none(),
         "a header of a light record has authCode",
     )?;
-    // As every header: it has the root of the deployment tree.
-    crate::header_validation::deployment_root(&info.header)?;
     Ok(info)
 }
 

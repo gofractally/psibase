@@ -1398,7 +1398,10 @@ macro_rules! refuse_all_but_get_sequence_and_call {
             events_wait(region: Span, consumed: u32) -> u32;
             vault(request: Span) -> u32;
             index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
-            index_set_root(root: Span) -> ();
+            merkle_set(key: Span, value: u32, value_len: u32) -> ();
+            merkle_event(emitter: u64, key: Span, value: Span) -> u32;
+            merkle_count() -> u32;
+            merkle_prove(key: Span, value: u32, value_len: u32, dest: u32, dest_size: i32) -> i64;
             index_gas_stated() -> u64;
             get_called_services(dest: u32, dest_size: i32) -> i64;
             sha256(data: Span, out: Ptr<[u8; 32]>) -> ();

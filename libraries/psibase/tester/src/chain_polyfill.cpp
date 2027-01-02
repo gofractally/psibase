@@ -438,11 +438,6 @@ std::uint32_t psibase::raw::indexEvent(std::uint64_t gas,
    psibase::abortMessage("Tester does not support indexEvent");
 }
 
-void psibase::raw::indexSetRoot(const char* root, std::uint32_t size)
-{
-   psibase::abortMessage("Tester does not support indexSetRoot");
-}
-
 std::uint64_t psibase::raw::indexGasStated()
 {
    psibase::abortMessage("Tester does not support indexGasStated");

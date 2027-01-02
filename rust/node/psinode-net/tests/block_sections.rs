@@ -223,12 +223,11 @@ fn block_of(name: &str, parts: &Parts) -> SignedBlock {
         commitNum: if first { 0 } else { 4 },
         consensusState: sha256(b"psibase block sections vector consensus"),
         trxHash: both(&root(&previous_of(name), &leaves), &sha256(&proof)).into(),
-        eventMerkleRoot: [0; 32].into(),
+        merkleRoot: [0; 32].into(),
         newConsensus: None,
         authCode: None,
         previousDelta: None,
         deltaSet: None,
-        deploymentRoot: None,
     };
     SignedBlock {
         block: Block {
@@ -541,12 +540,11 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             commitNum: case["commitNum"].as_u64().unwrap() as u32,
             consensusState: bytes(&case["consensusState"]).try_into().unwrap(),
             trxHash: trx_hash_by_definition.into(),
-            eventMerkleRoot: [0; 32].into(),
+            merkleRoot: [0; 32].into(),
             newConsensus: None,
             authCode: None,
             previousDelta: None,
             deltaSet: None,
-            deploymentRoot: None,
         };
         assert_eq!(
             hex(&psio::to_pssz(&header)),

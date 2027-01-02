@@ -399,6 +399,7 @@ fn state_signature_preimage() {
         let state = StateChecksum {
             serviceRoot: bytes(&vector, "serviceRoot").try_into().unwrap(),
             nativeRoot: bytes(&vector, "nativeRoot").try_into().unwrap(),
+            stateRoot: [0; 20],
             eventsRoots: (!vector["eventsRoots"].is_null()).then(|| EventsRoots {
                 events1: bytes(&vector["eventsRoots"], "events1").try_into().unwrap(),
                 events2: bytes(&vector["eventsRoots"], "events2").try_into().unwrap(),

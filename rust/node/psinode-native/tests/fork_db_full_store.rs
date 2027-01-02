@@ -142,8 +142,6 @@ fn blocks(last: u32) -> Vec<SignedBlock> {
             blockNum: num,
             producer: AccountNumber::new(1),
             term: 1,
-            // The states of these tests hold no row of the deployment tree.
-            deploymentRoot: Some(psibase::deployments::empty()),
             ..Default::default()
         };
         previous = psibase::block_id(&header);

@@ -37,8 +37,6 @@ fn block(previous: &Checksum256, num: u32, n: u8) -> SignedBlock {
             producer: account("a"),
             term: 0,
             commitNum: 2,
-            // (no row of the deployment tree is in these states)
-            deploymentRoot: Some(psibase::deployments::empty()),
             ..Default::default()
         },
         proofs: Some(Vec::new()),

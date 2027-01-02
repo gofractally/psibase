@@ -531,12 +531,15 @@ pub struct SnapshotLoader {
     pub revision: ConstRevisionPtr,
     pub service_keys: KeyRanges,
     pub native_keys: KeyRanges,
+    pub merkle_keys: KeyRanges,
     /// Rust only: the `events` databases of index threads 1 to 3
     /// (`SNAPSHOT_EVENTS_DBS`). One that is empty has no part.
     pub events_keys: [KeyRanges; 3],
     /// (C++ `std::unique_ptr<LightHeaderState> validator`. `None` only
     /// after the connection took it back, `start_receive_fast_forward`.)
     pub validator: Option<Box<LightHeaderState>>,
+    /// Whether this node's own merkle rows and tree are gone from `revision`.
+    merkle_cleared: bool,
     /// Rust only, for reports.
     pub rows: u64,
     pub bytes: u64,
@@ -549,8 +552,10 @@ impl SnapshotLoader {
             revision: state.revision.clone(),
             service_keys: KeyRanges::default(),
             native_keys: KeyRanges::default(),
+            merkle_keys: KeyRanges::default(),
             events_keys: Default::default(),
             validator: Some(state),
+            merkle_cleared: false,
             rows: 0,
             bytes: 0,
         }
@@ -560,6 +565,7 @@ impl SnapshotLoader {
         match DbId::from_u32(db) {
             Some(DbId::Service) => Ok((DbId::Service, &mut self.service_keys)),
             Some(DbId::Native) => Ok((DbId::Native, &mut self.native_keys)),
+            Some(DbId::MerkleRows) => Ok((DbId::MerkleRows, &mut self.merkle_keys)),
             Some(db @ (DbId::Events1 | DbId::Events2 | DbId::Events3)) => {
                 let thread = db.events_thread().expect("an events database") as usize;
                 Ok((db, &mut self.events_keys[thread - 1]))
@@ -608,6 +614,16 @@ impl SnapshotLoader {
             self.revision.clone(),
         );
         let _session = database.start_write(writer.clone())?;
+        // With a tree of this node's own, the state root would be made from
+        // that tree and the few paths written since, and no other row that
+        // came would be looked at. Without one it is made from all rows.
+        if !std::mem::replace(&mut self.merkle_cleared, true) {
+            for db in [DbId::MerkleRows, DbId::MerkleTree] {
+                while let Some(row) = database.kv_greater_equal_raw(db, &[], 0)? {
+                    database.kv_remove_raw(db, &row.key)?;
+                }
+            }
+        }
         for (key, value) in rows {
             database.kv_put_raw(db, key, value)?;
             self.rows += 1;
@@ -622,6 +638,7 @@ impl SnapshotLoader {
         // or all of it. What is missing shows in the checksum.)
         self.service_keys.complete()
             && self.native_keys.complete()
+            && self.merkle_keys.complete()
             && self
                 .events_keys
                 .iter()
@@ -659,12 +676,13 @@ impl SnapshotSender {
         }
     }
 
-    /// The database after `db`: `service`, `native`, then each `events`
+    /// The database after `db`: `service`, `native`, the merkle rows, then each `events`
     /// database of index threads 1 to 3 that has a row.
     fn after(&self, db: DbId) -> Result<Option<DbId>> {
         let rest: &[DbId] = match db {
             DbId::Service => return Ok(Some(DbId::Native)),
-            DbId::Native => &SNAPSHOT_EVENTS_DBS,
+            DbId::Native => return Ok(Some(DbId::MerkleRows)),
+            DbId::MerkleRows => &SNAPSHOT_EVENTS_DBS,
             DbId::Events1 => &SNAPSHOT_EVENTS_DBS[1..],
             DbId::Events2 => &SNAPSHOT_EVENTS_DBS[2..],
             _ => &[],
@@ -812,9 +830,6 @@ impl ForkDb {
             return Ok(());
         }
         state.check_link(info.header.blockNum, &info.header.previous)?;
-        // Every header has the root of the deployment tree, whatever
-        // blocks lie between it and the one before.
-        crate::header_validation::deployment_root(&info.header)?;
         state.maybe_advance();
         if let Some(new_consensus) = &info.header.newConsensus {
             check(
@@ -1216,13 +1231,12 @@ impl ForkDb {
         signatures: &[StateSignature],
     ) -> ForkResult<Option<Checksum256>> {
         check(loader.complete(), "Incomplete snapshot")?;
-        // THE HEAD CHECK COMES FIRST: the state that came has a head, the
-        // head's header has the root of the deployment tree and is the
-        // header of the head's id, and the state's root row names that
-        // root. Two rows are read, before any signature is verified and
-        // before the state is hashed: a peer cannot have this node do
-        // that work for a snapshot one row refuses. The state is this
-        // node's own rows with the snapshot's put on top of them, so it
+        // THE HEAD CHECK COMES FIRST: the state that came has a head, whose
+        // header is the header of the head's id. One row is read, before
+        // any signature is verified and before the state is hashed: a peer
+        // cannot have this node do that work for a snapshot one row refuses. The state is this
+        // node's own rows (but for the merkle ones) with the snapshot's put
+        // on top of them, so it
         // is a plain refusal, laid to what came.
         //
         // ONE CHECK. From here to where this state is written as the
@@ -1279,7 +1293,6 @@ impl ForkDb {
         // gave must be the chain's, and a node must not end without it.
         let records = validator.records.clone();
         {
-            // (The head was held to its deployment root at the top.)
             let head = status.head.as_ref().expect("checked at the top");
             check(head.blockId == loader.block_id, "Wrong id in snapshot")?;
             // The last header given, if it is the snapshot's block or the

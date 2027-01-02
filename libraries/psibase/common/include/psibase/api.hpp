@@ -348,6 +348,50 @@ namespace psibase
       PSIBASE_NATIVE(kvGetStorageUsage)
       std::int64_t kvGetStorageUsage(char* dest, std::int32_t destSize);
 
+      /// Commits to a key and a value, which the node hashes: the
+      /// `merkleRoot` of the next block's header covers them
+      ///
+      /// A `valueLen` of 0xffffffff takes the key out; `value` is then not
+      /// read.
+      PSIBASE_NATIVE(merkleSet)
+      void merkleSet(const char*   key,
+                     std::uint32_t keyLen,
+                     const char*   value,
+                     std::uint32_t valueLen);
+
+      /// Appends a merkle event to the block's, and returns its place among
+      /// them
+      ///
+      /// `emitter`: the calling service; any account where the caller is
+      /// the service that `IndexConfigRow::eventRootService` names.
+      PSIBASE_NATIVE(merkleEvent)
+      std::uint32_t merkleEvent(std::uint64_t emitter,
+                                const char*   key,
+                                std::uint32_t keyLen,
+                                const char*   value,
+                                std::uint32_t valueLen);
+
+      /// How many times this transaction called `merkleSet` so far
+      PSIBASE_NATIVE(merkleCount)
+      std::uint32_t merkleCount();
+
+      /// For a query only: the proof that `key` of the calling service has
+      /// this value under the `merkleRoot` of the header in the status row
+      /// (`head`)
+      ///
+      /// A `valueLen` of 0xffffffff: that the key has none. The answer is,
+      /// by the destination rule, the event root of the block before that
+      /// header (20 bytes), then the proof; at most 3288 bytes in all.
+      /// Aborts if that header's root does not hold it. What the last block
+      /// wrote is proven by the next block's header.
+      PSIBASE_NATIVE(merkleProve)
+      std::int64_t merkleProve(const char*   key,
+                               std::uint32_t keyLen,
+                               const char*   value,
+                               std::uint32_t valueLen,
+                               char*         dest,
+                               std::int32_t  destSize);
+
       /// Gets the current value of a clock in nanoseconds.
       ///
       /// This function is non-deterministic and is only available in subjective services.
@@ -503,12 +547,6 @@ namespace psibase
                                const char*   value,
                                std::uint32_t valueSize,
                                std::uint32_t flags);
-
-      /// For an index service that cannot fail, while it indexes: reports
-      /// the root (32 bytes) of what it keeps. The root the chain's root
-      /// service reports is the block's.
-      PSIBASE_NATIVE(indexSetRoot)
-      void indexSetRoot(const char* root, std::uint32_t size);
 
       /// For a privileged service, in a transaction: the sum of the gas
       /// stated in the transaction's index requests so far.
@@ -1374,6 +1412,48 @@ namespace psibase
       auto size = raw::kvGetStorageUsage(packed, sizeof(packed));
       check(size == sizeof(packed), "kvGetStorageUsage: not a StorageUsage");
       return psio::from_pssz<StorageUsage>(std::span<const char>{packed});
+   }
+
+   /// Commits to `key` and `value` (none: the key is taken out). The
+   /// `merkleRoot` of the next block's header covers them; the value itself
+   /// is kept nowhere.
+   inline void merkleSet(std::span<const char>                key,
+                         std::optional<std::span<const char>> value)
+   {
+      raw::merkleSet(key.data(), static_cast<std::uint32_t>(key.size()),
+                     value ? value->data() : nullptr,
+                     value ? static_cast<std::uint32_t>(value->size()) : 0xffffffffu);
+   }
+
+   /// Appends a merkle event of `emitter` to the block's and returns its
+   /// place among them. Another service than the calling one: privileged
+   /// services only.
+   inline std::uint32_t merkleEvent(AccountNumber         emitter,
+                                    std::span<const char> key,
+                                    std::span<const char> value)
+   {
+      return raw::merkleEvent(emitter.value, key.data(), static_cast<std::uint32_t>(key.size()),
+                              value.data(), static_cast<std::uint32_t>(value.size()));
+   }
+
+   /// How many times this transaction called `merkleSet` so far
+   inline std::uint32_t merkleCount()
+   {
+      return raw::merkleCount();
+   }
+
+   /// For a query: the bytes of [raw::merkleProve] for `key` and `value`
+   /// (none: that the key has none)
+   inline std::vector<char> merkleProve(std::span<const char>                key,
+                                        std::optional<std::span<const char>> value)
+   {
+      std::vector<char> answer(3288);
+      answer.resize(
+          raw::merkleProve(key.data(), static_cast<std::uint32_t>(key.size()),
+                           value ? value->data() : nullptr,
+                           value ? static_cast<std::uint32_t>(value->size()) : 0xffffffffu,
+                           answer.data(), static_cast<std::int32_t>(answer.size())));
+      return answer;
    }
 
    /// Get the maximum key-value pair which has key as a prefix

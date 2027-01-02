@@ -32,7 +32,7 @@ use crate::error::{check, Error, Result};
 use crate::system_context::SystemContext;
 use crate::transaction_context::TransactionContext;
 use psibase as nt;
-use psibase::{AccountNumber, Action, BlockNum, BlockTime, Checksum256, DbId, SignedTransaction};
+use psibase::{AccountNumber, Action, BlockNum, BlockTime, DbId, SignedTransaction};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::MaybeUninit;
@@ -586,10 +586,6 @@ pub struct BlockShared {
     pub store_full_at: Option<u32>,
     /// For a test: the thread cannot begin the block.
     pub begin_fails: bool,
-    /// The chain's root service when the block began
-    /// (`IndexConfigRow::eventRootService`): thread 1 calls its `endBlock`
-    /// after the block's last event, and its root is the header's.
-    pub root_service: Option<AccountNumber>,
 }
 
 // ── What this node has measured (local; nothing of it is consensus) ─────────
@@ -775,10 +771,6 @@ pub struct PartitionResult {
     /// The state with the thread's `events` database as the block leaves
     /// it. `None`: nothing was stored, the database is the parent's.
     pub revision: Option<ConstRevisionPtr>,
-    /// What the chain's root service reported with `indexSetRoot`.
-    pub root: Option<Checksum256>,
-    /// The time of the root service's `endBlock`.
-    pub end_block: Duration,
     /// The block cannot be valid (its record marks an event of a service
     /// that cannot fail).
     pub invalid: Option<String>,
@@ -1036,7 +1028,6 @@ impl Partition {
         let mut out = PartitionResult {
             thread,
             revision: None,
-            root: None,
             invalid: None,
             node_failure: None,
             events: 0,
@@ -1049,7 +1040,6 @@ impl Partition {
             samples: Vec::new(),
             transaction: Duration::ZERO,
             instances: 0,
-            end_block: Duration::ZERO,
             log: Vec::new(),
         };
         let (log_sender, log_receiver) = mpsc::channel();
@@ -1065,7 +1055,6 @@ impl Partition {
             // The time a read is made at: it decides which rows of the
             // table of failed events are erased.
             block.current.borrow_mut().header.time = shared.time;
-            block.index_root_service.set(shared.root_service);
             // `getSequence` here: this block's time, and as root the number of
             // the thread's `events` database (1..: 0 is the main state)
             block.sequence_root.set(Some((
@@ -1118,8 +1107,6 @@ impl Partition {
                     ));
                 }
                 {
-                    block.index_cannot_fail.set(cannot_fail);
-                    let root_before = block.index_root.get();
                     let sequence_before = block.sequence_count.get();
                     let tc = match running.get(&request.service) {
                         Some(tc) => tc.clone(),
@@ -1230,7 +1217,6 @@ impl Partition {
                             running.remove(&request.service);
                             drop(tc);
                             out.parts.drop += dropping.elapsed();
-                            block.index_root.set(root_before);
                             block.sequence_count.set(sequence_before);
                             out.failed += 1;
                             if cannot_fail {
@@ -1274,65 +1260,8 @@ impl Partition {
                 out.busy += began.elapsed();
             }
             let began = Instant::now();
-            // The end of the block for the chain's root service: after
-            // the thread's last event, in every block, whether or not the
-            // block had an event for it. Not an event: it has no number,
-            // counts against no limit, is in no record, and no gas is
-            // counted. What it writes is kept if it returns; if it does
-            // not (a trap, an abort: the same on every node), its writes
-            // are undone, the root is what the service last reported
-            // before it in this block, and the node says so.
-            if let (true, Some(service)) = (thread == CANNOT_FAIL_THREAD, shared.root_service) {
-                block.index_cannot_fail.set(true);
-                let root_before = block.index_root.get();
-                let sequence_before = block.sequence_count.get();
-                let tc = match running.get(&service) {
-                    Some(tc) => tc.clone(),
-                    None => {
-                        out.instances += 1;
-                        let tc = TransactionContext::new(
-                            &block,
-                            Rc::new(SignedTransaction::default()),
-                            DbMode::index(thread as u8),
-                        );
-                        running.insert(service, tc.clone());
-                        tc
-                    }
-                };
-                tc.sequence_taken.set(0);
-                let result = (|| -> Result<()> {
-                    let session = block.db.start_write(writer.clone())?;
-                    let action = Action {
-                        sender: AccountNumber::default(),
-                        service,
-                        method: psibase::end_block_method(),
-                        rawData: psio::to_pssz(&psibase::EndBlockArgs {
-                            blockNum: shared.block_num,
-                            blockTime: shared.time,
-                        }),
-                    };
-                    tc.exec_again(u64::MAX, action)?;
-                    session.commit()?;
-                    Ok(())
-                })();
-                match result {
-                    Ok(()) => wrote = true,
-                    Err(e) if is_node_failure(&e) => return Err(e),
-                    Err(e) => {
-                        running.remove(&service);
-                        drop(tc);
-                        block.index_root.set(root_before);
-                        block.sequence_count.set(sequence_before);
-                        log::error!(target: "psinode",
-                            "Block {}: the end of the block failed in root service {service}: {e}",
-                            shared.block_num);
-                    }
-                }
-                out.end_block = began.elapsed();
-            }
             // The block's instances end with the block.
             running.clear();
-            out.root = block.index_root.get();
             wrote |= remove_erased(&block, &writer, db, shared.time, rows_added)?;
             if wrote {
                 out.revision = Some(block.db.get_modified_revision()?);
@@ -1386,7 +1315,6 @@ impl Partition {
         PartitionResult {
             thread: 0,
             revision,
-            root: None,
             invalid: None,
             node_failure: None,
             events: log.shared.mark.load(Ordering::Acquire) as u32,
@@ -1401,7 +1329,6 @@ impl Partition {
             samples: Vec::new(),
             transaction: Duration::ZERO,
             instances: 1,
-            end_block: Duration::ZERO,
             log: Vec::new(),
         }
     }
@@ -1469,10 +1396,6 @@ pub struct IndexStats {
     /// Time the index threads spent opening and committing the database
     /// transaction of each event (part of `busy_ns`).
     pub transaction_ns: u64,
-    /// Calls of the root service's `endBlock`, and their time (part of
-    /// `busy_ns`).
-    pub end_blocks: u64,
-    pub end_block_ns: u64,
 }
 
 /// What a node shows of its index threads (`/native/admin/perf`). Written
@@ -1521,7 +1444,7 @@ impl IndexPerf {
             .collect();
         let st = &self.stats;
         format!(
-            "{{\"blocks\":{},\"blocksWithWork\":{},\"joinNs\":{},\"joinMaxNs\":{},\"busyNs\":{},\"requests\":{},\"historyEvents\":{},\"failed\":{},\"gasUsed\":{},\"endBlocks\":{},\"endBlockNs\":{},\"postponed\":{},\"backlogHighNs\":[{}],\"trialsRemembered\":{trials},\"services\":[{}]}}",
+            "{{\"blocks\":{},\"blocksWithWork\":{},\"joinNs\":{},\"joinMaxNs\":{},\"busyNs\":{},\"requests\":{},\"historyEvents\":{},\"failed\":{},\"gasUsed\":{},\"postponed\":{},\"backlogHighNs\":[{}],\"trialsRemembered\":{trials},\"services\":[{}]}}",
             st.blocks,
             st.blocks_with_work,
             st.join_ns,
@@ -1531,8 +1454,6 @@ impl IndexPerf {
             st.history_events,
             st.failed,
             st.gas_used,
-            st.end_blocks,
-            st.end_block_ns,
             self.postponed,
             self.backlog_high_ns.iter().map(u64::to_string).collect::<Vec<_>>().join(","),
             services.join(","),
@@ -1703,8 +1624,6 @@ impl IndexThreads {
             storage_fails_at: None,
             store_full_at: None,
             begin_fails: false,
-            // (the end of a block is no part of a transaction's trial)
-            root_service: None,
         };
         let make: &dyn Fn(bool) -> Result<SystemContext> = match &self.spawn {
             Spawn::Threads(make) => &**make,
@@ -1826,11 +1745,6 @@ pub struct Joined {
     /// For each thread, the state holding its `events` database, if the
     /// thread stored something.
     pub revisions: [Option<ConstRevisionPtr>; NUM_INDEX_THREADS],
-    /// The header's `eventMerkleRoot`, on a chain that names a root
-    /// service: the last root the service reported in the block, or zero.
-    /// `None` on a chain without one (the header's root is not the index
-    /// threads').
-    pub root: Option<Checksum256>,
     /// The record of failed events for the block, if it has index
     /// requests (a producer's; a node that follows has the block's own).
     pub record: Option<Vec<u8>>,
@@ -1873,7 +1787,6 @@ impl BlockIndex {
         time: BlockTime,
         base: ConstRevisionPtr,
         producing: bool,
-        root_service: Option<AccountNumber>,
     ) -> BlockIndex {
         BlockIndex {
             threads: threads.clone(),
@@ -1888,7 +1801,6 @@ impl BlockIndex {
                 storage_fails_at: threads.storage_fails_at.get(),
                 store_full_at: threads.store_full_at.get(),
                 begin_fails: threads.begin_fails.get(),
-                root_service,
             }),
             requests: std::array::from_fn(|_| None),
             history: None,
@@ -2061,16 +1973,8 @@ impl BlockIndex {
         let began = Instant::now();
         let mut results = Vec::new();
         let mut waiting = Vec::new();
-        // The root service's end of the block is thread 1's work in
-        // every block, with or without an event.
-        let ends_block = self.shared.root_service.is_some();
-        // What a thread does in a block with no event for it: the root
-        // service's end of the block (thread 1), and the block's removals
-        // from its table of failed events.
-        let mut works = removes;
-        works[CANNOT_FAIL_THREAD] |= ends_block;
         for thread in 1..NUM_INDEX_THREADS {
-            if works[thread] {
+            if removes[thread] {
                 self.requests[thread].get_or_insert_with(Stream::new);
             }
         }
@@ -2081,7 +1985,7 @@ impl BlockIndex {
             stream.writer.close();
             match stream.result.take() {
                 Some(result) => waiting.push((thread, result)),
-                None if stream.writer.published() != 0 || works[thread] => {
+                None if stream.writer.published() != 0 || removes[thread] => {
                     match &self.threads.spawn {
                         // On this thread, now
                         Spawn::Inline(make) => {
@@ -2093,7 +1997,7 @@ impl BlockIndex {
                             ))
                         }
                         // (the thread had no event of the block: it is
-                        // given the block now, for its end)
+                        // given the block now, for its removals)
                         Spawn::Threads(_) if stream.writer.published() == 0 => {
                             let (done, result) = mpsc::channel();
                             self.threads.send(
@@ -2131,7 +2035,6 @@ impl BlockIndex {
 
         let mut joined = Joined {
             revisions: std::array::from_fn(|_| None),
-            root: None,
             record: None,
             logs: Vec::new(),
             waited,
@@ -2160,13 +2063,6 @@ impl BlockIndex {
             stats.max_queued = stats.max_queued.max(result.queued);
             stats.max_queued_events = stats.max_queued_events.max(result.queued_events);
             stats.transaction_ns += result.transaction.as_nanos() as u64;
-            if self.shared.root_service.is_some()
-                && result.thread == CANNOT_FAIL_THREAD
-                && !(history && result.thread == 0)
-            {
-                stats.end_blocks += 1;
-                stats.end_block_ns += result.end_block.as_nanos() as u64;
-            }
             if !(history && result.thread == 0) {
                 stats.instances += u64::from(result.instances);
             }
@@ -2185,9 +2081,6 @@ impl BlockIndex {
                 self.threads.stats.set(stats);
                 self.threads.publish_perf();
                 return Err(Error::msg(invalid));
-            }
-            if result.thread == CANNOT_FAIL_THREAD && !(history && result.thread == 0) {
-                joined.root = result.root;
             }
             joined.revisions[result.thread] = result.revision;
             joined.logs.extend(result.log);
@@ -2215,12 +2108,6 @@ impl BlockIndex {
                 self.shared.block_num, block.events, block.failed, block.gas_used, block.ns / 1000,
                 all.ns_per_gas().unwrap_or(0.0), all.mean_ns() / 1e3, all.deviation_ns() / 1e3);
         }
-        // On a chain with a root service the header always has a root:
-        // zero when the service reported none in the block.
-        joined.root = self
-            .shared
-            .root_service
-            .map(|_| joined.root.unwrap_or([0u8; 32].into()));
         if count != 0 && self.shared.producing {
             // Every thread's mark is at the block's last event: the bits
             // are final.

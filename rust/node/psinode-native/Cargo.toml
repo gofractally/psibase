@@ -49,6 +49,7 @@ testing = []
 # The node's JSON answer to a failed run of serve (error.rs)
 serde_json = "1.0"
 psibase = { path = "../../psibase" }
+psibase_provable = { path = "../../psibase_provable" }
 psio = { path = "../../../external/psio/rust/psio" }
 psinode-storage = { path = "../psinode-storage" }
 # The host function `vault` (psinode/VAULT.md)

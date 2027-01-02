@@ -1,5 +1,11 @@
 # Deployment directory
 
+**Replaced by [provable state](provable-state.md)**, but for section 3 (the two rows), which
+stands. The header has no `deploymentRoot`, native table 33 holds other rows, and the tree, the
+leaf's hash, the proof and its address described below are gone. The leaf's bytes (4.1 to 4.3)
+are as they were; they are the value of a leaf of the state tree. The rest is kept for how it
+was decided.
+
 Every block header carries `deploymentRoot`, 32 bytes: the root of a tree with one leaf for
 each account that has deployed something. A leaf is made from two rows the node holds for the
 account: its code row (its program) and its row of code entries (what else it has published;

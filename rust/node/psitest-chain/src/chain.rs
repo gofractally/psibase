@@ -584,8 +584,7 @@ impl TestChain {
         // thread, when a block is finished. An index service gets its
         // thread's `events` database for its standard database, runs
         // under the gas its request stated, and a failed event is in the
-        // block's record and in the table of failed events; the root
-        // service ends every block and gives the header its root
+        // block's record and in the table of failed events
         // (psinode-native/INDEX-THREADS.md). `Spawn::Inline` is what a
         // node runs with PSINODE_INDEX_THREADS=inline; the blocks and
         // the databases are the same as with threads. (The history

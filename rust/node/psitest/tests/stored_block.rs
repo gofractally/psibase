@@ -251,18 +251,9 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
         "{stderr}"
     );
 
-    // The first block's header has five places after its fixed members:
-    // the last is that of deploymentRoot, which every header a node takes
-    // has, and its 32 bytes are the header's last. The row with other
-    // bytes where its header is:
+    // The row with other bytes where the first block's header is:
     let header = psibase::stored_header_bytes(&rows[0]).unwrap().to_vec();
     let fixed = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
-    assert_eq!(fixed, 152 + 4 * 5, "the places of the first block's header");
-    assert!(psibase::from_stored(&rows[0])
-        .unwrap()
-        .header
-        .deploymentRoot
-        .is_some());
     let row_with = |other: &[u8]| -> Vec<u8> {
         let mut row = vec![1u8];
         row.extend_from_slice(&(other.len() as u32).to_le_bytes());
@@ -271,11 +262,9 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
         row
     };
 
-    // A malformed header (not L3): without the 32 bytes of the root the
-    // fifth place holds nothing, and a member that is absent at the end
-    // has no place, so no reader takes these bytes as a header (as
-    // `fourPlacesFourthEmpty` of the vectors, one member later).
-    let malformed = header[..header.len() - 32].to_vec();
+    // A malformed header (not L3): cut short inside its fixed members, so
+    // no reader takes these bytes as a header.
+    let malformed = header[..4 + 120].to_vec();
     assert!(
         psio::from_pssz::<psibase::BlockHeader>(&malformed).is_err(),
         "no reader takes it"
@@ -287,18 +276,28 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
         "{stderr}"
     );
 
-    // L3: one more place that holds nothing, a sixth, which no node knows
-    // (`sixthEmptyAfterDeploymentRoot` of the vectors is the form). A
-    // reader that skips reads it as the first block's header; it is not
-    // exactly that header's packing, and the row is refused.
-    let mut not_exact = ((fixed + 4) as u32).to_le_bytes().to_vec();
+    // L3: places up to a fifth, which no node knows; each holds nothing
+    // (`fivePlacesLastTwoEmpty` of the vectors is the form), but that of
+    // `authCode`, whose absence has the byte 00 where a place comes after
+    // it. A reader that skips reads it as the first block's header; it is
+    // not exactly that header's packing, and the row is refused.
+    let places = (fixed - 152) / 4;
+    let more = 4 * (5 - places);
+    let mut not_exact = ((fixed + more) as u32).to_le_bytes().to_vec();
     not_exact.extend_from_slice(&header[4..4 + 152]);
     for at in (4 + 152..4 + fixed).step_by(4) {
-        let n = u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) + 4;
+        let n = u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) + more as u32;
         not_exact.extend_from_slice(&n.to_le_bytes());
     }
-    not_exact.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    let mut end = header.len() - 4 + more;
+    for place in places..5 {
+        not_exact.extend_from_slice(&(end as u32).to_le_bytes());
+        end += usize::from(place == 1);
+    }
     not_exact.extend_from_slice(&header[4 + fixed..]);
+    if places <= 1 {
+        not_exact.push(0);
+    }
     let read: psibase::BlockHeader =
         psio::from_pssz(&not_exact).expect("a reader that skips reads it");
     assert_eq!(psio::to_pssz(&read), header, "as the first block's header");

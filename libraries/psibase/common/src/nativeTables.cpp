@@ -336,4 +336,22 @@ namespace psibase
    {
       return recentBlockKey(slot);
    }
+
+   auto eventRootKey() -> KeyPrefixType
+   {
+      return std::tuple{eventRootTable, nativeTablePrimaryIndex};
+   }
+   auto EventRootRow::key() const -> KeyPrefixType
+   {
+      return eventRootKey();
+   }
+
+   auto provenRootsKey() -> KeyPrefixType
+   {
+      return std::tuple{eventRootTable, std::uint8_t{1}};
+   }
+   auto ProvenRootsRow::key() const -> KeyPrefixType
+   {
+      return provenRootsKey();
+   }
 }  // namespace psibase

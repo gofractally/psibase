@@ -9368,8 +9368,7 @@ TEST_CASE(
 // transaction that is settled hands it on with its settlement
 // (`endTransaction`, in the system's bytes) and takes the row away. What a
 // transaction stores after the last reading its billing service was told
-// (the save of the event tree's root) is kept in the same row, for the
-// same end. The row is there only
+// (what its end stored) is kept in the same row, for the same end. The row is there only
 // while a billing service is named and only where a start stored
 // something net; it goes, told to nobody, when another service is named
 // or none is.

@@ -16931,75 +16931,6 @@ fn what_an_end_stores_is_handed_to_the_next_end_and_to_nobody_twice() {
     assert_eq!(start_bytes(&chain), None);
 }
 
-// THE SAVE OF THE EVENT TREE IS LAST, AND WHAT IS STORED AFTER THE LAST
-// READING IS TOLD WITH THE NEXT END. Where an event indexer is set,
-// Transact has it save the root of the block's tree of proven events
-// after a transaction. It does so AFTER the end and after everything of
-// the billing service: a billing service may emit a proven event while it
-// settles, and no code of one runs once the root is saved (an event
-// emitted then would be refused). What the save stores is therefore after
-// the last reading the billing service was told. It is not lost: Transact
-// keeps it in its row (table 8) and hands it on with the next end, as it
-// does what a block's start stored.
-//
-// The indexer here is a stand-in ([`keeps_a_tree`]) that does what the
-// event service's tree row does in a transaction that emitted a proven
-// event: its save makes the row, or makes it longer. In a transaction
-// that emitted none its save stores nothing (the save of a block's start
-// is one of those: the root is saved at the end of the node's own
-// transaction too). A billing service that counts what the chain holds
-// from what it is told is told of the row with the end after the one
-// that made it, to the byte, and once.
-// FAULTS this fails from: the root saved before the end (the order of
-// before: an event a settlement emits is then not under the root); a call
-// to the billing service after the save; what the save stored dropped, so
-// that the service is never told of the row and its count is short by it;
-// the row told with the end of the transaction that made it and again
-// with the next; a row of table 8 written where nothing was stored.
-
-/// The key of the row [`keeps_a_tree`] stores, below the service's own.
-const TREE_KEY: &str = "tree";
-
-/// AN EVENT INDEXER THAT KEEPS A ROW, as the event service keeps the tree
-/// of a block's proven events. Called `emit` in a transaction, its save
-/// in that transaction (`saveMerkle`) leaves a row of 100 bytes under
-/// [`TREE_KEY`] (through the handle a service starts with); called
-/// `emitMore`, one of 200 bytes. In a transaction in which it was called
-/// neither, its save stores nothing. Every save answers 32 bytes, a root.
-/// Any other call does nothing.
-fn keeps_a_tree() -> Vec<u8> {
-    let number = |method: &str| MethodNumber::from(method).value as i64;
-    wat::parse_str(format!(
-        r#"(module
-  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
-  (import "env" "setRetval" (func $setRetval (param i32 i32)))
-  (memory (export "memory") 1)
-  (data (i32.const 16) "{TREE_KEY}")
-  ;; the size of the row after this transaction's save (0: nothing was
-  ;; emitted in it, and its save stores nothing)
-  (global $size (mut i32) (i32.const 0))
-  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
-  (func (export "called")
-    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
-    (if (i64.eq (local.get $method) (i64.const {emit}))
-      (then (global.set $size (i32.const 100))))
-    (if (i64.eq (local.get $method) (i64.const {emit_more}))
-      (then (global.set $size (i32.const 200))))
-    (if (i64.eq (local.get $method) (i64.const {save}))
-      (then
-        (if (global.get $size)
-          (then
-            (drop (call $kvPut (i32.const 0) (i32.const 16) (i32.const {key_size})
-              (i32.const 256) (global.get $size) (i32.const 0)))))
-        (call $setRetval (i32.const 512) (i32.const 32))))))"#,
-        emit = number("emit"),
-        emit_more = number("emitMore"),
-        save = number("saveMerkle"),
-        key_size = TREE_KEY.len(),
-    ))
-    .unwrap()
-}
-
 /// The services a transaction's trace holds a call of, each call in the
 /// order it was made: who was called, and by which method.
 fn every_call(trace: &psibase::TransactionTrace) -> Vec<(AccountNumber, MethodNumber)> {
@@ -17018,31 +16949,23 @@ fn every_call(trace: &psibase::TransactionTrace) -> Vec<(AccountNumber, MethodNu
     out
 }
 
+// AN EVENT INDEXER IS ASKED NOTHING BY A TRANSACTION. The root of the
+// proven events is the node's own count of what `merkleEvent` was called
+// with; Transact saves none and writes nothing into the status row. So a
+// chain with an indexer set makes the same calls in a transaction as one
+// without. (What an end stores is told with the next end: shown by
+// `what_an_end_stores_is_handed_to_the_next_end_and_to_nobody_twice`.)
+// FAULT this fails from: the save of a root at the end of a transaction
+// or of a block's start, which the node refuses, so that no block could
+// be made. (An indexer is still told that a block starts.)
 #[test]
-fn the_save_of_the_event_tree_is_last_and_what_it_stores_is_told_with_the_next_end() {
+fn a_transaction_asks_the_event_indexer_nothing() {
     let more = vec![
         ("biller", 0, takes_every_call()),
-        ("indexer", 0, keeps_a_tree()),
+        ("indexer", 0, takes_every_call()),
     ];
-    let mut chain = chain_with_billers_and_transact_on(
-        "billing-save-last",
-        more,
-        Some("biller"),
-        Some("auth-any"),
-    );
-    // (to a time at which the records of the boot's transactions have
-    // expired, and two transactions, which remove them: no record expires
-    // in the blocks below)
-    let bc = chain.block_at(100);
-    bc.call_start_block().unwrap();
-    chain.finish(bc);
-    settled_in_a_block(&mut chain, "biller");
-    settled_in_a_block(&mut chain, "biller");
-    // A TRANSACTION'S OWN, where nothing is saved: the same each time
-    let (own, _) = settled_in_a_block(&mut chain, "biller");
-    assert_eq!(settled_in_a_block(&mut chain, "biller").0, own);
-    assert_eq!(start_bytes(&chain), None);
-
+    let mut chain = chain_with_billers("billing-indexer-not-asked", more, Some("biller"));
+    let (_, before) = a_block_and_a_transaction_expiring(&mut chain, 10);
     assert_eq!(
         chain.call_started(
             "transact",
@@ -17052,105 +16975,114 @@ fn the_save_of_the_event_tree_is_last_and_what_it_stores_is_told_with_the_next_e
         ),
         Ok(Vec::new())
     );
-    let tree = [psio::to_key(&account("indexer")), TREE_KEY.into()].concat();
-    let counts = |size: u64| psibase::storage_cost(tree.len() as u64, size) as i128;
-    // One block, its start and one transaction of alice's, which calls
-    // the indexer by this method: the transaction's trace. No billing
-    // service is called at the block's start.
-    let emits = |chain: &mut Chain, method: &str| -> psibase::TransactionTrace {
-        let bc = chain.block();
-        let start = bc.call_start_block().unwrap();
-        assert_eq!(calls_of(&start, "biller"), Vec::new(), "at a block's start");
-        let emit = action("alice", "indexer", method, Vec::new());
-        let (trace, result) =
-            bc.push_transaction(signed(tapos_of(chain, 10), vec![emit]), true, true);
-        result
-            .map_err(|e| e.what())
-            .expect("the transaction is applied");
-        chain.finish(bc);
-        trace
-    };
-    // What the one end of a transaction told `biller` of the system's
-    // bytes, added less removed
-    let told = |trace: &psibase::TransactionTrace| {
-        let system = ends_of(trace, "biller").remove(0).systemStored;
-        system.objectiveAdded as i128 - system.objectiveRemoved as i128
-    };
-    // The save is the last thing of a transaction. (It is two calls: the
-    // indexer is asked for the root, and Transact opens the node's own
-    // tables to write it into the status row.)
-    let save_is_last = |trace: &psibase::TransactionTrace| {
-        let calls = every_call(trace);
-        assert_eq!(
-            calls[calls.len() - 2..],
-            [
-                (account("indexer"), MethodNumber::from("saveMerkle")),
-                (account("db"), MethodNumber::from("open")),
-            ],
-            "the save is last: {calls:?}"
-        );
-        assert_eq!(calls_of(trace, "biller"), two_calls());
-    };
-
-    // A SAVE THAT STORES NOTHING: a transaction's own is told, as before
-    // an indexer was set, and no row is kept.
-    let (_, trace) = a_block_and_a_transaction_expiring(&mut chain, 10);
-    save_is_last(&trace);
-    assert_eq!(told(&trace), own, "a save that stores nothing");
-    assert_eq!(row_size(&chain, &tree), None);
-    assert_eq!(start_bytes(&chain), None, "nothing stored, no row");
-
-    // THE FIRST SAVE THAT STORES. The save is after the end, and nothing
-    // of the billing service follows it; the end was told nothing of the
-    // tree's row, which the save made after it; and Transact keeps the
-    // row's bytes.
-    let trace = emits(&mut chain, "emit");
-    save_is_last(&trace);
-    assert_eq!(told(&trace), own, "the save is after the last reading");
-    assert_eq!(row_size(&chain, &tree), Some(100));
-    let (row, _, _) = start_bytes(&chain).expect("kept for the next end");
-    let own_row = psibase::storage_cost(start_bytes_key().len() as u64, row.len() as u64) as i128;
-    assert_eq!(start_bytes_net(&chain), counts(100) + own_row);
-
-    // THE NEXT END IS TOLD OF IT, to the byte, and nothing is kept on.
-    let (_, trace) = a_block_and_a_transaction_expiring(&mut chain, 10);
-    save_is_last(&trace);
-    assert_eq!(told(&trace), own + counts(100), "told with the next end");
-    assert_eq!(start_bytes(&chain), None, "told once");
-
-    // (on again to a time at which every record so far has expired. A
-    // transaction removes some of them, and is told of that; the first
-    // that finds none left is told a transaction's own again, and nothing
-    // of the tree's row a second time. None expires below.)
-    let bc = chain.block_at(200);
-    bc.call_start_block().unwrap();
-    chain.finish(bc);
-    let mut removing = 0;
-    while settled_in_a_block(&mut chain, "biller").0 != own {
-        removing += 1;
-        assert!(removing < 8, "the expired records are removed");
-    }
-    assert_eq!(start_bytes(&chain), None);
-
-    // A SAVE THAT MAKES THE ROW LONGER: what it added is kept. A block
-    // with no transaction tells nobody, and the row waits; the end after
-    // it is told.
-    let trace = emits(&mut chain, "emitMore");
-    assert_eq!(told(&trace), own, "the save is after the last reading");
-    assert_eq!(row_size(&chain, &tree), Some(200));
-    let longer = counts(200) - counts(100);
-    assert!(longer > 0);
-    assert_eq!(start_bytes_net(&chain), longer + own_row);
     let start = a_block_of_its_start_alone(&mut chain);
-    assert_eq!(calls_of(&start, "biller"), Vec::new());
-    assert_eq!(start_bytes_net(&chain), longer + own_row, "it waits");
-    assert_eq!(
-        settled_in_a_block(&mut chain, "biller").0,
-        own + longer,
-        "told with the next end"
-    );
-    assert_eq!(start_bytes(&chain), None, "told once");
-    assert_eq!(row_size(&chain, &tree), Some(200));
+    let told = vec![MethodNumber::from("startBlock")];
+    assert_eq!(calls_of(&start, "indexer"), told, "a block's start");
+    let (_, after) = a_block_and_a_transaction_expiring(&mut chain, 10);
+    assert_eq!(calls_of(&after, "indexer"), Vec::new(), "a transaction");
+    assert_eq!(every_call(&after), every_call(&before));
+}
+
+/// A service that makes a new key provable (`merkleSet`) whenever it is
+/// called, whatever the method. The key is a number of `getSequence`, which
+/// no other call is given.
+fn makes_a_key_provable() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "getSequence" (func $sequence (result i64)))
+  (import "env" "merkleSet" (func $set (param i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (i64.store (i32.const 0) (call $sequence))
+    (call $set (i32.const 0) (i32.const 8) (i32.const 0) (i32.const 8))))"#,
+    )
+    .unwrap()
+}
+
+/// A billing service that takes being named and refuses, by a trap, every
+/// call after it: each transaction's start and end.
+fn refuses_every_transaction() -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (if (i64.ne (local.get 2) (i64.const {named})) (then (unreachable)))))"#,
+        named = MethodNumber::from("startBilling").value as i64,
+    ))
+    .unwrap()
+}
+
+/// How many paths the state at the head commits to.
+fn provable_keys(chain: &Chain) -> usize {
+    let bc = chain.block();
+    let mut key = Vec::new();
+    let mut count = 0;
+    while let Some(row) = bc
+        .db
+        .kv_greater_equal_raw(DbId::MerkleRows, &key, 0)
+        .unwrap()
+    {
+        key = row.key.to_vec();
+        key.push(0);
+        count += 1;
+    }
+    count
+}
+
+// NO BILLING SERVICE CAN STOP A BLOCK'S START, not by what the start stores
+// either. The event indexer, which a block's start calls, makes a key
+// provable there, and that is counted as storage (216 bytes). The billing
+// service that is named refuses every transaction. Every transaction
+// fails, one that calls the same service among them, and leaves no key; the
+// blocks go on, each with its one key more. The bytes are not lost: Transact
+// keeps them for the next end (`start_bytes`).
+// (That the transaction fails by the billing service and not by the call is
+// shown first, with a billing service that takes every call.)
+// FAULTS this fails from: a billing service called at a block's start; a
+// key that the node, or Transact, refuses there for what it costs; the
+// 216 bytes not counted at a block's start.
+#[test]
+fn a_blocks_start_makes_a_key_provable_though_the_billing_service_refuses_all() {
+    let more = vec![
+        ("biller", 0, takes_every_call()),
+        ("refuser", 0, refuses_every_transaction()),
+        ("indexer", 0, makes_a_key_provable()),
+    ];
+    let mut chain = chain_with_billers("billing-start-not-refused", more, Some("biller"));
+    let as_transact = |chain: &mut Chain, method: &str, service: &str| {
+        let args = psio::to_pssz(&(account(service),));
+        let done = chain.call_started("transact", "transact", method, args);
+        assert_eq!(done, Ok(Vec::new()), "{method}");
+    };
+    // A block of its start and one transaction, which calls `indexer`:
+    // what the transaction failed with, and the keys each of the two left.
+    let a_block = |chain: &mut Chain| {
+        let before = provable_keys(chain);
+        let bc = chain.block();
+        bc.call_start_block().expect("a block starts");
+        let asks = action("alice", "indexer", "any", Vec::new());
+        let (_, result) = bc.push_transaction(signed(tapos_of(chain, 10), vec![asks]), true, true);
+        chain.finish(bc);
+        (
+            result.err().map(|e| e.what()),
+            provable_keys(chain) - before,
+        )
+    };
+    assert_eq!(a_block(&mut chain), (None, 1), "no indexer is named yet");
+    as_transact(&mut chain, "regEvIdx", "indexer");
+    assert_eq!(a_block(&mut chain), (None, 2), "the start's and alice's");
+
+    as_transact(&mut chain, "setBillingService", "refuser");
+    for block in 0..3 {
+        let stored = start_bytes_net(&chain);
+        let (failed, keys) = a_block(&mut chain);
+        assert!(failed.is_some(), "block {block}: a transaction was taken");
+        assert_eq!(keys, 1, "block {block}: the start's alone");
+        let stored = start_bytes_net(&chain) - stored;
+        assert!(stored >= 216, "block {block}: {stored} bytes kept");
+    }
 }
 
 // THE END NAMES THE SERVICES THAT RAN (gofractally/psibase#3275;

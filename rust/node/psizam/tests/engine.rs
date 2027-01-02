@@ -157,23 +157,27 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    // (33 and 9, the two lists of `doc/consensus/host-api.json` in its
+    // (36 and 9, the two lists of `doc/consensus/host-api.json` in its
     // order: the chain's end with `sha256`, the three of index requests,
     // `getSequence` and `getCalledServices`; the node-local ones end with
     // `vault`)
-    assert_eq!(imports.len(), 42);
-    assert_eq!(imports.iter().filter(|i| !i.local).count(), 33);
+    assert_eq!(imports.len(), 45);
+    assert_eq!(imports.iter().filter(|i| !i.local).count(), 36);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
     assert_eq!(names[18], "kvGetStorageUsage");
-    assert_eq!(names[26], "emitEvent");
-    assert_eq!(names[27], "sha256");
-    assert_eq!(names[30], "indexGasStated");
-    assert_eq!(names[31], "getSequence");
-    assert_eq!(names[32], "getCalledServices");
-    assert_eq!(names[33], "fileAppend");
-    assert_eq!(names[40], "eventsWait");
-    assert_eq!(names[41], "vault");
+    assert_eq!(
+        names[19..23],
+        ["merkleSet", "merkleEvent", "merkleCount", "merkleProve"]
+    );
+    assert_eq!(names[30], "emitEvent");
+    assert_eq!(names[31], "sha256");
+    assert_eq!(names[33], "indexGasStated");
+    assert_eq!(names[34], "getSequence");
+    assert_eq!(names[35], "getCalledServices");
+    assert_eq!(names[36], "fileAppend");
+    assert_eq!(names[43], "eventsWait");
+    assert_eq!(names[44], "vault");
     let call = imports.iter().find(|i| i.name == "call").unwrap();
     assert_eq!(
         (call.params, call.results),
@@ -767,7 +771,10 @@ impl Host for Typed {
         events_wait(region: Span, consumed: u32) -> u32;
         vault(request: Span) -> u32;
         index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
-        index_set_root(root: Span) -> ();
+        merkle_set(key: Span, value: u32, value_len: u32) -> ();
+        merkle_event(emitter: u64, key: Span, value: Span) -> u32;
+        merkle_count() -> u32;
+        merkle_prove(key: Span, value: u32, value_len: u32, dest: u32, dest_size: i32) -> i64;
         index_gas_stated() -> u64;
         get_sequence() -> u64;
         get_called_services(dest: u32, dest_size: i32) -> i64;
