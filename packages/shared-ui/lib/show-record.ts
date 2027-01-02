@@ -31,9 +31,10 @@ const Show = record("Show", { root: u64, items: list(ShowItem) });
 
 /**
  * One stored action of a show. `ticket`: the number the call that shows it
- * is entered under; the broker's own, never used twice. `app`: the NUMBER of
- * the account of the app the action belongs to. `says`: that app's plugin
- * has the method by which an app says what a stored action is.
+ * is entered under; the broker's own, given once in one host's run. Every
+ * host numbers its tickets from 1, so a ticket's number is one host's. `app`:
+ * the NUMBER of the account of the app the action belongs to. `says`: that
+ * app's plugin has the method by which an app says what a stored action is.
  */
 export type ShowItem = { ticket: bigint; app: bigint; says: boolean };
 /**

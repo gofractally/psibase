@@ -551,7 +551,7 @@ const changes =
         );
     };
 
-/** The same four, and the page that asked shows them again without the first while the keyboard is in the first one's page: another row's button stands at that page's place. */
+/** The same four, and the page that asked shows them again without the first while the keyboard is in the first one's page: another row's button stands at that page's place. (The three that stay keep their tickets: that is the dummy page's own, and one host's broker gives every show new ones.) */
 const fewer = async ({ page, check, press, row, inFrame, picture }) => {
     // ---- row 1 open, and the keyboard in its owner's page: where its own press left it, or brought there by the key ----
     if (!(await row(1, "row 1"))) return;

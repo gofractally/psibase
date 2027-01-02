@@ -104,8 +104,9 @@ export type RowRead = { ticket: bigint; app: string; says: boolean };
  * CODE DOES NOT FIT ITS NUMBER HAS A NUMBER THAT SPELLS NONE TOO: it is an account's all the same, not yet asked of
  * the accounts service, and its row says that Home cannot name the account.
  * UNDEFINED: THE RECORD IS NOT THE BROKER'S AND IS DROPPED WHOLE: it holds more rows than `MOST_ROWS`, or a number
- * that is no ticket (the record's own rule, `ticketOf`: a ticket is from 1 on), or one ticket twice (a ticket is the
- * broker's own and never used twice; a row is known by it).
+ * that is no ticket (the record's own rule, `ticketOf`: a ticket is from 1 on), or one ticket twice (a broker gives
+ * a number once in its host's run, so no record of its holds one twice; among the rows of one show a row is known by
+ * it).
  */
 export const rowsRead = (show: Pick<Show, "items">): RowRead[] | undefined => {
     if (show.items.length > MOST_ROWS || show.items.some((item) => ticketOf(item.ticket.toString(10)) === undefined)) return undefined;
@@ -367,20 +368,31 @@ export const elementOf = (row: RowPicture): string => `${row.ticket}:${row.app}:
  * press would open the page of the same stored action again.
  * WHY THE TWO DIFFER. Space and Enter press the button that holds the keyboard, and a press of a row's button opens
  * that row's page where the row is closed and Home may frame its owner at the press, and closes the row where it is
- * open (`rowPressed`). AT ONE HAND-OVER the keyboard therefore goes from the page of one stored action to that
- * action's own row's button, or to no row: not to the row of another stored action, where the next Space or Enter
- * could open a page nobody asked for. A button hands it on BY ITS PLACE, and to no row before that place. To the
- * button at that place: the keyboard stays at the place where it was. Else to the next row that is a button: that
- * is where the key that goes from one control to the next would take it from that place, within these rows.
+ * open (`rowPressed`). AT ONE HAND-OVER the keyboard therefore goes from an owner's page to the button of the row
+ * that has that page's ticket, where it stands at that place, or to no row. WITHIN ONE HOST'S SHOWS that row is the
+ * page's own stored action's, a number being given once in a host's run: the keyboard does not go to the row of
+ * another stored action, where the next Space or Enter could open a page nobody asked for. A button hands it on BY
+ * ITS PLACE, and to no row before that place. To the button at that place: the keyboard stays at the place where it
+ * was. Else to the next row that is a button: that is where the key that goes from one control to the next would
+ * take it from that place, within these rows.
  * A LIMIT: A BUTTON THAT TOOK THE KEYBOARD FROM ITS ROW'S PAGE IS A BUTTON LIKE ANY OTHER at the next draw that
  * takes it away: it hands the keyboard on by its place. So two draws between which the person moves the keyboard
  * nowhere (one takes the page while its row stays a button at its place; the next is a show without that stored
  * action) can bring the keyboard to the button of another stored action's row, which the next Space or Enter then
  * presses.
- * WHY THE TICKET says which row it is: a row is known by its ticket (`rowsRead`: no ticket is in a record twice, and
- * `rowPressed` finds a row by it), and an owner's page is started for one ticket (`showPath`). `elementOf`'s word is
- * not what is compared: it says which ELEMENT a row is, and the same row is another element where its kind is
- * another.
+ * A LIMIT: THE RULE COMPARES A TICKET'S NUMBER ALONE, AND A NUMBER IS ONE HOST'S. A broker gives a number once in
+ * its host's run and every host numbers its tickets from 1; a show as this rule is handed it holds no host's number
+ * (`ShowCame`, `Shown`, `ShowFrame`). So where another host's show is drawn over the rows of the host before it, the
+ * row at that place can have the number of the page that held the keyboard and be another stored action's: the
+ * keyboard can come to rest on the button of another stored action's row. It is to be settled before Home's page
+ * draws rows (only the dummy page draws them, and its numbers are its own).
+ * THE CASES ABOVE IN WHICH A ROW KEEPS ITS NUMBER FROM ONE SHOW TO THE NEXT ARE THE RULE'S AND THE DUMMY PAGE'S OWN:
+ * one host's broker gives every show new numbers, so under its records a new show hands the keyboard from an
+ * owner's page to no row, and from a button by its place.
+ * WHY THE TICKET says which row it is: among the rows of one show a row is known by its ticket (`rowsRead`: no
+ * ticket is in a record twice, and `rowPressed` finds a row by it), and an owner's page is started for one ticket
+ * (`showPath`). `elementOf`'s word is not what is compared: it says which ELEMENT a row is, and the same row is
+ * another element where its kind is another.
  */
 export const keysGoTo = (rows: RowPicture[], at: number, held: "line" | "page", ticket: bigint): number | undefined => {
     if (rows[at]?.at && (held === "line" || rows[at].ticket === ticket)) return at;
