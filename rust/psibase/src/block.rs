@@ -423,6 +423,14 @@ impl Tapos {
     /// this many blocks after its reference block
     /// (`SystemService::sequencedLifetimeBlocks`).
     pub const SEQUENCED_LIFETIME_BLOCKS: u32 = 120;
+    /// Sequenced mode by the block height (gofractally/psibase#3775): each
+    /// height has this many sequence numbers, the first of them
+    /// `height * SEQUENCES_PER_BLOCK`.
+    pub const SEQUENCES_PER_BLOCK: u64 = 1024;
+    /// The widest window the rule of gofractally/psibase#3775 can be set
+    /// to: a sequence is never more than this many blocks' numbers above
+    /// the first number of the block that takes it.
+    pub const MAX_SEQUENCE_WINDOW_BLOCKS: u64 = 1 << 20;
 
     /// THE SEQUENCE A SIGNER SIGNS for an account: the head block's time
     /// in seconds, or one above the last it signed for the account
@@ -446,6 +454,36 @@ impl Tapos {
     pub fn sequence_after_kept(head_seconds: i64, kept: Option<u32>) -> u32 {
         let held = |last: &u32| (*last as i64) <= head_seconds + Self::MAX_SEQUENCE_AHEAD as i64;
         Self::sequence_after(head_seconds, kept.filter(held).unwrap_or(0))
+    }
+
+    /// THE SEQUENCE A SIGNER SIGNS for an account by the head block's
+    /// HEIGHT (gofractally/psibase#3775): the first number of that height,
+    /// `head_num * SEQUENCES_PER_BLOCK`, or one above the last it signed
+    /// for the account (`last_signed`; 0: none), whichever is higher. The
+    /// whole number, in 64 bits, and never 0. The header carries its low
+    /// 32 bits ([`sequenced_at_height`](Self::sequenced_at_height)).
+    ///
+    /// Until the rule of that issue lands a chain holds the number to
+    /// today's rule, at most [`MAX_SEQUENCE_AHEAD`](Self::MAX_SEQUENCE_AHEAD)
+    /// above the block's time in seconds: on a chain whose clock is the
+    /// real one that bound is not reached while the chain has fewer than
+    /// about 1.7 million blocks.
+    pub fn sequence_at_height(head_num: u32, last_signed: u64) -> u64 {
+        let from_head = head_num as u64 * Self::SEQUENCES_PER_BLOCK;
+        from_head.max(last_signed.saturating_add(1))
+    }
+
+    /// [`sequence_at_height`](Self::sequence_at_height) for a memory that
+    /// is KEPT between runs (a browser's storage; `None`: nothing kept). A
+    /// kept number is believed while it is at most the first number of the
+    /// block [`MAX_SEQUENCE_WINDOW_BLOCKS`](Self::MAX_SEQUENCE_WINDOW_BLOCKS)
+    /// above the head: no setting of the window lets an account's last be
+    /// higher. One above that is of another chain that was served from the
+    /// same address, and is dropped.
+    pub fn sequence_at_height_kept(head_num: u32, kept: Option<u64>) -> u64 {
+        let most = (head_num as u64 + Self::MAX_SEQUENCE_WINDOW_BLOCKS) * Self::SEQUENCES_PER_BLOCK;
+        let held = |last: &u64| *last <= most;
+        Self::sequence_at_height(head_num, kept.filter(held).unwrap_or(0))
     }
 
     /// The expiration a hash-mode transaction is signed with, given the
@@ -483,6 +521,20 @@ impl Tapos {
     pub fn sequenced(sequence: u32, ref_block_index: u8) -> Tapos {
         Tapos {
             expiration: TimePointSec::from_ticks(sequence as i64),
+            flags: Self::SEQUENCED_FLAG,
+            refBlockIndex: ref_block_index,
+            claimBudget: 0,
+        }
+    }
+
+    /// The header of a SEQUENCED transaction whose sequence is a whole
+    /// number by the block height
+    /// ([`sequence_at_height`](Self::sequence_at_height)): `expiration`
+    /// holds the low 32 bits of `sequence`, and the signer keeps the whole
+    /// number. Everything else is as [`sequenced`](Self::sequenced) says.
+    pub fn sequenced_at_height(sequence: u64, ref_block_index: u8) -> Tapos {
+        Tapos {
+            expiration: TimePointSec::from_ticks((sequence & 0xffff_ffff) as i64),
             flags: Self::SEQUENCED_FLAG,
             refBlockIndex: ref_block_index,
             claimBudget: 0,
@@ -563,6 +615,76 @@ pub fn next_sequence(account: AccountNumber, head_time: TimePointSec) -> u32 {
         .next(account, head_time)
 }
 
+/// The last sequence signed for each account under the rule by the block
+/// height (gofractally/psibase#3775), whole, in 64 bits:
+///
+/// `N = max(the head's height * 1024, the last N signed + 1)`.
+///
+/// Nothing is asked of the chain. A signer that is told the account's
+/// last by a refusal ([`refused_sequence_last_whole`]) raises its memory
+/// to it and signs once more.
+#[derive(Debug, Default, Clone)]
+pub struct HeightSequenceMemory {
+    last: std::collections::HashMap<AccountNumber, u64>,
+}
+
+impl HeightSequenceMemory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next sequence to sign for `account` at a head of height
+    /// `head_num`, and remembers it.
+    pub fn next(&mut self, account: AccountNumber, head_num: u32) -> u64 {
+        let last = self.last.entry(account).or_insert(0);
+        *last = Tapos::sequence_at_height(head_num, *last);
+        *last
+    }
+
+    /// Remembers `chain_last`, the account's last sequence as the chain
+    /// named it, where it is above what is remembered. Never lowers.
+    pub fn raise(&mut self, account: AccountNumber, chain_last: u64) {
+        let last = self.last.entry(account).or_insert(0);
+        *last = (*last).max(chain_last);
+    }
+
+    /// Forgets what is remembered for `account`.
+    pub fn forget(&mut self, account: AccountNumber) {
+        self.last.remove(&account);
+    }
+}
+
+fn height_memory() -> std::sync::MutexGuard<'static, HeightSequenceMemory> {
+    static MEMORY: std::sync::OnceLock<std::sync::Mutex<HeightSequenceMemory>> =
+        std::sync::OnceLock::new();
+    MEMORY
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// [`HeightSequenceMemory::next`] on the one memory of this process for
+/// sequences by the block height: what every signer in a process should
+/// use, so that two of them signing for one account do not give the same
+/// sequence. It is not the memory of [`next_sequence`].
+pub fn next_sequence_at_height(account: AccountNumber, head_num: u32) -> u64 {
+    height_memory().next(account, head_num)
+}
+
+/// [`HeightSequenceMemory::raise`] on that memory: what a signer does with
+/// the last a refusal names ([`refused_sequence_last_whole`]) before it
+/// signs once more.
+pub fn raise_sequence_at_height(account: AccountNumber, chain_last: u64) {
+    height_memory().raise(account, chain_last)
+}
+
+/// [`HeightSequenceMemory::forget`] on that memory: what a signer does
+/// after the window refusal ([`is_sequence_window_refusal`]) before it
+/// reads the head again and signs once more.
+pub fn forget_sequence_at_height(account: AccountNumber) {
+    height_memory().forget(account)
+}
+
 /// Whether the node's words say that a sequenced transaction's sequence is
 /// not above its account's last: Accounts' refusal of a trial (the `text`
 /// of the refusal, which Transact passes up as its own), and RTransact's
@@ -581,9 +703,17 @@ pub fn is_sequence_refusal(words: &str) -> bool {
 /// The account's last sequence, as a refusal for a used sequence names it
 /// (Accounts: `transaction sequence S is not above the last of <account>,
 /// L: ...`): `Some(L)`. `Some(0)` for the refusals of a sequence that do
-/// not name it; `None` where the words are no such refusal
-/// ([`is_sequence_refusal`]).
+/// not name it, and for a last above 32 bits
+/// ([`refused_sequence_last_whole`] reads that one); `None` where the
+/// words are no such refusal ([`is_sequence_refusal`]).
 pub fn refused_sequence_last(words: &str) -> Option<u32> {
+    refused_sequence_last_whole(words).map(|last| u32::try_from(last).unwrap_or(0))
+}
+
+/// [`refused_sequence_last`] with the account's last read whole, in 64
+/// bits: a last above 32 bits, which the rule by the block height
+/// (gofractally/psibase#3775) reaches, is read as it is named.
+pub fn refused_sequence_last_whole(words: &str) -> Option<u64> {
     if !is_sequence_refusal(words) {
         return None;
     }
@@ -592,8 +722,19 @@ pub fn refused_sequence_last(words: &str) -> Option<u32> {
         .nth(1)
         .and_then(|rest| rest.split(", ").nth(1))
         .and_then(|rest| rest.split(':').next())
-        .and_then(|last| last.trim().parse::<u32>().ok());
+        .and_then(|last| last.trim().parse::<u64>().ok());
     Some(named.unwrap_or(0))
+}
+
+/// Whether the node's words say that a sequenced transaction's sequence
+/// is outside the window of the block that would take it
+/// (gofractally/psibase#3775). The chain says these words from the landing
+/// of that rule on; no chain says them before. A signer that reads them
+/// forgets what it remembers for the account
+/// ([`forget_sequence_at_height`]), reads the head again and signs once
+/// more.
+pub fn is_sequence_window_refusal(words: &str) -> bool {
+    words.contains("is outside the window of block ")
 }
 
 #[derive(
@@ -1867,6 +2008,8 @@ mod replay_protection_tests {
             [NAMED, SAME, LATER].map(refused_sequence_last),
             [Some(1_800_000_009), Some(0), Some(0)]
         );
+        const ABOVE: &str = "transaction sequence 6 is not above the last of alice, 4294967301: this or a later transaction of the account was applied";
+        assert_eq!(refused_sequence_last(ABOVE), Some(0));
         // Not these: nothing is signed again for them.
         for other in [
             "transaction has expired",
@@ -1888,5 +2031,149 @@ mod replay_protection_tests {
             got,
             [1_800_000_000, 1_800_000_001, 1_800_000_002, 1_800_000_003]
         );
+    }
+
+    #[test]
+    fn a_sequence_by_height_is_the_heights_first_number_or_one_above_the_last() {
+        let next = Tapos::sequence_at_height;
+        assert_eq!(Tapos::SEQUENCES_PER_BLOCK, 1024);
+        assert_eq!(next(5, 0), 5_120);
+        assert_eq!(next(5, 5_000), 5_120);
+        assert_eq!(next(5, 5_119), 5_120);
+        assert_eq!(next(5, 5_120), 5_121);
+        assert_eq!(next(5, 9_000), 9_001);
+        assert_eq!(next(0, 0), 1);
+        assert_eq!(next(4_194_304, 0), 1 << 32);
+        assert_eq!(next(u32::MAX, 0), 4_398_046_510_080);
+        assert_eq!(next(5, u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn a_kept_number_by_height_is_believed_up_to_the_widest_window() {
+        let next = Tapos::sequence_at_height_kept;
+        assert_eq!(Tapos::MAX_SEQUENCE_WINDOW_BLOCKS, 1_048_576);
+        assert_eq!(next(5, None), 5_120);
+        assert_eq!(next(5, Some(0)), 5_120);
+        assert_eq!(next(5, Some(7_000)), 7_001);
+        assert_eq!(next(0, None), 1);
+        let most = (5 + 1_048_576) * 1024;
+        assert_eq!(next(5, Some(most)), most + 1);
+        assert_eq!(next(5, Some(most + 1)), 5_120);
+        assert_eq!(next(5, Some(u64::MAX)), 5_120);
+        assert_eq!(Tapos::sequence_at_height(5, most + 1), most + 2);
+    }
+
+    #[test]
+    fn the_header_of_a_sequence_by_height_holds_its_low_32_bits() {
+        let whole = (1u64 << 32) + 5;
+        let tapos = Tapos::sequenced_at_height(whole, 127);
+        assert!(tapos.is_sequenced());
+        assert_eq!(tapos.flags, Tapos::SEQUENCED_FLAG);
+        assert_eq!(
+            tapos.replay_protection(),
+            ReplayProtection::Sequenced { sequence: 5 }
+        );
+        assert_eq!((tapos.refBlockIndex, tapos.claimBudget), (127, 0));
+        assert_eq!(
+            Tapos::sequenced_at_height(4_294_967_295, 3)
+                .expiration
+                .ticks(),
+            4_294_967_295
+        );
+        assert_eq!(Tapos::sequenced_at_height(1 << 32, 3).expiration.ticks(), 0);
+        assert_eq!(
+            Tapos::sequenced_at_height(5_120, 3),
+            Tapos::sequenced(5_120, 3)
+        );
+    }
+
+    #[test]
+    fn a_memory_by_height_gives_a_burst_rising_numbers_and_a_later_block_its_first() {
+        let (alice, bob) = (account("alice"), account("bob"));
+        let mut memory = HeightSequenceMemory::new();
+        assert_eq!(memory.next(alice, 7), 7_168);
+        assert_eq!(memory.next(alice, 7), 7_169);
+        assert_eq!(memory.next(alice, 7), 7_170);
+        assert_eq!(memory.next(bob, 7), 7_168);
+        assert_eq!(memory.next(alice, 8), 8_192);
+        assert_eq!(memory.next(alice, 6), 8_193);
+        assert_eq!(HeightSequenceMemory::new().next(alice, 0), 1);
+    }
+
+    #[test]
+    fn a_memory_by_height_is_raised_to_the_chains_last_and_never_lowered() {
+        let (alice, bob) = (account("alice"), account("bob"));
+        let mut memory = HeightSequenceMemory::new();
+        assert_eq!(memory.next(alice, 7), 7_168);
+        memory.raise(alice, (1 << 32) + 9);
+        assert_eq!(memory.next(alice, 7), (1 << 32) + 10);
+        memory.raise(alice, 100);
+        assert_eq!(memory.next(alice, 7), (1 << 32) + 11);
+        memory.raise(bob, 9_000);
+        assert_eq!(memory.next(bob, 7), 9_001);
+    }
+
+    #[test]
+    fn a_memory_by_height_forgets_one_account() {
+        let (alice, bob) = (account("alice"), account("bob"));
+        let mut memory = HeightSequenceMemory::new();
+        memory.raise(alice, 1 << 40);
+        memory.raise(bob, 1 << 40);
+        memory.forget(alice);
+        assert_eq!(memory.next(alice, 7), 7_168);
+        assert_eq!(memory.next(bob, 7), (1 << 40) + 1);
+    }
+
+    #[test]
+    fn the_process_memory_by_height_gives_raises_and_forgets_and_is_its_own() {
+        let account = account("seqheight");
+        assert_eq!(next_sequence_at_height(account, 7), 7_168);
+        assert_eq!(next_sequence_at_height(account, 7), 7_169);
+        raise_sequence_at_height(account, (1 << 32) + 9);
+        assert_eq!(next_sequence_at_height(account, 7), (1 << 32) + 10);
+        forget_sequence_at_height(account);
+        assert_eq!(next_sequence_at_height(account, 9), 9_216);
+        assert_eq!(
+            next_sequence(account, TimePointSec::from_ticks(1_800_000_000)),
+            1_800_000_000
+        );
+        assert_eq!(next_sequence_at_height(account, 9), 9_217);
+    }
+
+    #[test]
+    fn a_refusals_last_above_32_bits_is_read_whole() {
+        const ABOVE: &str = "transaction sequence 6 is not above the last of alice, 4294967301: this or a later transaction of the account was applied";
+        const BELOW: &str = "transaction sequence 1800000000 is not above the last of alice, 1800000009: this or a later transaction of the account was applied";
+        const SAME: &str =
+            "This transaction, or another of its account with the same sequence, was applied.";
+        const LATER: &str = "A later transaction of this account was applied; sign it again.";
+        assert_eq!(
+            [ABOVE, BELOW, SAME, LATER].map(refused_sequence_last_whole),
+            [Some(4_294_967_301), Some(1_800_000_009), Some(0), Some(0)]
+        );
+        for other in [
+            "transaction has expired",
+            "transaction sequence is more than 3600 above the block's time in seconds",
+            "transaction sequence 7168 is outside the window of block 9",
+        ] {
+            assert_eq!(refused_sequence_last_whole(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_window_refusal_is_told_from_every_other() {
+        const WINDOW: &str = "transaction sequence 7168 is outside the window of block 9";
+        assert!(is_sequence_window_refusal(WINDOW));
+        assert!(!is_sequence_refusal(WINDOW));
+        for other in [
+            "transaction sequence 6 is not above the last of alice, 4294967301: this or a later transaction of the account was applied",
+            "This transaction, or another of its account with the same sequence, was applied.",
+            "A later transaction of this account was applied; sign it again.",
+            "transaction sequence is more than 3600 above the block's time in seconds",
+            "transaction has expired",
+            "",
+        ] {
+            assert!(!is_sequence_window_refusal(other), "{other}");
+        }
     }
 }

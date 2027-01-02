@@ -1,6 +1,7 @@
 use crate::refusal::PushRefusal;
 use crate::{
     check_inclusion_proof, get_block_num, inclusion_proof_block, key_claim, next_sequence,
+    next_sequence_at_height,
     services::{auth_sig, packages, transact},
     transaction_id, AccountNumber, Action, ActionFormatter, AnyPrivateKey, CheckedKey, Checkers,
     Checksum256, Claim, ClaimHashes, InclusionProof, SchemaFetcher, ServiceSchema,
@@ -340,6 +341,19 @@ impl SigningHead {
     /// a device confirms.
     pub fn sequenced_tapos(&self, account: AccountNumber) -> Tapos {
         Tapos::sequenced(next_sequence(account, self.headTime), self.refBlockIndex)
+    }
+
+    /// The header of a SEQUENCED transaction of `account` whose sequence
+    /// is by the block height (gofractally/psibase#3775,
+    /// [`Tapos::sequenced_at_height`]): the first number of this head's
+    /// height (`headNum`, not the block it names), or one above the last
+    /// this process signed for the account, whichever is higher
+    /// ([`next_sequence_at_height`]).
+    pub fn sequenced_tapos_at_height(&self, account: AccountNumber) -> Tapos {
+        Tapos::sequenced_at_height(
+            next_sequence_at_height(account, self.headNum),
+            self.refBlockIndex,
+        )
     }
 
     /// The header in the mode asked for.
@@ -1950,6 +1964,30 @@ mod tapos_tests {
 
     fn other_sequence(head: &SigningHead, account: AccountNumber) -> i64 {
         head.sequenced_tapos(account).expiration.ticks()
+    }
+
+    #[test]
+    fn sequenced_tapos_at_height_counts_from_the_heads_own_number() {
+        let head = a_head();
+        let account = AccountNumber::from_str("seqrpcheight").unwrap();
+        assert_ne!(head.headNum, head.refBlockNum);
+        let burst: Vec<Tapos> = (0..3)
+            .map(|_| head.sequenced_tapos_at_height(account))
+            .collect();
+        for (i, tapos) in burst.iter().enumerate() {
+            assert_eq!(tapos.flags, Tapos::SEQUENCED_FLAG);
+            assert_eq!(tapos.expiration.ticks(), 390 * 1024 + i as i64);
+            assert_eq!(tapos.refBlockIndex, head.refBlockIndex);
+        }
+        let later = SigningHead {
+            headNum: 391,
+            ..head
+        };
+        assert_eq!(
+            later.sequenced_tapos_at_height(account).expiration.ticks(),
+            391 * 1024
+        );
+        assert_eq!(other_sequence(&head, account), head.headTime.ticks());
     }
 
     #[tokio::test]
