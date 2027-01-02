@@ -8,12 +8,12 @@
 //                                      back to the app's place (`resume`).
 //                                      ANSWERED ONLY WHERE IT IS REFUSED: where the round begins the tab leaves.
 //   enrollment                         What became of it: nothing (`none`); a vault was made, with the new account's
-//                                      two public keys (`made`; `active` once the chain's record of the name holds
-//                                      them); or no vault was made: the cause and its words (`cancelled`, said once).
-//                                      AFTER `activate` WAS TAKEN FOR THE ROUND (the chain's record of the name is
-//                                      read only then): `sent` while it does not hold the two keys; `made` again,
-//                                      with `words`, where the sign-in page says that the first transaction was not
-//                                      applied; `cancelled` where that page ended the round (`other-keys`).
+//                                      two public keys (`made`); or the round ended: the cause and its words
+//                                      (`cancelled`, said once; in nearly every end no vault was made). AFTER
+//                                      `activate` WAS TAKEN FOR THE ROUND (the chain's record of the name is read
+//                                      only then): `sent` while it does not hold the two keys, `active` once it
+//                                      does; `made` with `words` where the sign-in page says that the first transaction
+//                                      was not applied; `cancelled` where that page ended the round (`other-keys`).
 //   activate { request, method, data } The new account's FIRST TRANSACTION is to be signed and sent by the network's
 //                                      sign-in page, with one action of the asking app's own service in it: `method`,
 //                                      and `data`, its packed arguments (Supervisor ui sign-in/activation-tx.ts).
@@ -32,7 +32,7 @@
 //
 // NOTHING IS READ BUT WHEN A FRAME ASKS: no clock runs here, and nothing is asked again by itself. What became of a
 // round is asked of the supervisor's frame each time (`dock/enrollment`): it alone sees what the sign-in page kept of
-// the round, and the chain's record of the name. (But for why no vault was made, which that frame says once: where
+// the round, and the chain's record of the name. (But for why a round ended, which that frame says once: where
 // the app was not told then, the cause waits with the tab's record, and is said from there: `keepEnded`.)
 //
 // THE TAB'S RECORD (`ROUND_KEY`) is a record of a request and no permission: the app, the name, the app's own value
@@ -50,7 +50,7 @@ import { type Keeper, withoutFragment } from "./kept-fragment";
 import { activateAddress, enrollAddress } from "./key-round";
 import { NOT_SENT, readProof } from "./proved-send";
 
-/** Why no vault was made for a round, or (`other-keys`) why one that made a vault was ended: the supervisor's frame's words for it (Supervisor ui enroll-note.ts, host/enroll.ts). */
+/** Why a round ended: the supervisor's frame's words for it (Supervisor ui enroll-note.ts, host/enroll.ts). In nearly every end no vault was made; `other-keys`, and some ends of `not-made`, are of a round that made one (`SAID`). */
 const CAUSES = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart", "other-keys"] as const;
 export type Cause = (typeof CAUSES)[number];
 const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cause);
@@ -76,15 +76,15 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *                           passkey was asked for.
  *   not-read-not-kept       `activate`'s row of the same end: the tab's store did not keep the record's mark, or the
  *                           supervisor's frame says that nothing stood against its note but the note's write, which
- *                           failed. Nothing was asked of the network and the tab has not left. (A passkey was made
- *                           for the round before: the row says nothing of one.)
+ *                           failed. The host was asked which app it names and nothing else of the network, and the
+ *                           tab has not left. (A passkey was made for the round before: the row says nothing of one.)
  * `no-enrollment`, `bad-method`, `bad-data` are `activate`'s own.
  *   no-enrollment           the tab's record is none, another app's, one whose cause waits to be said, or one of
  *                           another request value than the app hands in; or the supervisor's frame says that it
  *                           leaves no note: it keeps no outcome that says a vault was made for the round's word, its
  *                           name and the app.
  *
- * `cancelled`: by why the round made no vault, for the new name.
+ * `cancelled`: by why the round ended, for the new name.
  *   taken                   in the dock's own words: the vault's page was told by the chain that the name is an
  *                           account's (Vault ui passkey/page.ts `create`), and what a person can do next is said.
  *   held                    in the words the vault's page has for it (there).
@@ -107,10 +107,10 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *                           made. NO ADVICE IS GIVEN: the frame cannot tell a browser that keeps a frame's storage
  *                           apart from a sign-in page that never came to take the note, and asking again mends the
  *                           second and not the first.
- *   other-keys              the one cause of a round that DID make a vault: the sign-in page ended it at the new
- *                           account's first transaction, because the chain holds a record of the name's keys that
- *                           is not the passkey's two, each the first of its kind (Supervisor ui
- *                           sign-in/activate-round.ts).
+ *   other-keys              said only of a round that DID make a vault (`not-made` is said of some such too, above):
+ *                           the sign-in page ended it at the new account's first transaction, because the chain
+ *                           holds a record of the name's keys that is not the passkey's two, each the first of
+ *                           its kind (Supervisor ui sign-in/activate-round.ts).
  */
 export const SAID = {
     refused: {
@@ -159,11 +159,11 @@ const codeOf = <Why extends string>(row: Why | NotReadRow): Why | "not-read" => 
 
 export type Refused = { ok: false; why: EnrollWhy | ActivateWhy; words: string };
 /**
- * What `enrollment` is answered. `cause`: why no vault was made (or, `other-keys`, why a round that made one was
- * ended), for the app; `words`: its sentence, for the person. A CAUSE IS NOT A REFUSAL'S `why`: `not-read` and
- * `not-made` name refusals too, and stand for other things there. `made` WITH `words`: the new account's first
- * transaction was begun and not applied, in the sign-in page's words for it; said with one answer (with a later one
- * too only where the tab did not keep the write that lets them go: `enrollment`).
+ * What `enrollment` is answered. `cause`: why the round ended (in nearly every end no vault was made; where one was:
+ * `SAID`, the rows `not-made` and `other-keys`), for the app; `words`: its sentence, for the person. A CAUSE IS NOT A
+ * REFUSAL'S `why`: `not-read` and `not-made` name refusals too, and stand for other things there. `made` WITH `words`:
+ * the new account's first transaction was begun and not applied, in the sign-in page's words for it; said with one
+ * answer (with a later one too only where the tab did not keep the write that lets them go: `enrollment`).
  */
 export type Enrollment =
     | { state: "none" }
@@ -190,7 +190,7 @@ export const ROUND_KEY = "psibase-home-enroll";
  * fragment has one keeper, kept-fragment.ts). `inBlock`: one was applied for this round's new account, so no further
  * signed transaction goes: this round's was answered "in a block", or the supervisor's frame said that the chain's
  * record of the name holds the two keys as one was asked to be sent. It is not said to the app. `ended`: the
- * supervisor's frame said that the round made no vault and why, and the app was not told then (a signed transaction
+ * supervisor's frame said that the round ended and why, and the app was not told then (a signed transaction
  * was asked for, or the app was not in front as the frame's word came); the frame says that once, so the cause waits
  * here for the app's `enrollment`. `begun`: THE MARK that `activate` was taken for the round, written before the
  * frame is asked to leave its note and before the tab leaves. While it stands the frame is asked what became of the
@@ -364,8 +364,8 @@ export const enrollDesk = (hands: {
     };
 
     /**
-     * THE FRAME SAYS ONCE WHY A ROUND MADE NO VAULT: it ends the outcome as it answers, and a later asking is told
-     * only that none was made. So the cause is kept with the round's record AS THE FRAME'S WORD COMES, before who is
+     * THE FRAME SAYS ONCE WHY A ROUND ENDED: it ends the outcome as it answers, and a later asking is told
+     * only `not-made`. So the cause is kept with the round's record AS THE FRAME'S WORD COMES, before who is
      * signed in and what is in front are looked at again: an app that is not in front by then is refused, and its
      * next `enrollment` is told the cause from the record. Only on the record of this round (another's by now, or
      * none: nothing is touched).
@@ -544,11 +544,11 @@ export const enrollDesk = (hands: {
      *   the frame is in front;
      *   it is the host's sign-up app's (another app's, or where the host names none: `sign-in`, as any guest's);
      *   this tab holds that app's round, and a vault was made for it;
-     *   the chain's record of the name does not hold the new account's two keys yet (where it does: `in-a-block`, as
-     *   for one that was answered so: one was applied, and no further one goes);
-     *   no first transaction of the new account is begun and not yet said to have failed (`activate`; the record's
-     *   mark stands and the frame says `sent`: `not-made`. Where the frame says that it was not applied, `made` with
-     *   words, the mark goes, the words wait for the app's `enrollment`, and this one is looked at further);
+     *   FOR A ROUND WHOSE RECORD HAS THE MARK (`activate`; the frame reads the chain's record of the name for such a
+     *   round alone): that record does not hold the new account's two keys (where it does: `in-a-block`, as for one
+     *   that was answered so), and the first transaction is said to have failed (while the frame says `sent`:
+     *   `not-made`. Where it says that it was not applied, `made` with words, the mark goes, the words wait for the
+     *   app's `enrollment`, and this one is looked at further);
      *   the bytes are ONE signed transaction, of at most 16,384 bytes, with exactly ONE action, whose service is the
      *   asking app's own account (sender, method, arguments, claim and proof are the app's);
      *   none of this tab's is on its way;
@@ -563,7 +563,7 @@ export const enrollDesk = (hands: {
         const round = leaving ? undefined : roundOf(hands.tab);
         if (!round || round.app !== app || round.ended) return unsent("not-made");
         const said = await became(round);
-        // (Why no vault was made is kept with the record, for the app's `enrollment`: `keepEnded`. So are the words
+        // (Why the round ended is kept with the record, for the app's `enrollment`: `keepEnded`. So are the words
         // of a first transaction that was not applied: `keepWords`.)
         keepEnded(round, said);
         keepWords(round, said);

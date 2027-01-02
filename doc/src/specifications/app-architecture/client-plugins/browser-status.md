@@ -49,8 +49,10 @@ Supervisor frame each time. Home sends the bytes only where all of this
 holds:
 
 - this tab holds that app's round, and a vault was made for its name;
-- the chain's record of the name does not hold the new account's two
-  keys yet;
+- no first transaction of the new account that the app had begun with
+  `dock.activate` is under way. (The chain's record of the name is read
+  only for a round with one begun: where it holds the new account's two
+  keys, nothing further is sent);
 - the bytes are one signed transaction of up to 16 KiB with exactly one
   action, whose service is the asking app's own account;
 - no signed transaction of this tab is on its way;

@@ -15,8 +15,8 @@
 //
 // WHO WRITES, READS AND REMOVES EACH (nothing else touches either name):
 //   the note     written by the frame, asked to begin (`leaveNote`); read and removed by the sign-in page, whatever
-//                lies there (`takeNote`); read by the frame when it is asked what became of a round that has no
-//                outcome, and removed by it where the note is still that round's (`noteUntaken`).
+//                lies there (`takeNote`, `takeActivationNote`); read by the frame when it is asked what became of a
+//                round that has no outcome, and removed by it where the note is still that round's (`noteUntaken`).
 //   the outcome  written by the sign-in page (`keepOutcome`; and `keepWords`, only on one that is kept) and, only to
 //                take the words off one it says them from, by the frame (`keepWords`); read by the frame (`outcomeOf`)
 //                and by the sign-in page (`outcomeOf`, at the step of a new account's first transaction; `madeKept`,

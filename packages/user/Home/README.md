@@ -1699,11 +1699,17 @@ VISITOR'S WORD for that app, for the account the dock shows.
   made for a new name (`dock.enroll`, `dock.enrollment`) and may then
   ask Home through `dock.submitSigned` to send its one signed
   transaction for that new account, with nobody asked. Home sends it
-  only while this tab holds that app's round with a vault made, the
-  chain's record of the name does not hold the new account's keys yet,
-  the bytes are one transaction with one action of the app's own
-  service, none of this tab's is on its way, and none of the round's
-  was applied. Home sends no other app's signed transaction for a
+  only while this tab holds that app's round with a vault made, no
+  first transaction of the new account that the app had begun
+  (`dock.activate`) is under way, the bytes are one transaction with
+  one action of the app's own service, none of this tab's is on its
+  way, and none of the round's was applied. (The chain's record of the
+  name is read only for a round with a first transaction begun: where
+  it holds the new account's keys, nothing further is sent.) That app
+  may also have the new account's first transaction signed and sent by
+  the network's sign-in page (`dock.activate`): one action of the
+  app's own service, and the two that put the account under its
+  passkey's keys. Home sends no other app's signed transaction for a
   visitor. Who may ask, the states, the codes and the limits are in
   `../Supervisor/DOCK-APPS.md`, section 16, and are not said again
   here. Only the top-level dock can pass the checked transaction to
