@@ -1,7 +1,7 @@
 [book]
 language = "en"
 multilingual = false
-src = "${CMAKE_CURRENT_SOURCE_DIR}/doc/src"
+src = "doc/src"
 title = "psibase"
 
 [build]
@@ -31,7 +31,6 @@ additional-css = [
 ]
 additional-js = [
     "theme/js/mermaid-load.js", 
-    "theme/js/fix-github-edit-link.js", 
     "theme/js/pagetoc.js",
     "theme/js/tabs.js"
 ]
