@@ -146,3 +146,99 @@ fn a_table_over_a_record_has_the_schema_of_the_table_declared_on_the_record() {
         ]
     );
 }
+
+pub mod named_otherwise {
+    use psibase::AccountNumber;
+
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+    )]
+    pub struct Row {
+        #[psio(skip)]
+        pub read_at: u32,
+        pub owner: AccountNumber,
+        pub r#type: u8,
+        #[psio(name = "count")]
+        pub n: u64,
+    }
+}
+
+#[psibase::service_tables(service = "crate::SERVICE")]
+mod tables_keyed_as_the_schema_names {
+    use crate::named_otherwise::Row;
+    use psibase::AccountNumber;
+
+    #[table(index = 0, record = "Row")]
+    pub struct RowTable;
+
+    impl RowTable {
+        #[primary_key]
+        fn by_owner(row: &Row) -> AccountNumber {
+            row.owner
+        }
+
+        #[secondary_key(1)]
+        fn by_type(row: &Row) -> (u8, AccountNumber) {
+            (row.r#type, row.owner)
+        }
+    }
+}
+
+#[psibase::service_tables(service = "crate::SERVICE")]
+mod tables_keyed_on_a_renamed_member {
+    use crate::named_otherwise::Row;
+
+    #[table(index = 0, record = "Row")]
+    pub struct RowTable;
+
+    impl RowTable {
+        #[primary_key]
+        fn by_n(row: &Row) -> u64 {
+            row.n
+        }
+    }
+}
+
+fn key_members<Tables: ToDatabaseSchema>() -> Vec<Vec<String>> {
+    use psio::pssz::schema_ir::AnyValue;
+    let mut builder = SchemaBuilder::new();
+    let tables = Tables::to_schema(&mut builder).unwrap();
+    let schema = builder.finish();
+    let table = &tables["service"][0];
+    let row = schema.resolve(&table.r#type).unwrap();
+    let members = match &row.value {
+        AnyValue::Object(record) => &record.members,
+        AnyValue::Struct(record) => &record.members,
+        _ => panic!("a table row is a record"),
+    };
+    table
+        .indexes
+        .iter()
+        .map(|index| {
+            index
+                .iter()
+                .map(|field| members[field.path[0] as usize].name.clone())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_key_is_the_member_its_function_reads_where_the_schema_names_members_otherwise() {
+    assert_eq!(
+        key_members::<tables_keyed_as_the_schema_names::TablesWrapper>(),
+        [vec!["owner"], vec!["type", "owner"]]
+    );
+}
+
+#[test]
+#[should_panic(expected = "the row of a table has no member n")]
+fn a_key_on_a_member_the_schema_renames_is_refused_when_the_schema_is_built() {
+    key_members::<tables_keyed_on_a_renamed_member::TablesWrapper>();
+}

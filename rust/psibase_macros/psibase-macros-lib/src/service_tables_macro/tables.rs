@@ -574,7 +574,8 @@ impl KeyRow<'_> {
                     .map(|idx| KeyMember::Index(idx as u32))
             }
             (KeyRow::Parameter(_), Member::Named(ident)) => {
-                Some(KeyMember::Name(ident.to_string()))
+                use syn::ext::IdentExt;
+                Some(KeyMember::Name(ident.unraw().to_string()))
             }
             (_, Member::Unnamed(index)) => Some(KeyMember::Index(index.index)),
         }
