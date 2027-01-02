@@ -616,8 +616,9 @@ await step("THE LOG HAS IT: the row's id is the node's and this program's own, i
     // (An account's first transaction through the supervisor also publishes its key roots: more actions than the one asked for.)
     check(row.actions.some((a) => a.service === "tokens" && a.method === "transfer"), `the row names no transfer at tokens: ${acts.join(", ")}`);
     check(row.proofs >= 1 && row.claims === row.proofs, `the row says ${row.claims} claims and ${row.proofs} proofs`);
-    // (What a person confirms is SEQUENCED, common-lib tapos.ts: the field that is otherwise the expiration carries the
-    // sender's sequence, which starts from the head block's time in seconds. Otherwise it is a time just ahead.)
+    // (Where the row's header is SEQUENCED (flag 2: common-lib transaction-bytes.ts `SEQUENCED_FLAG`), the field that is
+    // otherwise the expiration carries the sender's sequence, which starts from the head block's time in seconds (the
+    // rule: the Rust library's `Tapos::sequence_after`). Otherwise it is a time just ahead.)
     const sequenced = ((row.tapos?.flags ?? 0) & 2) !== 0;
     check(row.tapos && Math.abs(row.tapos.expiration - pressedAt / 1000) < (sequenced ? 3600 : 60), `the row's ${sequenced ? "sequence" : "expiration"} is ${row.tapos?.expiration} (flags ${row.tapos?.flags}); pressed at ${pressedAt}`);
     const a = row.answer;

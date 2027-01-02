@@ -45,10 +45,10 @@ const numberOf = (name: string): bigint => {
 };
 
 /** What the person reads where the account's record gave no checker beside the key that would sign. */
-export const keyNotRead = (account: string) => `The key of ${account} could not be read. Nothing was signed.`;
+const keyNotRead = (account: string) => `The key of ${account} could not be read. Nothing was signed.`;
 
 /** What the person reads where the node refused the transaction for its time alone, and then the one signed anew for its time too. */
-export const notTakenInTime = (account: string) => `The network did not take this in time. ${account} is as it was: try again.`;
+const notTakenInTime = "The network turned this down twice because of its timing. Try again.";
 
 export interface OwnerAction {
     method: string;
@@ -121,11 +121,18 @@ export interface TxSigner {
  * clock is not read for it.
  *
  * If the node refuses the push FOR ITS TIME ALONE (./prepared.ts
- * `outOfWindow`, the one rule for that), nothing of it is applied: these
- * bytes leave this page once, and the answer to that push is the refusal.
- * It is then signed again ONCE, as a new signing: a head read anew, the
- * transaction packed anew for it, signed and sent. If that one is refused
- * for its time too, the person reads one sentence (`notTakenInTime`).
+ * `outOfWindow`, the one rule for that), it is signed again ONCE, as a
+ * new signing: a head read anew, the transaction packed anew for it,
+ * signed and sent. THAT REFUSAL SPEAKS FOR THE REQUEST IT ANSWERS, and
+ * says nothing of an earlier arrival of the same bytes
+ * (../host/publish-roots-doors.ts `pushSaid` says the same of the
+ * package's other sender that signs). What this function does: each
+ * signing is pushed by one request; nothing of the account is read
+ * between the refusal and the second signing; the second signing is of
+ * the same actions, by the same key; and where the head read anew is the
+ * head read before, it is of the same transaction. If that one is
+ * refused for its time too, the person reads one sentence
+ * (`notTakenInTime`).
  * AFTER ANY OTHER REFUSAL NOTHING IS SIGNED AGAIN BY ITSELF (one that says
  * the transaction names a block the chain does not hold among them), and
  * nothing after an answer that says the outcome is not known: the person
@@ -199,7 +206,7 @@ export const pushSignedToBlock = async (
         } catch (e) {
             // Refused for its time alone: one more signing, for a head read anew. Any other refusal is the person's to read.
             if (!outOfWindow(e)) throw e;
-            if (signing > 0) throw new Error(notTakenInTime(account));
+            if (signing > 0) throw new Error(notTakenInTime);
         }
     }
 };
@@ -226,5 +233,3 @@ export const pushAsOwnerToBlock = (
         },
         actions,
     );
-
-export { hexToBytes };

@@ -1,9 +1,9 @@
 // REPLAY PROTECTION AS A PERSON MEETS IT (gofractally/psibase#2512), in
 // Chromium with virtual passkeys, against a running node.
 //
-// A page's transaction is SEQUENCED: its header carries the next sequence
-// of the account, counted from the head block's time. This walks what
-// that means in a browser:
+// The wallet's transactions here are SEQUENCED: each header carries the
+// account's next sequence, counted from the head block's time. Steps 1 to
+// 5 walk what that means in a browser; step 6, one that is not sequenced:
 //
 //   1  an account held by a key file is brought to this browser (the
 //      sign-in page's import), claims its welcome in the wallet (a

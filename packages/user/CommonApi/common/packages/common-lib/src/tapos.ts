@@ -21,8 +21,8 @@
 //
 // A header names that block by its index, states the budget for the proofs
 // of its signatures, and is counted from the head's TIME, never from this
-// computer's clock, in one of two modes, which the signer chooses per
-// transaction:
+// computer's clock. The chain has two modes of it; this module makes the
+// first:
 //
 // HASH (`hashTapos`): for software that signs and sends at once, and for an
 // account that several parties send from at once. `expiration` is a time,
@@ -31,9 +31,9 @@
 //
 // SEQUENCED (this module makes none): for anything a person confirms (a passkey
 // or hardware prompt, a press after reading). The `expiration` field
-// carries a sequence number of the account that sends the FIRST action:
-// max(the head's time in seconds, the last one signed here for the
-// account + 1). It must be above the account's last and at most 3600 above
+// carries a sequence number of the account that sends the FIRST action,
+// which its signer chooses (the Supervisor's maker asks the Rust library
+// for it). It must be above the account's last and at most 3600 above
 // the block's time. The transaction is good for 120 blocks after its
 // reference block.
 //

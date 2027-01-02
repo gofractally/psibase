@@ -65,8 +65,12 @@ const PROOF = "ab".repeat(64);
 /** The packed arguments the auth service answers for an action. */
 const ARGUMENTS = Uint8Array.of(1, 2, 3);
 const IN_BLOCK = () => new Response(JSON.stringify({ outcome: "ok", level: "block" }), { status: 200 });
-/** The node's answer to a push it refused in its trial, with these words. */
-const refused = (error: string) => () => new Response(JSON.stringify({ outcome: "failed", level: "none", error }), { status: 200 });
+/**
+ * The node's answer to a push whose trial failed, with these words (packages/system/Transact/PUSH-LEVELS.md: status
+ * 200 and the outcome `trial_failed` at the level `speculative`). Of its members the page reads `error`, and
+ * `refusal` where the answer has one: this one has none.
+ */
+const refused = (error: string) => () => new Response(JSON.stringify({ outcome: "trial_failed", level: "speculative", error }), { status: 200 });
 /**
  * THE NODE'S OTHER ROADS FOR A REFUSAL (packages/system/Transact/PUSH-LEVELS.md), each with the words given.
  * `atOnce`: status 500 and the words as text (the push is refused in the node's first look, before anything of it is
@@ -86,17 +90,20 @@ const goesOn = () => {
     let reads = 0;
     made.head = (head) => ({ ...head, headTime: head.headTime + 3n * BigInt(reads++) });
 };
+/** What the page's asker of the vault throws where the vault no longer holds what the passkey unlocked: the vault's words. */
+const NOT_HELD = "The passkey has to be used again.";
 
 /**
  * The node and the key. `pushes`: the node's answers to the pushes, in order (after them: in a block); one that
  * throws is a push whose answer never came. `checker`:
  * what the account's record answered beside the key that signs (not given: the usual checker of such a key). `key`:
- * that key as the record has it (not given: `KEY`). `proof`: what the key answers (not given: `PROOF`). `events`:
- * every request and every question to the key, in the order they happened; `pushed`: the bytes of each push;
+ * that key as the record has it (not given: `KEY`). `proof`: what the key answers (not given: `PROOF`). `heldFor`:
+ * for how many signings the vault holds the owner key (not given: for all); asked after them, it throws `NOT_HELD`.
+ * `events`: every request and every question to the key, in the order they happened; `pushed`: the bytes of each push;
  * `packed`: the `Transaction` in each, read back with this host's own reader. `steps`: the events of the signings
  * alone (each head read, each question to the key, each push), a question to the key said as `sign`.
  */
-const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string; proof?: string } = {}) => {
+const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string; proof?: string; heldFor?: number } = {}) => {
     const events: string[] = [];
     const pushed: Uint8Array[] = [];
     const packed: Uint8Array[] = [];
@@ -129,7 +136,13 @@ const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string
     const asOwner = (account: string, stored: { owner: unknown; active: unknown }) => {
         // (The record of both keys, as the pages hand it over.)
         const record = { owner: { key: KEY, seq: 0n, checker: stored.owner }, active: { key: ACTIVE_KEY, seq: 0n, checker: stored.active } };
-        const keys = { owner: { key: KEY, seq: "0" }, active: { key: ACTIVE_KEY, seq: "0" }, signAsOwner: async (digest: Uint8Array) => (events.push(`sign ${toHex(digest)}`), PROOF) };
+        let asked = 0;
+        const signAsOwner = async (digest: Uint8Array) => {
+            events.push(`sign ${toHex(digest)}`);
+            if (asked++ >= (o.heldFor ?? Infinity)) throw new Error(NOT_HELD);
+            return PROOF;
+        };
+        const keys = { owner: { key: KEY, seq: "0" }, active: { key: ACTIVE_KEY, seq: "0" }, signAsOwner };
         return ended(pushAsOwnerToBlock(NET, account, keys, record, [{ method: "setActive", data: {} }]));
     };
     /** The claims of each transaction that was pushed: the hash that names the checker's code, all of it, and the key. */
@@ -203,14 +216,25 @@ describe("a transaction signed with an account's own key, from a sign-in page", 
         ]);
     });
 
-    it("REFUSED FOR ITS TIME TWICE, THE PERSON READS ONE SENTENCE AND NOTHING IS SIGNED A THIRD TIME: two heads, two signatures, two pushes, and not the node's words", async () => {
+    it.each([
+        ["its time has passed, both times", atOnce(EXPIRED), atOnceObject(EXPIRED)],
+        ["its time lies too far ahead, both times", atOnce(TOO_EARLY), atOnce(TOO_EARLY)],
+        ["its time has passed, then lies too far ahead", atOnce(EXPIRED), atOnce(TOO_EARLY)],
+        ["its time lies too far ahead, then has passed", atOnce(TOO_EARLY), atOnce(EXPIRED)],
+    ])("REFUSED FOR ITS TIME TWICE (%s), THE PERSON READS ONE SENTENCE AND NOTHING IS SIGNED A THIRD TIME: two heads, two signatures, two pushes, and not the node's words", async (_how, first, second) => {
         goesOn();
         // (A node that would refuse a third for its time as well.)
-        const w = world({ pushes: [atOnce(EXPIRED), atOnceObject(EXPIRED), atOnce(EXPIRED)] });
+        const w = world({ pushes: [first, second, atOnce(EXPIRED)] });
         expect([await w.push("dave"), w.steps()]).toEqual([
-            "The network did not take this in time. dave is as it was: try again.",
+            "The network turned this down twice because of its timing. Try again.",
             ["GET /common/tapos/head", "sign", "POST /push_transaction", "GET /common/tapos/head", "sign", "POST /push_transaction"],
         ]);
+    });
+
+    it("THE OWNER KEY IN THE VAULT, REFUSED FOR ITS TIME, AND THE VAULT NO LONGER HOLDS THE KEY AT THE SECOND SIGNING: the person reads the vault's sentence, and nothing is pushed a second time", async () => {
+        goesOn();
+        const w = world({ pushes: [atOnce(EXPIRED)], heldFor: 1 });
+        expect([await w.asOwner("ivan", { owner: K1, active: K1 }), w.steps()]).toEqual([NOT_HELD, ["GET /common/tapos/head", "sign", "POST /push_transaction", "GET /common/tapos/head", "sign"]]);
     });
 
     it("NOTHING IS ASKED OF THE NODE BUT THE ACTION'S ARGUMENTS, THE HEAD AND THE PUSH, also where a push is refused for its time: no account's sequence is read", async () => {
