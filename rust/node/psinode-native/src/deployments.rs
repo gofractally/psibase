@@ -55,23 +55,14 @@ fn leaf_of_rows(db: &Database, account: u64) -> Result<Option<Leaf>> {
 }
 
 /// THE END OF A BLOCK DOES NOT FAIL FROM WHAT A BLOCK HOLDS. Every row it
-/// reads was held to its form where a block wrote it, and no block writes
-/// a row of the tree but through this function: a service's put of one
-/// is refused. (The tree's rows also come with a state delta, each held
-/// to its form by [`validate`], and with a snapshot, whose rows are not
-/// held one by one: the signed hash of the whole state stands for them,
-/// gofractally/psibase#3379.) So whatever stops it (a row of the tree
-/// that does not decode, a fork that is not there, a tree that is not the
-/// one the header before names, a code row or a row of code entries that
-/// is not of its form, the store itself) is this node's own state or
-/// store, and says nothing of the block: it leaves here as the store's
+/// reads was held to its form where a block wrote it, and no service
+/// writes a merkle row or a row of the tree by itself. So whatever stops
+/// it (a row that does not decode, a fork that is not there, a code row or
+/// a row of code entries that is not of its form, the store itself) is
+/// this node's own state or store, and says nothing of the block: it leaves here as the store's
 /// failure ([`Error::Storage`]), which a node that produces and one that
 /// follows both stop on, with the block neither produced nor marked. A
 /// store with no room keeps its own kind.
-///
-/// The fork database gives the same class to a state of this node's own
-/// store that is not the state of its head
-/// (`fork_db::check_own_deployment_head`).
 pub(crate) fn own(error: Error) -> Error {
     match error {
         Error::Other(text) => Error::Storage(format!("state tree: {}", &*text)),

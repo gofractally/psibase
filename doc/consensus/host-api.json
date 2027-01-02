@@ -381,6 +381,24 @@
   },
   {
    "module": "env",
+   "name": "merkleProve",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "refused",
+   "arguments": "(key, keyLen, value, valueLen, dest, destSize)"
+  },
+  {
+   "module": "env",
    "name": "checkoutSubjective",
    "params": [],
    "results": [],
@@ -505,17 +523,6 @@
    ],
    "gate": "chain",
    "indexGas": "refused"
-  },
-  {
-   "module": "env",
-   "name": "indexSetRoot",
-   "params": [
-    "i32",
-    "i32"
-   ],
-   "results": [],
-   "gate": "chain",
-   "indexGas": "HOST_CALL"
   },
   {
    "module": "env",

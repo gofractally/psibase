@@ -345,4 +345,13 @@ namespace psibase
    {
       return eventRootKey();
    }
+
+   auto provenRootsKey() -> KeyPrefixType
+   {
+      return std::tuple{eventRootTable, std::uint8_t{1}};
+   }
+   auto ProvenRootsRow::key() const -> KeyPrefixType
+   {
+      return provenRootsKey();
+   }
 }  // namespace psibase

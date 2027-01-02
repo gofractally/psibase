@@ -538,6 +538,8 @@ pub struct SnapshotLoader {
     /// (C++ `std::unique_ptr<LightHeaderState> validator`. `None` only
     /// after the connection took it back, `start_receive_fast_forward`.)
     pub validator: Option<Box<LightHeaderState>>,
+    /// Whether this node's own merkle rows and tree are gone from `revision`.
+    merkle_cleared: bool,
     /// Rust only, for reports.
     pub rows: u64,
     pub bytes: u64,
@@ -553,6 +555,7 @@ impl SnapshotLoader {
             merkle_keys: KeyRanges::default(),
             events_keys: Default::default(),
             validator: Some(state),
+            merkle_cleared: false,
             rows: 0,
             bytes: 0,
         }
@@ -611,6 +614,16 @@ impl SnapshotLoader {
             self.revision.clone(),
         );
         let _session = database.start_write(writer.clone())?;
+        // With a tree of this node's own, the state root would be made from
+        // that tree and the few paths written since, and no other row that
+        // came would be looked at. Without one it is made from all rows.
+        if !std::mem::replace(&mut self.merkle_cleared, true) {
+            for db in [DbId::MerkleRows, DbId::MerkleTree] {
+                while let Some(row) = database.kv_greater_equal_raw(db, &[], 0)? {
+                    database.kv_remove_raw(db, &row.key)?;
+                }
+            }
+        }
         for (key, value) in rows {
             database.kv_put_raw(db, key, value)?;
             self.rows += 1;
@@ -1222,7 +1235,8 @@ impl ForkDb {
         // header is the header of the head's id. One row is read, before
         // any signature is verified and before the state is hashed: a peer
         // cannot have this node do that work for a snapshot one row refuses. The state is this
-        // node's own rows with the snapshot's put on top of them, so it
+        // node's own rows (but for the merkle ones) with the snapshot's put
+        // on top of them, so it
         // is a plain refusal, laid to what came.
         //
         // ONE CHECK. From here to where this state is written as the

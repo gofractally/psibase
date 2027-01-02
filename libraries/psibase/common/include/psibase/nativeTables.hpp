@@ -59,8 +59,9 @@ namespace psibase
    // than its hash (doc/consensus/claims-build.md, H.4).
    // The claim gas record (ClaimGasRow): one row, which a service writes
    static constexpr NativeTableNum claimGasTable = 32;  // objective
-   // The root of the last block that had merkle events (EventRootRow): one
-   // row, the node's alone
+   // Of the last block that had merkle events: its event root
+   // (EventRootRow, index 0) and, from the end of the block after it, both
+   // its roots (ProvenRootsRow, index 1). One row each, the node's alone
    static constexpr NativeTableNum eventRootTable = 33;  // objective
    // The further code entries of accounts (CodeEntriesRow): a service
    // writes the rows, and the node holds each to its canonical form
@@ -1338,6 +1339,22 @@ namespace psibase
       auto                  key() const -> KeyPrefixType;
       PSIO_REFLECT(EventRootRow, definitionWillNotChange(), blockNum, eventRoot)
       friend bool operator==(const EventRootRow&, const EventRootRow&) = default;
+   };
+
+   // Both parts of the `merkleRoot` of header `blockNum + 1`, where block
+   // `blockNum` had merkle events. The node puts it at the end of block
+   // `blockNum + 1`. 44 bytes packed.
+   auto provenRootsKey() -> KeyPrefixType;
+   struct ProvenRootsRow
+   {
+      BlockNum                     blockNum  = 0;
+      std::array<std::uint8_t, 20> stateRoot = {};
+      std::array<std::uint8_t, 20> eventRoot = {};
+
+      static constexpr auto db = psibase::DbId::native;
+      auto                  key() const -> KeyPrefixType;
+      PSIO_REFLECT(ProvenRootsRow, definitionWillNotChange(), blockNum, stateRoot, eventRoot)
+      friend bool operator==(const ProvenRootsRow&, const ProvenRootsRow&) = default;
    };
 
    // The claim gas record (doc/consensus/claims.md, section 7;

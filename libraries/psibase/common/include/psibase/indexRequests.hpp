@@ -102,8 +102,8 @@ namespace psibase
       std::uint32_t maxCannotFailEventsPerTransaction = defaultCannotFailEventsPerTransaction;
       /// The most a block may make: at most maxBlockIndexEvents.
       std::uint32_t maxCannotFailEventsPerBlock = defaultCannotFailEventsPerBlock;
-      /// The index service whose root is the header's eventMerkleRoot;
-      /// account 0 for none.
+      /// The one service that may give `merkleEvent` another account as
+      /// the emitter; account 0 for none.
       AccountNumber eventRootService = {};
 
       static constexpr auto db = psibase::DbId::native;
@@ -195,8 +195,9 @@ namespace psibase
       BlockTime                        blockTime = {};
       PSIO_REFLECT(IndexArgs, emitter, key, value, eventNum, gas, blockNum, blockTime)
    };
-   /// The arguments of the action `endBlock`, which the node gives the
-   /// chain's root service at the end of every block (sender 0).
+   /// The arguments of the action `endBlock`, which the node program written
+   /// in C++ still gives the service the row names, at the end of every
+   /// block (sender 0). The Rust node program calls no service then.
    struct EndBlockArgs
    {
       BlockNum  blockNum = 0;

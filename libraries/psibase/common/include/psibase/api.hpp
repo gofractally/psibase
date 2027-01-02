@@ -362,7 +362,8 @@ namespace psibase
       /// Appends a merkle event to the block's, and returns its place among
       /// them
       ///
-      /// `emitter`: the calling service, or for a privileged service any.
+      /// `emitter`: the calling service; any account where the caller is
+      /// the service that `IndexConfigRow::eventRootService` names.
       PSIBASE_NATIVE(merkleEvent)
       std::uint32_t merkleEvent(std::uint64_t emitter,
                                 const char*   key,
@@ -373,6 +374,23 @@ namespace psibase
       /// How many times this transaction called `merkleSet` so far
       PSIBASE_NATIVE(merkleCount)
       std::uint32_t merkleCount();
+
+      /// For a query only: the proof that `key` of the calling service has
+      /// this value under the `merkleRoot` of the header in the status row
+      /// (`head`)
+      ///
+      /// A `valueLen` of 0xffffffff: that the key has none. The answer is,
+      /// by the destination rule, the event root of the block before that
+      /// header (20 bytes), then the proof; at most 3288 bytes in all.
+      /// Aborts if it is not so, or if the last block changed it: the next
+      /// block's header proves that.
+      PSIBASE_NATIVE(merkleProve)
+      std::int64_t merkleProve(const char*   key,
+                               std::uint32_t keyLen,
+                               const char*   value,
+                               std::uint32_t valueLen,
+                               char*         dest,
+                               std::int32_t  destSize);
 
       /// Gets the current value of a clock in nanoseconds.
       ///
@@ -529,12 +547,6 @@ namespace psibase
                                const char*   value,
                                std::uint32_t valueSize,
                                std::uint32_t flags);
-
-      /// For an index service that cannot fail, while it indexes: reports
-      /// the root (32 bytes) of what it keeps. The root the chain's root
-      /// service reports is the block's.
-      PSIBASE_NATIVE(indexSetRoot)
-      void indexSetRoot(const char* root, std::uint32_t size);
 
       /// For a privileged service, in a transaction: the sum of the gas
       /// stated in the transaction's index requests so far.
@@ -1428,6 +1440,20 @@ namespace psibase
    inline std::uint32_t merkleCount()
    {
       return raw::merkleCount();
+   }
+
+   /// For a query: the bytes of [raw::merkleProve] for `key` and `value`
+   /// (none: that the key has none)
+   inline std::vector<char> merkleProve(std::span<const char>                key,
+                                        std::optional<std::span<const char>> value)
+   {
+      std::vector<char> answer(3288);
+      answer.resize(
+          raw::merkleProve(key.data(), static_cast<std::uint32_t>(key.size()),
+                           value ? value->data() : nullptr,
+                           value ? static_cast<std::uint32_t>(value->size()) : 0xffffffffu,
+                           answer.data(), static_cast<std::int32_t>(answer.size())));
+      return answer;
    }
 
    /// Get the maximum key-value pair which has key as a prefix

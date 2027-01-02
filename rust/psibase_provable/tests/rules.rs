@@ -47,7 +47,7 @@ fn events(n: u32) -> Vec<Hash> {
 #[test]
 fn the_hashes_and_roots_are_as_the_vectors_say() {
     let text = include_str!("vectors.txt");
-    let mut seen = 0;
+    let mut seen = std::collections::BTreeSet::new();
     for line in text.lines().filter(|line| !line.starts_with('#')) {
         let f: Vec<&str> = line.split(' ').collect();
         let n = |i: usize| f[i].parse::<u32>().unwrap();
@@ -80,12 +80,41 @@ fn the_hashes_and_roots_are_as_the_vectors_say() {
                 &root(&tree(n(1))),
                 &Ordered::Events.root(&events(n(2))),
             )),
+            "shows" => {
+                let root = unhex(f[1]).try_into().unwrap();
+                match Proof::from_bytes(&unhex(f[3])).and_then(|p| check(&root, &key(n(2)), &p)) {
+                    Some(Some(value)) => hex(&value),
+                    Some(None) => "absent".into(),
+                    None => "nothing".into(),
+                }
+            }
+            "at" => {
+                let tree = match f[1] {
+                    "58" => Ordered::Events,
+                    _ => Ordered::Range,
+                };
+                let (leaves, bytes) = (events(n(2)), unhex(f[4]));
+                let root = tree.root(&leaves);
+                let root = match f[5] {
+                    // (the other tree's own root is another: this is the events')
+                    "no" => Ordered::Events.root(&leaves),
+                    _ => root,
+                };
+                let leaf = &leaves[n(3) as usize];
+                let holds =
+                    Place::from_bytes(&bytes).is_some_and(|proof| tree.check(&root, leaf, &proof));
+                if holds {
+                    let made = tree.prove(&leaves, n(3) as u64).unwrap();
+                    assert_eq!(made.to_bytes(), bytes, "{line}");
+                }
+                ["no", "yes"][holds as usize].into()
+            }
             other => panic!("{other}"),
         };
         assert_eq!(&got, f.last().unwrap(), "{line}");
-        seen += 1;
+        seen.insert(f[0]);
     }
-    assert!(seen > 0);
+    assert_eq!(seen.len(), 10, "every kind of line");
 }
 
 #[test]
@@ -225,20 +254,23 @@ fn a_leaf_is_proven_at_its_place_and_no_other() {
     for n in 1..20 {
         let leaves = events(n);
         let (count, root) = (n as u64, Ordered::Events.root(&leaves));
+        assert_eq!(Ordered::Events.prove(&leaves, count), None);
         for i in 0..count {
-            let leaf = &leaves[i as usize];
-            let way = siblings(&leaves, i as usize);
-            let check =
-                |place, count, way: &[Hash]| Ordered::Events.check(&root, leaf, place, count, way);
-            assert!(check(i, count, &way));
+            let proof = Ordered::Events.prove(&leaves, i).unwrap();
+            let check = |change: &dyn Fn(&mut Place)| {
+                let mut changed = proof.clone();
+                change(&mut changed);
+                Ordered::Events.check(&root, &leaves[i as usize], &changed)
+            };
+            assert!(check(&|_| {}));
             for place in (0..=count).filter(|place| *place != i) {
-                assert!(!check(place, count, &way));
+                assert!(!check(&|p| p.index = place));
             }
             // Of three leaves the last has the path it would have of two
             for other in (0..2 * count).filter(|other| *other != count) {
-                assert!(!check(i, other, &way), "{i} of {count} as of {other}");
+                assert!(!check(&|p| p.count = other), "{i} of {count} as of {other}");
             }
-            assert!(!check(i, count, &[&way[..], &[[1; 20]]].concat()));
+            assert!(!check(&|p| p.siblings.push([1; 20])));
         }
     }
 }
@@ -254,9 +286,10 @@ fn a_root_of_one_kind_is_no_root_of_another() {
         Ordered::Range.root(&leaf),
     );
     assert!(state != events && events != range && state != range);
-    assert!(Ordered::Events.check(&events, &leaf[0], 0, 1, &[]));
-    assert!(!Ordered::Events.check(&range, &leaf[0], 0, 1, &[]));
-    assert!(!Ordered::Events.check(&state, &leaf[0], 0, 1, &[]));
+    let proof = Ordered::Events.prove(&leaf, 0).unwrap();
+    assert!(Ordered::Events.check(&events, &leaf[0], &proof));
+    assert!(!Ordered::Events.check(&range, &leaf[0], &proof));
+    assert!(!Ordered::Events.check(&state, &leaf[0], &proof));
 }
 
 /// What a verifier calls, against a header.
@@ -288,36 +321,28 @@ fn a_header_proves_a_value_an_absence_and_an_event() {
     // No header of a state with leaves shows a key absent by "no leaf"
     assert!(!holds(7, 30, None, &Proof::default(), &event_root));
 
-    let way = siblings(&events, 4);
-    let event = |value: u32, at, state: &Hash| {
-        event_holds(&header, (7, &word(4), &word(value)), at, &way, state)
+    let proof = Ordered::Events.prove(&events, 4).unwrap();
+    let event = |value: u32, index, state: &Hash| {
+        let proof = Place {
+            index,
+            ..proof.clone()
+        };
+        event_holds(&header, (7, &word(4), &word(value)), &proof, state)
     };
-    assert!(event(4, (4, 5), &state));
-    assert!(!event(5, (4, 5), &state));
-    assert!(!event(4, (3, 5), &state));
-    assert!(!event(4, (4, 5), &EMPTY));
+    assert!(event(4, 4, &state));
+    assert!(!event(5, 4, &state));
+    assert!(!event(4, 3, &state));
+    assert!(!event(4, 4, &EMPTY));
 }
 
 /// Inputs of one kind in the place of another.
 #[test]
 fn no_hash_of_one_kind_is_one_of_another() {
-    // A fork's two sides as the path and value of a leaf, and the reverse
-    let two = tree(2);
-    let sides: Vec<Hash> = two.iter().map(|(p, v)| leaf(p, v)).collect();
-    let mut proof = Proof {
-        count: 2,
-        path: sides[0],
-        value: sides[1],
-        ..Proof::default()
-    };
-    assert_eq!(check(&root(&two), &sides[0], &proof), None);
-    proof.count = 1;
-    assert_eq!(check(&root(&two), &sides[0], &proof), None);
+    // These three hash 41 bytes: only the first byte tells them apart
     let (a, b) = ([1; 20], [2; 20]);
-    // All of these hash 41 bytes
-    let (state, inner) = (leaf(&a, &b), Ordered::Events.root(&[a, b]));
-    assert_ne!(merkle_root(&a, &b)[..20], state);
-    assert_ne!(inner, Ordered::Events.root(&[state]));
+    let inner = Ordered::Events.prove(&[a, b, a], 2).unwrap().siblings[0];
+    let (leaf, header) = (leaf(&a, &b), merkle_root(&a, &b));
+    assert!(inner != leaf && inner != header[..20] && leaf != header[..20]);
     // An account and key as a value
     let named = [&[1][..], &7u64.to_le_bytes(), b"key"].concat();
     assert_ne!(value_hash(&named), path(Kind::Row, 7, b"key"));
@@ -325,6 +350,11 @@ fn no_hash_of_one_kind_is_one_of_another() {
 
 #[test]
 fn bytes_that_are_no_proof_are_refused() {
+    // (neither form can be read as the other: see the lengths)
+    for n in 0..65 {
+        assert!(Proof::from_bytes(&vec![0; 16 + 20 * n]).is_none());
+        assert!(Place::from_bytes(&vec![0; 68 + 20 * n]).is_none());
+    }
     let bytes = prove(&tree(17), &key(3)).to_bytes();
     assert!(Proof::from_bytes(&bytes).is_some());
     assert_eq!(Proof::from_bytes(&bytes[..bytes.len() - 1]), None);

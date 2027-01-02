@@ -1948,8 +1948,8 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             "slot {slot}, block {block}"
         );
     }
-    // Both kinds of node-owned row can occur in one delta. The row of the
-    // event root is taken in its exact form alone, and never removed.
+    // Both kinds of node-owned row can occur in one delta. The two rows of
+    // event roots are taken in their exact form alone, and never removed.
     let root = key_of(nt::EVENT_ROOT_TABLE);
     assert_eq!(root, [0, 33, 0]);
     let event_root = nt::EventRootRow {
@@ -1958,6 +1958,8 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     };
     let bytes = psio::to_pssz(&event_root);
     assert_eq!(bytes, [&387u32.to_le_bytes()[..], &[7; 20]].concat());
+    let both = [0, 33, 1];
+    let both_bytes = [&387u32.to_le_bytes()[..], &[8; 20], &[7; 20]].concat();
     apply(&|delta| {
         delta.put(
             state_delta::NATIVE,
@@ -1965,12 +1967,16 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             &psio::to_pssz(&row),
         );
         delta.put(state_delta::NATIVE, &root, &bytes);
+        delta.put(state_delta::NATIVE, &both, &both_bytes);
     })
     .unwrap();
     for (key, value) in [
         (root.clone(), psio::to_pssz(&row)),
         (root.clone(), bytes[..23].to_vec()),
         ([&root[..], &[0]].concat(), bytes.clone()),
+        (root.clone(), both_bytes.clone()),
+        (both.to_vec(), bytes.clone()),
+        (vec![0, 33, 2], both_bytes.clone()),
     ] {
         assert_eq!(
             refused(key, value),
@@ -1978,6 +1984,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         );
     }
     assert!(apply(&|delta| delta.remove(state_delta::NATIVE, &root)).is_err());
+    assert!(apply(&|delta| delta.remove(state_delta::NATIVE, &both)).is_err());
 
     // A row of the record is never removed.
     assert_eq!(

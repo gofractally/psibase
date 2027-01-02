@@ -2031,10 +2031,7 @@ impl ForkDb {
                 // taken for one with no chain, with every other row of
                 // the chain it had: it is NOT told from an empty store
                 // here, and the chain's first block does not reach its
-                // end on it. What such a node does, by blocks, by state
-                // deltas and by a snapshot, is in the list "WHAT A NODE
-                // DOES NOT TELL FROM ANOTHER'S FAULT TODAY" of
-                // tests/deployment_root.rs.)
+                // end on it.)
                 let mut state = BlockHeaderState::initial();
                 state.revision = Some(head_revision);
                 this.head = *state.block_id();

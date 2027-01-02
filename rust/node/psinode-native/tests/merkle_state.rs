@@ -26,7 +26,9 @@ use psibase::{
     StateChecksum, StateSignature, Tapos, Transaction,
 };
 use psibase_provable::{self as rule, Kind, Ordered};
-use psinode_native::db::{Database, SharedDatabase};
+use psinode_native::block_context::BlockContext;
+use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase};
+use psinode_native::db_mode::DbMode;
 use psinode_native::fork_db::{
     build_state_checksum, ForkDb, ForkError, SnapshotPart, SnapshotSender,
 };
@@ -34,6 +36,7 @@ use psinode_native::state_delta_merge;
 use psinode_native::state_deltas::{self, StateDeltas};
 use psinode_native::state_tree;
 use psinode_native::system_context::SystemContext;
+use psinode_native::transaction_context::TransactionContext;
 use psinode_native::vm_engine::WasmCache;
 use psinode_native::Error;
 use psinode_storage::{DatabaseConfig, OpenMode};
@@ -273,9 +276,13 @@ fn the_vectors_are_what_the_rule_gives() {
 /// from `lower` up to `upper`. `05 klen key vlen(2) value` is `merkleSet`,
 /// `06 klen key` the same with the length -1, `07 klen key vlen(2) value
 /// emitter(8)` is `merkleEvent`, `08 n` fails unless `merkleCount` is n,
-/// `09 db` opens a database by its number. `03` fails, `00` ends. A
+/// `09 db` opens a database by its number, `0a 0` asks for a proof, `0b 10`
+/// and 16 bytes fails unless they are what `kvGetStorageUsage` begins with,
+/// `0c n` unless the last `merkleEvent` gave n. `03` fails, `00` ends. A
 /// transaction without the marker (the first block's, `startBlock`) does
-/// nothing.
+/// nothing. An action of sender [`ASKS`] is a query: its arguments are the
+/// two last of `merkleProve` but the destination (`vlen(4) klen(4) key value`),
+/// and its answer is that of the call.
 const TRANSACT: &str = r#"
 (module
   (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
@@ -286,13 +293,25 @@ const TRANSACT: &str = r#"
   (import "env" "merkleSet" (func $merkleSet (param i32 i32 i32 i32)))
   (import "env" "merkleEvent" (func $merkleEvent (param i64 i32 i32 i32 i32) (result i32)))
   (import "env" "merkleCount" (func $merkleCount (result i32)))
+  (import "env" "merkleProve"
+    (func $merkleProve (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "kvGetStorageUsage" (func $usage (param i32 i32) (result i64)))
   (memory (export "memory") 3)
   ;; (the transaction is placed at 1024 for processTransaction)
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
-  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "called") (param $sender i64) (param i64 i64) (param $at i32) (param i32)
+    (local $key i32) (local $klen i32)
+    (if (i64.ne (local.get $sender) (i64.const 65536)) (then (return)))
+    (local.set $key (i32.add (local.get $at) (i32.const 8)))
+    (local.set $klen (i32.load offset=4 align=1 (local.get $at)))
+    (call $setRetval (i32.const 65536)
+      (i32.wrap_i64 (call $merkleProve (local.get $key) (local.get $klen)
+        (i32.add (local.get $key) (local.get $klen)) (i32.load align=1 (local.get $at))
+        (i32.const 65536) (i32.const 65536)))))
   (func (export "processTransaction") (param $at i32) (param $size i32)
     (local $p i32) (local $end i32) (local $op i32)
-    (local $klen i32) (local $vlen i32) (local $v i32)
+    (local $klen i32) (local $vlen i32) (local $v i32) (local $place i32)
     (local.set $end (i32.add (i32.const 1024) (local.get $size)))
     (local.set $p (i32.const 1024))
     (block $found
@@ -316,7 +335,26 @@ const TRANSACT: &str = r#"
         (then
           (drop (call $kvOpen (local.get $klen) (i32.const 0) (i32.const 0) (i32.const 3)))
           (br $ops)))
+      (if (i32.eq (local.get $op) (i32.const 10))
+        (then
+          (drop (call $merkleProve (local.get $p) (i32.const 0) (i32.const 0) (i32.const -1)
+            (i32.const 65536) (i32.const 65536)))
+          (br $ops)))
+      (if (i32.eq (local.get $op) (i32.const 12))
+        (then
+          (if (i32.ne (local.get $place) (local.get $klen)) (then (unreachable)))
+          (br $ops)))
       (local.set $v (i32.add (local.get $p) (local.get $klen)))
+      (if (i32.eq (local.get $op) (i32.const 11))
+        (then
+          ;; (the 32 bytes before the script)
+          (drop (call $usage (i32.const 992) (i32.const 32)))
+          (if (i64.ne (i64.load (i32.const 992)) (i64.load align=1 (local.get $p)))
+            (then (unreachable)))
+          (if (i64.ne (i64.load (i32.const 1000)) (i64.load offset=8 align=1 (local.get $p)))
+            (then (unreachable)))
+          (local.set $p (local.get $v))
+          (br $ops)))
       (if (i32.eq (local.get $op) (i32.const 2))
         (then
           (call $kvRemove (call $native) (local.get $p) (local.get $klen))
@@ -346,7 +384,7 @@ const TRANSACT: &str = r#"
           (call $merkleSet (local.get $p) (local.get $klen) (local.get $v) (local.get $vlen))))
       (if (i32.eq (local.get $op) (i32.const 7))
         (then
-          (drop (call $merkleEvent
+          (local.set $place (call $merkleEvent
             (i64.load align=1 (i32.add (local.get $v) (local.get $vlen)))
             (local.get $p) (local.get $klen) (local.get $v) (local.get $vlen)))
           (local.set $v (i32.add (local.get $v) (i32.const 8)))))
@@ -356,6 +394,8 @@ const TRANSACT: &str = r#"
   (func $native (result i32)
     (call $kvOpen (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 3))))
 "#;
+
+const ASKS: u64 = 65536;
 
 /// One step of a transaction's script.
 #[derive(Clone)]
@@ -371,6 +411,12 @@ enum Op {
     /// Fails unless `merkleCount` is this.
     Count(u8),
     Open(u8),
+    /// `merkleProve`, in a transaction.
+    Prove,
+    /// Fails unless the storage added and removed so far are these.
+    Usage(u64, u64),
+    /// Fails unless the last event was given this place.
+    Place(u8),
     /// The transaction fails here: what it wrote is undone and it is not
     /// in the block.
     Fail,
@@ -384,6 +430,16 @@ fn unset(key: &str) -> Op {
 }
 fn event(emitter: u64, key: &str, value: &str) -> Op {
     Op::Event(emitter, key.into(), value.into())
+}
+
+/// The put of the row that names the service which may give an event another
+/// account as its emitter.
+fn names(service: u64) -> Op {
+    let row = psibase::IndexConfigRow {
+        eventRootService: AccountNumber::new(service),
+        ..Default::default()
+    };
+    Op::Put(psio::to_key(&row.key()), psio::to_pssz(&row))
 }
 
 fn signed(transaction: Transaction) -> SignedTransaction {
@@ -449,6 +505,12 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
             }
             Op::Count(n) => data.extend_from_slice(&[8, *n]),
             Op::Open(db) => data.extend_from_slice(&[9, *db]),
+            Op::Prove => data.extend_from_slice(&[10, 0]),
+            Op::Usage(added, removed) => {
+                let both = [added.to_le_bytes(), removed.to_le_bytes()].concat();
+                with_key(&mut data, 11, &both);
+            }
+            Op::Place(n) => data.extend_from_slice(&[12, *n]),
             Op::Fail => data.push(3),
         }
     }
@@ -739,6 +801,54 @@ impl Node {
     }
 }
 
+/// A query of `transact` on this state: what `merkleProve` answers it for
+/// this key and value, or the text it fails with.
+fn ask(
+    system_context: &Rc<SystemContext>,
+    state: ConstRevisionPtr,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(rule::Hash, rule::Proof), String> {
+    let mut args = value
+        .map_or(u32::MAX, |v| v.len() as u32)
+        .to_le_bytes()
+        .to_vec();
+    args.extend_from_slice(&(key.len() as u32).to_le_bytes());
+    args.extend_from_slice(key.as_bytes());
+    args.extend_from_slice(value.unwrap_or_default().as_bytes());
+    // (a query's run has a writer, for what it may keep on this node alone)
+    let writer = system_context.shared_database.create_writer();
+    let bc = BlockContext::new(system_context, state, writer, true).unwrap();
+    let query = Rc::new(SignedTransaction::default());
+    let tc = TransactionContext::new(&bc, query, DbMode::rpc());
+    let action = Action {
+        sender: AccountNumber::new(ASKS),
+        service: psibase::TRANSACTION_SERVICE,
+        rawData: args,
+        ..Default::default()
+    };
+    tc.exec_non_trx_action(0, action).map_err(|e| e.what())?;
+    let answer: Vec<u8> = tc.take_trace().action_traces[0].raw_retval.clone().into();
+    let (events, proof) = answer.split_first_chunk().unwrap();
+    Ok((*events, rule::Proof::from_bytes(proof).unwrap()))
+}
+
+/// What the answer to [`ask`] shows a verifier that has this header.
+fn shows(
+    header: &psibase::BlockHeader,
+    key: &str,
+    value: Option<&str>,
+    (events, proof): &(rule::Hash, rule::Proof),
+) -> bool {
+    rule::state_holds(
+        &header.merkleRoot.into(),
+        (Kind::Row, OWN, key.as_bytes()),
+        value.map(str::as_bytes),
+        proof,
+        events,
+    )
+}
+
 fn id_of(block: &SignedBlock) -> Checksum256 {
     psibase::block_id(&block.block.header)
 }
@@ -870,18 +980,34 @@ fn check(node: &Node, block: &SignedBlock, what: &str) -> [u8; 32] {
 /// transaction that fails after the same kinds of writes, which leaves
 /// nothing. A node that follows agrees on every block, and so does one that
 /// is stopped and started between two. Every key that was ever set is then
-/// proven against the next block's header: its value, or that it has none.
+/// proven against the next block's header: its value, or that it has none;
+/// by the node's tree, and by a query of the service, which is refused what
+/// is not so and what only the header after that will prove. The row of the
+/// two roots is of the last block before that had events.
 #[test]
 fn a_header_has_the_root_of_what_the_block_before_kept_and_emitted() {
     let other = named("bob");
     let long = "v".repeat(5000);
     let blocks: Vec<(Vec<Op>, Vec<Op>)> = vec![
         (
-            vec![Op::Count(0), set("a", "1"), set("b", "2"), Op::Count(2)],
+            vec![
+                Op::Count(0),
+                set("a", "1"),
+                set("b", "2"),
+                Op::Count(2),
+                Op::Usage(432, 0),
+                names(OWN),
+            ],
             vec![set("a", "9"), set("z", "9"), event(OWN, "z", "9")],
         ),
         (
-            vec![set("a", "3"), set("c", ""), set("c", ""), Op::Count(3)],
+            vec![
+                set("a", "3"),
+                set("c", ""),
+                set("c", ""),
+                Op::Count(3),
+                Op::Usage(216, 0),
+            ],
             vec![unset("b"), unset("a")],
         ),
         (
@@ -889,9 +1015,12 @@ fn a_header_has_the_root_of_what_the_block_before_kept_and_emitted() {
                 event(OWN, "e", "1"),
                 unset("b"),
                 unset("never"),
+                Op::Usage(0, 216),
+                Op::Place(0),
                 event(other, "e", "1"),
                 event(OWN, "e", "1"),
                 Op::Count(2),
+                Op::Place(2),
             ],
             vec![event(OWN, "lost", ""), set("b", "9")],
         ),
@@ -919,12 +1048,12 @@ fn a_header_has_the_root_of_what_the_block_before_kept_and_emitted() {
     follower.follows(&first, "the first block");
     let mut with_code = leaves(&node.native(), &kept);
     let mut events = vec![];
+    let mut proven_roots = None;
     let code = accounts(&node.native());
     let code = leaf(OWN, &code[&OWN]).unwrap();
 
     for (at, (taken, failing)) in blocks.iter().enumerate() {
         let what = format!("block {}", at + 3);
-        let before = node.db.get_head_revision();
         kept.events.clear();
         for op in taken {
             match op {
@@ -964,9 +1093,8 @@ fn a_header_has_the_root_of_what_the_block_before_kept_and_emitted() {
 
         // What the block BEFORE left, proven against this block's header
         let header: [u8; 32] = block.block.header.merkleRoot.into();
-        let rows = Database::new(node.shared.clone(), before);
         let tree = Database::new(node.shared.clone(), node.db.get_head_revision());
-        let _reading = (rows.start_read().unwrap(), tree.start_read().unwrap());
+        let _reading = tree.start_read().unwrap();
         let event_root = if events.is_empty() {
             rule::EMPTY
         } else {
@@ -974,7 +1102,7 @@ fn a_header_has_the_root_of_what_the_block_before_kept_and_emitted() {
         };
         let holds = |kind, account, key: &str, value: Option<&[u8]>| {
             let path = rule::path(kind, account, key.as_bytes());
-            let proof = state_tree::prove(&rows, &tree, &path).unwrap();
+            let proof = state_tree::prove(&tree, &path).unwrap();
             rule::state_holds(
                 &header,
                 (kind, account, key.as_bytes()),
@@ -996,34 +1124,123 @@ fn a_header_has_the_root_of_what_the_block_before_kept_and_emitted() {
             assert!(!holds(Kind::Row, OWN, key, Some(b"9")), "{what}: {key:?}");
             assert_eq!(holds(Kind::Row, OWN, key, None), value.is_none());
             assert!(holds(Kind::Row, other, key, None), "{what}: another's");
+
+            let what = format!("{what}: asked for {key:?}");
+            let ask = |value: Option<&str>| {
+                ask(
+                    &node.system_context,
+                    node.db.get_head_revision(),
+                    key,
+                    value,
+                )
+            };
+            let value = value.map(|value| std::str::from_utf8(value).unwrap());
+            let answer = ask(value).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(shows(&block.block.header, key, value, &answer), "{what}");
+            assert_eq!(answer.0, event_root, "{what}");
+            let now = kept.entries.get(key).map(|value| &value[..]);
+            for asked in [now, Some("8"), None] {
+                if asked == value {
+                    continue;
+                }
+                let refused = ask(asked).expect_err(&what);
+                let why = if asked == now {
+                    state_tree::NEXT_HEADER_PROVES
+                } else {
+                    state_tree::NOT_THE_VALUE
+                };
+                assert!(refused.contains(why), "{what}, {asked:?}: {refused}");
+            }
         }
+        if !events.is_empty() {
+            let number = block.block.header.blockNum - 1;
+            proven_roots = Some(
+                [
+                    &number.to_le_bytes()[..],
+                    &rule::root(&with_code),
+                    &event_root,
+                ]
+                .concat(),
+            );
+        }
+        assert_eq!(
+            node.native().get(&[0, 33, 1][..]),
+            proven_roots.as_ref(),
+            "{what}"
+        );
         with_code = leaves(&node.native(), &kept);
         events = event_leaves(&kept);
     }
     assert!(kept.entries.is_empty(), "every entry was removed again");
+    assert!(proven_roots.is_some());
+
+    let (_, failed) = node.produce_one(script(n + 1, &[Op::Prove]));
+    let failed = failed.expect("a transaction asked for a proof");
+    assert!(failed.contains("for a query only"), "{failed}");
 }
 
-/// A SERVICE SPEAKS IN ITS OWN NAME. Without the privileged flag an event
-/// in another account's name is refused and one in its own is taken. And no
-/// service reaches the entries or the tree as a database, the privileged
-/// one included.
+/// A SERVICE SPEAKS IN ITS OWN NAME, the privileged one too. Another account
+/// is the emitter only where the caller is the one service that
+/// `eventRootService` names, from the moment the row is written until it
+/// names another. And no service reaches the entries or the tree as a
+/// database, the privileged one included.
 #[test]
 fn a_service_writes_nothing_provable_in_anothers_name() {
-    let mut node = Node::new("own-name");
-    node.start_with(genesis_with(0, &[]));
-    let first = node.finish();
-    check(&node, &first, "the first block");
-    let (block, failed) = node.produce_one(script(1, &[event(named("bob"), "k", "v")]));
-    let failed = failed.expect("an event in bob's name was taken");
-    assert!(failed.contains("in its own name only"), "{failed}");
-    check(&node, &block, "refused");
-    let (block, failed) = node.produce_one(script(2, &[event(OWN, "k", "v")]));
-    assert_eq!(failed, None);
-    let kept = Kept {
-        events: vec![(OWN, "k".into(), "v".into())],
-        ..Default::default()
-    };
-    check_with(&node, &block, &kept, "its own");
+    let bob = named("bob");
+    for flags in [0, CodeRow::IS_PRIVILEGED] {
+        let mut node = Node::new("own-name");
+        node.start_with(genesis_with(flags, &[]));
+        let first = node.finish();
+        check(&node, &first, "the first block");
+        let refused = |node: &mut Node, n: u32, ops: &[Op], what: &str| {
+            let (block, failed) = node.produce_one(script(n, ops));
+            let failed = failed.unwrap_or_else(|| panic!("{flags}, {what}: taken"));
+            assert!(failed.contains("in its own name only"), "{what}: {failed}");
+            check(node, &block, what);
+        };
+        let taken = |node: &mut Node, n: u32, ops: &[Op], emitter: u64, what: &str| {
+            let (block, failed) = node.produce_one(script(n, ops));
+            assert_eq!(failed, None, "{flags}, {what}");
+            let kept = Kept {
+                events: vec![(emitter, "k".into(), "v".into())],
+                ..Default::default()
+            };
+            check_with(node, &block, &kept, what);
+        };
+        let for_bob = event(bob, "k", "v");
+        refused(&mut node, 1, &[for_bob.clone()], "no service is named");
+        taken(&mut node, 2, &[event(OWN, "k", "v")], OWN, "its own");
+        if flags == 0 {
+            continue;
+        }
+        // (only a privileged service writes the row)
+        let ops = [names(OWN), for_bob.clone()];
+        taken(&mut node, 3, &ops, bob, "named in the same transaction");
+        taken(
+            &mut node,
+            4,
+            &[for_bob.clone()],
+            bob,
+            "named in a block before",
+        );
+        let ops = [names(bob), for_bob.clone()];
+        refused(&mut node, 5, &ops, "another is named");
+        taken(
+            &mut node,
+            6,
+            &[for_bob.clone()],
+            bob,
+            "what named bob failed",
+        );
+        taken(
+            &mut node,
+            7,
+            &[names(bob), event(OWN, "k", "v")],
+            OWN,
+            "bob is named",
+        );
+        refused(&mut node, 8, &[for_bob], "bob is named, and did not call");
+    }
 
     let mut node = Node::new("no-database");
     node.produce(vec![]);
@@ -1055,6 +1272,40 @@ fn a_block_takes_ten_thousand_entries_and_no_more() {
         assert_eq!(scripts(&block), in_the_block, "{over} over");
         let rows = node.rows(DbId::MerkleRows).len();
         assert_eq!(rows, 10_001, "with the leaf of transact's code");
+    }
+}
+
+/// A TRANSACTION THE BLOCK HAS NO ROOM FOR WAITS for the next one where it
+/// came from the producer's queue; one that no block has room for does not.
+/// The same for entries and for events, each under a limit of its own: a
+/// block full of the one takes the other.
+#[test]
+fn a_transaction_a_full_block_has_no_room_for_is_offered_again() {
+    let sets = |n: usize| vec![set("k", "v"); n];
+    let events = |n: usize| vec![event(OWN, "k", "v"); n];
+    let mut node = Node::new("no-room");
+    node.produce(vec![]);
+    for (what, of, other) in [
+        (
+            "entries",
+            &sets as &dyn Fn(usize) -> Vec<Op>,
+            event(OWN, "k", "v"),
+        ),
+        ("events", &events, set("k", "v")),
+    ] {
+        node.start();
+        let push =
+            |node: &mut Node, n: u32, ops: &[Op]| node.db.push_transaction(script(n, ops)).unwrap();
+        assert!(push(&mut node, 1, &of(6_000)).is_none());
+        let waits = push(&mut node, 2, &of(4_001)).expect(what);
+        assert!(push(&mut node, 3, &of(4_000)).is_none());
+        assert!(push(&mut node, 4, &[other]).is_none());
+        assert_eq!(scripts(&node.finish()), 3, "{what}");
+        assert_eq!(scripts(&node.produce(vec![waits])), 1, "{what}: the next");
+        // (in a block with no other before it, where it is the one over the limit)
+        node.start();
+        assert!(push(&mut node, 5, &of(10_001)).is_none(), "{what}: alone");
+        assert_eq!(scripts(&node.finish()), 0, "{what}: alone");
     }
 }
 
@@ -1336,7 +1587,9 @@ fn with_merkle_root(header: &psibase::BlockHeader, root: [u8; 32]) -> psibase::B
 /// BROUGHT TO BLOCK 6 BY THE DELTAS OF THE BLOCKS 2 TO 6, a node has the
 /// producer's rows after each, and runs blocks 7 and 8 on them. A delta
 /// under a next header with another root, or with the root of the block
-/// before, is refused and leaves the state as it was.
+/// before, is refused and leaves the state as it was. Between two deltas a
+/// node has the tree of the head's own rows: a query has a proof where that
+/// is the one under the head's header (block 6 wrote nothing), and none else.
 #[test]
 fn a_node_joined_by_state_deltas_ends_the_next_block_with_its_root() {
     const TO: usize = 4;
@@ -1382,6 +1635,18 @@ fn a_node_joined_by_state_deltas_ends_the_next_block_with_its_root() {
             let joined = apply(next).unwrap_or_else(|e| panic!("the delta {i}: {e}"));
             assert_eq!(joined.head.blockId, id_of(&served.blocks[i]));
             assert!(state_of(&shared) == served.states[i], "after delta {i}");
+            let value = served.kept[i].entries.get("a").map(|value| &value[..]);
+            let answer = ask(&system_context, shared.get_head(), "a", value);
+            if i == 4 {
+                let header = &served.blocks[i].block.header;
+                assert!(shows(header, "a", value, &answer.unwrap()), "delta {i}");
+            } else {
+                let refused = answer.expect_err("a proof under no header");
+                assert!(
+                    refused.contains(state_tree::NEXT_HEADER_PROVES),
+                    "{refused}"
+                );
+            }
             head = Some(joined.head);
         }
         state_deltas::finish_join(&system_context, &writer, &head.expect("a head")).unwrap();
@@ -1501,7 +1766,11 @@ fn sent(source: &Node) -> Sent {
 /// what the algorithm of this chain answers for a producer that has no
 /// key: the block the header commits.)
 fn takes(name: &str, sent: &Sent) -> (Node, Result<Option<Checksum256>, ForkError>) {
-    let mut node = with_deltas(name);
+    takes_on(with_deltas(name), sent)
+}
+
+/// [`takes`], by a node that may have blocks already.
+fn takes_on(mut node: Node, sent: &Sent) -> (Node, Result<Option<Checksum256>, ForkError>) {
     let mut validator = Box::new(node.db.light_validate().unwrap());
     for header in &sent.headers {
         let number = header.block.header.blockNum;
@@ -1534,6 +1803,45 @@ fn takes(name: &str, sent: &Sent) -> (Node, Result<Option<Checksum256>, ForkErro
         .db
         .apply_snapshot(loader, &sent.hash, &[a_state_signature()]);
     (node, taken)
+}
+
+/// A NODE THAT HAS A STATE AND A TREE IS HELD TO EVERY ROW of a snapshot, as
+/// an empty one is. It takes the producers' state, whatever keys changed
+/// since its own last block (block 4 after block 3), and goes on. It refuses
+/// one with a row more, in a place its own last block did not write, also
+/// where no row changed (block 6 after block 5).
+#[test]
+fn a_node_with_a_state_is_held_to_every_row_of_a_snapshot() {
+    let served = served("snapshot-onto-served");
+    for (has, at) in [(1, 2), (3, 4)] {
+        let having = |name: &str, last: usize| {
+            let mut node = with_deltas(&format!("snapshot-{name}-{at}"));
+            for block in &served.blocks[..=last] {
+                node.follows(block, name);
+            }
+            // (a snapshot is put on the state of the block that is final here)
+            let head = node.db.get_head_state().block_num();
+            assert!(node.db.commit(head).unwrap());
+            assert_eq!(node.db.commit_index(), head);
+            node
+        };
+        let sent = sent(&having("onto-source", at));
+        let (node, taken) = takes_on(having("onto", has), &sent);
+        assert_eq!(taken, Ok(Some(id_of(&served.blocks[at]))), "block {at}");
+        runs_the_blocks_after(node, &served, at, "a snapshot onto a state");
+
+        let mut planted = sent.clone();
+        let mut parts = planted.parts.iter_mut().rev();
+        let part = parts.find(|part| part.db == DbId::MerkleRows).unwrap();
+        part.rows.push((vec![0xff; 20], vec![7; 20]));
+        let (node, taken) = takes_on(having("planted", has), &planted);
+        let Err(ForkError::Other(error)) = taken else {
+            panic!("a planted row: {taken:?}");
+        };
+        let error = error.to_string();
+        assert!(error.contains("State checksum does not match"), "{error}");
+        assert!(node.state() == served.states[has], "its own state stays");
+    }
 }
 
 /// THE SAME BY A SNAPSHOT of block 4. The entries travel in it and the
@@ -1647,14 +1955,16 @@ fn a_node_that_leaves_a_fork_has_the_root_of_the_fork_it_is_on() {
 /// DAMAGE TO THE NODE'S OWN TREE IS THE STORE'S FAILURE, not the block's: a
 /// fork of the tree is gone. A node sent the next block takes nothing and
 /// rejects nothing. The same node with its tree gone as a whole makes it
-/// again from the rows, and takes the block.
+/// again from the rows, and takes the block, which writes the same path as the
+/// one before, and the one after it.
 #[test]
 fn a_damaged_tree_is_the_stores_failure_and_judges_no_block() {
     let mut producer = Node::new("damage-producer");
     let first = producer.produce(vec![]);
     let third = producer.produce(vec![script(1, &[set("a", "1"), set("b", "2")])]);
     let fourth = producer.produce(vec![script(2, &[set("a", "3")])]);
-    let fifth = producer.produce(vec![]);
+    let fifth = producer.produce(vec![script(3, &[set("a", "4")])]);
+    let sixth = producer.produce(vec![]);
     let node = |name: &str| {
         let mut node = Node::new(name);
         for block in [&first, &third, &fourth] {
@@ -1683,6 +1993,7 @@ fn a_damaged_tree_is_the_stores_failure_and_judges_no_block() {
         .with_row(DbId::MerkleTree, &state_tree::TOP, None)
         .start();
     gone.follows(&fifth, "the tree made again");
+    gone.follows(&sixth, "the block after it");
 }
 
 // ── The numbers that are no account ─────────────────────────────────────────

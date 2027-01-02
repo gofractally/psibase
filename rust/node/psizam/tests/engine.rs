@@ -166,9 +166,12 @@ fn the_host_function_table_is_the_admission_table() {
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
     assert_eq!(names[18], "kvGetStorageUsage");
-    assert_eq!(names[19..22], ["merkleSet", "merkleEvent", "merkleCount"]);
-    assert_eq!(names[29], "emitEvent");
-    assert_eq!(names[30], "sha256");
+    assert_eq!(
+        names[19..23],
+        ["merkleSet", "merkleEvent", "merkleCount", "merkleProve"]
+    );
+    assert_eq!(names[30], "emitEvent");
+    assert_eq!(names[31], "sha256");
     assert_eq!(names[33], "indexGasStated");
     assert_eq!(names[34], "getSequence");
     assert_eq!(names[35], "getCalledServices");
@@ -768,10 +771,10 @@ impl Host for Typed {
         events_wait(region: Span, consumed: u32) -> u32;
         vault(request: Span) -> u32;
         index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
-        index_set_root(root: Span) -> ();
         merkle_set(key: Span, value: u32, value_len: u32) -> ();
         merkle_event(emitter: u64, key: Span, value: Span) -> u32;
         merkle_count() -> u32;
+        merkle_prove(key: Span, value: u32, value_len: u32, dest: u32, dest_size: i32) -> i64;
         index_gas_stated() -> u64;
         get_sequence() -> u64;
         get_called_services(dest: u32, dest_size: i32) -> i64;

@@ -173,7 +173,12 @@ fn charge_bytes(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Resu
 /// PROVISIONAL until the work of the next block for them is measured.
 pub const MAX_MERKLE_WRITES: usize = 10_000;
 
-/// Whether a call of `merkleSet` (0) or `merkleEvent` (1) is let in.
+/// What a key with a merkle row adds to the storage its service is billed
+/// for, whatever the key and the value: the row (20 + 20 bytes) and the fork
+/// it puts in the tree (22 + 82). Removing the key takes it off again.
+pub const MERKLE_KEY_COST: u64 = psibase::storage_cost(20, 20) + psibase::storage_cost(22, 82);
+
+/// Lets a call of `merkleSet` (0) or `merkleEvent` (1) in, and counts it.
 fn merkle_writes(tc: &TransactionContext, which: usize) -> Result<()> {
     tc.fail_if_told()?;
     let mode = db_mode_of(tc);
@@ -182,11 +187,17 @@ fn merkle_writes(tc: &TransactionContext, which: usize) -> Result<()> {
         Cause::Refused,
         "what can be proven is written by a transaction only",
     )?;
-    check_as(
-        tc.block_context.db.merkle_counts()[which] < MAX_MERKLE_WRITES,
-        Cause::Refused,
-        "the block takes no more of what can be proven",
-    )
+    let mut made = tc.merkle_entries.get();
+    if tc.block_context.db.merkle_counts()[which] >= MAX_MERKLE_WRITES {
+        return Err(tc.block_context.no_room(
+            (made[which] as usize) < MAX_MERKLE_WRITES,
+            "the block has no room for what the transaction makes provable",
+            "transaction exceeds what a block may make provable",
+        ));
+    }
+    made[which] += 1;
+    tc.merkle_entries.set(made);
+    Ok(())
 }
 
 /// THE BYTES THE NODE COPIES out of or into the memory of the caller, in
@@ -1138,11 +1149,13 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
     }
     let table = native_table_of(key);
     let checked = (|| {
-        // (The event root's row is never removed.)
+        // (The two rows of event roots are never removed.)
         if let (nt::EVENT_ROOT_TABLE, Some(value)) = (table, value) {
             return check(
-                key == psio::to_key(&nt::event_root_key())
-                    && psibase::exact_pssz::<nt::EventRootRow>(value).is_ok(),
+                (key == psio::to_key(&nt::event_root_key())
+                    && psibase::exact_pssz::<nt::EventRootRow>(value).is_ok())
+                    || (key == psio::to_key(&nt::proven_roots_key())
+                        && psibase::exact_pssz::<nt::ProvenRootsRow>(value).is_ok()),
                 "invalid row of the event root",
             );
         }
@@ -3235,8 +3248,11 @@ impl Host for NativeFunctions {
             memory.slice(key)?,
         );
         let db = &tc.block_context.db;
+        let held = db.kv_get_raw(DbId::MerkleRows, &path)?.is_some();
+        let mut usage = tc.storage_usage.get();
         if value_len == u32::MAX {
             db.kv_remove_raw(DbId::MerkleRows, &path)?;
+            usage.objectiveRemoved += u64::from(held) * MERKLE_KEY_COST;
         } else {
             let value = memory.slice(Span {
                 ptr: value,
@@ -3247,8 +3263,9 @@ impl Host for NativeFunctions {
                 &path,
                 &psibase_provable::value_hash(value),
             )?;
+            usage.objectiveAdded += u64::from(!held) * MERKLE_KEY_COST;
         }
-        tc.merkle_entries.set(tc.merkle_entries.get() + 1);
+        tc.storage_usage.set(usage);
         Ok(())
     }
 
@@ -3261,17 +3278,67 @@ impl Host for NativeFunctions {
         let tc = tc_of(cx);
         merkle_writes(&tc, 1)?;
         let (memory, host) = cx.memory_and_host();
-        check_as(
-            emitter == host.code.codeNum.value || host.is_privileged(),
-            Cause::Refused,
-            "a service emits merkle events in its own name only",
-        )?;
+        let caller = host.code.codeNum;
+        // (the row as it is now: the service may be named in the block,
+        // or the transaction, that it first emits in)
+        if emitter != caller.value {
+            let config = tc
+                .block_context
+                .db
+                .kv_get_or_default::<psibase::IndexConfigRow, _>(
+                    psibase::IndexConfigRow::DB,
+                    &nt::index_config_key(),
+                )?;
+            check_as(
+                config.root_service() == Some(caller),
+                Cause::Refused,
+                "a service emits merkle events in its own name only",
+            )?;
+        }
         let leaf = psibase_provable::event(emitter, memory.slice(key)?, memory.slice(value)?);
         Ok(tc.block_context.db.push_merkle_event(leaf))
     }
 
     fn merkle_count(cx: &mut HostContext<'_, Self>) -> HostResult<u32> {
-        Ok(tc_of(cx).merkle_entries.get())
+        Ok(tc_of(cx).merkle_entries.get()[0])
+    }
+
+    /// In a query only, whose state is the head's: a transaction reads
+    /// nothing of the tree, which each node may have in its own form.
+    fn merkle_prove(
+        cx: &mut HostContext<'_, Self>,
+        key: Span,
+        value: u32,
+        value_len: u32,
+        dest: u32,
+        dest_size: i32,
+    ) -> HostResult<i64> {
+        let tc = tc_of(cx);
+        tc.fail_if_told()?;
+        check_as(
+            db_mode_of(&tc) == DbMode::rpc(),
+            Cause::Refused,
+            "a proof is made for a query only",
+        )?;
+        let (memory, host) = cx.memory_and_host();
+        let path = psibase_provable::path(
+            psibase_provable::Kind::Row,
+            host.code.codeNum.value,
+            memory.slice(key)?,
+        );
+        let value = if value_len == u32::MAX {
+            None
+        } else {
+            let value = memory.slice(Span {
+                ptr: value,
+                len: value_len,
+            })?;
+            Some(psibase_provable::value_hash(value))
+        };
+        let (events, proof) =
+            crate::state_tree::prove_to_head(&tc.block_context.db, &path, value.as_ref())?;
+        let answer = [&events[..], &proof.to_bytes()].concat();
+        Ok(deliver(cx, &answer, answer.len(), dest, dest_size)?)
     }
 
     /// In every kind of run (a transaction, a trial, a query, a callback,
@@ -3307,30 +3374,6 @@ impl Host for NativeFunctions {
                 len: 32,
             })?
             .copy_from_slice(&digest);
-        Ok(())
-    }
-
-    fn index_set_root(cx: &mut HostContext<'_, Self>, root: Span) -> HostResult<()> {
-        let tc = tc_of(cx);
-        check_as(
-            db_mode_of(&tc).index.is_some(),
-            Cause::Refused,
-            "a root is reported on an index thread only",
-        )?;
-        check_as(
-            tc.block_context.index_cannot_fail.get(),
-            Cause::Refused,
-            "only an index service that cannot fail reports a root",
-        )?;
-        check_as(root.len == 32, Cause::Argument, "a root is 32 bytes")?;
-        let mut value = [0u8; 32];
-        let (memory, host) = cx.memory_and_host();
-        value.copy_from_slice(memory.slice(root)?);
-        // One tree, one root: the chain's root service's. What another
-        // service reports is not kept.
-        if tc.block_context.index_root_service.get() == Some(host.code.codeNum) {
-            tc.block_context.index_root.set(Some(value.into()));
-        }
         Ok(())
     }
 

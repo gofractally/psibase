@@ -61,6 +61,18 @@ def prove(leaves, at):
             + forks.to_bytes(20, "big") + b"".join(siblings))
 
 
+def place(leaves, index):
+    """The proof's bytes of an ordered tree's leaf, level by level."""
+    level, at, siblings = leaves, index, []
+    while len(level) > 1:
+        if at ^ 1 < len(level):
+            siblings.append(level[at ^ 1])
+        level = [h(b"\x56" + b"".join(level[i:i + 2])) if i + 1 < len(level) else level[i]
+                 for i in range(0, len(level), 2)]
+        at //= 2
+    return index.to_bytes(8, "little") + len(leaves).to_bytes(8, "little") + b"".join(siblings)
+
+
 bits = lambda p: format(int.from_bytes(p, "big"), "0160b")
 four = lambda i: i.to_bytes(4, "big")
 state = lambda n: {bits(path(1, 7, four(i))): value(four(i)) for i in range(n)}
@@ -101,3 +113,40 @@ for n in [1, 2, 3, 7]:
 print("""# header N M: merkleRoot over root N and events M: SHA-256(55, state root, event root), whole""")
 for n, m in [(0, 0), (17, 0), (0, 3), (17, 3)]:
     print("header", n, m, sha256(b"\x55" + root(state(n)) + ordered(0x58, [event(i) for i in range(m)])).hexdigest())
+print("""# shows ROOT KEY PROOF RESULT: what these bytes show of key KEY (as for root) under the state
+# root ROOT: the value's hash, "absent", or "nothing", which a checker must refuse. Of these, in
+# order: the tree with no leaf; true proofs; a value hash of 20 zero bytes, though the root has it;
+# a key that goes another way than the leaf at a fork; another count; no count and yet a leaf; a
+# hash too few, and too many, for the forks; a length that is none.""")
+key_bits = lambda i: bits(path(1, 7, four(i)))
+t17, p3 = state(17), prove(state(17), key_bits(3))
+removed = {key_bits(0): bytes(20)}
+none, nothing = bytes(68), "nothing"
+for r, key, proof, result in [
+    (bytes(20), 0, none, "absent"),
+    (root(t17), 3, p3, value(four(3)).hex()),
+    (root(t17), 40, prove(t17, key_bits(40)), "absent"),
+    (root(removed), 0, prove(removed, key_bits(0)), nothing),
+    (root(removed), 1, prove(removed, key_bits(1)), nothing),
+    (root(t17), 3, prove(t17, key_bits(4)), nothing),
+    (root(t17), 3, b"\x12" + p3[1:], nothing),
+    (root(t17), 3, none, nothing),
+    (bytes(20), 3, bytes(8) + p3[8:], nothing),
+    (root(t17), 3, p3[:-20], nothing),
+    (root(t17), 3, p3 + bytes(20), nothing),
+    (root(t17), 3, p3[:-1], nothing),
+    (root(t17), 3, p3[:67], nothing),
+]:
+    print("shows", r.hex(), key, proof.hex(), result)
+print("""# at TREE N EVENT PROOF yes|no: whether these bytes show the event EVENT (as for events) under the
+# root of N events, TREE being 58, or under the same tree with 59: the place from 0 and the count,
+# 8 bytes each, and the other side of each join from the leaf up. The ones refused: another place;
+# a place past the end; another count; a hash too few and too many; another tree; a length that
+# is none.""")
+list_of = lambda n: [event(i) for i in range(n)]
+for n, i in [(1, 0), (2, 1), (5, 4), (7, 2), (7, 6), (300, 299)]:
+    print("at 58", n, i, place(list_of(n), i).hex(), "yes")
+p7 = place(list_of(7), 6)
+for tree, proof in [(58, b"\x05" + p7[1:]), (58, b"\x07" + p7[1:]), (58, p7[:8] + b"\x08" + p7[9:]),
+                    (58, p7[:-20]), (58, p7 + bytes(20)), (59, p7), (58, p7[:-1]), (58, p7[:15])]:
+    print("at", tree, 7, 6, proof.hex(), "no")

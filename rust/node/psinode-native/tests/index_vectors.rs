@@ -102,8 +102,6 @@ fn index_bytes_vectors() {
         "# method <name> <number>",
         "# index-action <service> <emitter> <key> <value, \"none\" for a tombstone> <eventNum> <gas> <blockNum> <blockTime> <packed Action> <its rawData alone>",
         "#   The action the node gives an index service for a request: sender 0, method index.",
-        "# end-block-action <service> <blockNum> <blockTime> <packed Action> <its rawData alone>",
-        "#   The action the node gives the root service at the end of a block: sender 0, method endBlock.",
         "# sha256 <input> <digest>",
         "#   The host function sha256(data, len, out): the 32 bytes it writes for these input bytes (SHA-256, FIPS 180-4).",
         "# sha256-repeat <byte> <count> <digest>",
@@ -538,12 +536,8 @@ fn index_bytes_vectors() {
         }
     }
 
-    // The two actions the node makes
+    // The action the node makes
     lines.push(format!("method\tindex\t{}", psibase::index_method().value));
-    lines.push(format!(
-        "method\tendBlock\t{}",
-        psibase::end_block_method().value
-    ));
     for (key, value, event, gas, block) in [
         (
             &b"k1"[..],
@@ -584,24 +578,6 @@ fn index_bytes_vectors() {
             emitter.value,
             hex(key),
             value.map_or("none".to_string(), hex),
-            hex(&psio::to_pssz(&action)),
-            hex(&data)
-        ));
-    }
-    for block in [7u32, u32::MAX] {
-        let data = psio::to_pssz(&psibase::EndBlockArgs {
-            blockNum: block,
-            blockTime: BlockTime::from_ticks(TIME),
-        });
-        let action = Action {
-            sender: AccountNumber::default(),
-            service,
-            method: psibase::end_block_method(),
-            rawData: data.clone().into(),
-        };
-        lines.push(format!(
-            "end-block-action\t{}\t{block}\t{TIME}\t{}\t{}",
-            service.value,
             hex(&psio::to_pssz(&action)),
             hex(&data)
         ));
@@ -1463,14 +1439,6 @@ fn cases() -> Vec<Case> {
         events: vec![long(), event(AMPLE)],
         edge: false,
     });
-    // The root is reported on the thread of the services that cannot fail
-    fails(
-        "fails-indexSetRoot-on-a-thread-that-counts-gas",
-        "",
-        "",
-        "(call $indexSetRoot (i32.const 100) (i32.const 32))",
-        AMPLE,
-    );
     // Every host function an index service is refused
     for (name, rule) in psinode_native::index_gas::RULES {
         let importable = psizam::admission::HOST_FUNCTIONS
@@ -1540,16 +1508,6 @@ fn cases() -> Vec<Case> {
         &sha256_check(4096, 1100, 8192, &psibase::sha256(&[0u8; 1100]).into()),
     );
     first("thread-1-kvPut", "", PUT);
-    first(
-        "thread-1-indexSetRoot",
-        "",
-        "(call $indexSetRoot (i32.const 100) (i32.const 32))",
-    );
-    first(
-        "thread-1-fails-indexSetRoot-31-bytes",
-        "",
-        "(call $indexSetRoot (i32.const 100) (i32.const 31))",
-    );
     first("thread-1-fails-trap", "", "unreachable");
     first(
         "thread-1-fails-refused-clockTimeGet",
@@ -1809,11 +1767,7 @@ fn index_event_vectors() {
         [Outcome::Fails, Outcome::Ends(_)]
     ));
     // The thread of the services that cannot fail counts nothing
-    for name in [
-        "thread-1-1000-turns",
-        "thread-1-kvPut",
-        "thread-1-indexSetRoot",
-    ] {
+    for name in ["thread-1-1000-turns", "thread-1-kvPut"] {
         assert_eq!(outcomes[name], [Outcome::Ends(0)], "{name}");
     }
     // Nothing here is the node's failure

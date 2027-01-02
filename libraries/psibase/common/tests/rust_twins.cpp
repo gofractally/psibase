@@ -406,6 +406,8 @@ namespace
                                  .changes    = {{300, 302}, {400, 400}}};
          f.add<DeltaAttestRow>("DeltaAttestRow", {DeltaAttestRow{}, within, revealed, attested});
          f.add<EventRootRow>("EventRootRow", {EventRootRow{}, EventRootRow{260, {1, 2, 3}}});
+         f.add<ProvenRootsRow>("ProvenRootsRow",
+                               {ProvenRootsRow{}, ProvenRootsRow{260, {1, 2, 3}, {4, 5}}});
          auto withRecord           = two;
          withRecord.failedEvents   = std::vector<char>{0, 12, 0, 3, 0x44, 4};
          auto withCommits          = two;

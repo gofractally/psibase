@@ -754,6 +754,32 @@ pub fn merkle_count() -> u32 {
     unsafe { native_raw::merkleCount() }
 }
 
+/// For a query: the proof that `key` of the calling service has `value`
+/// (`None`: has none), and the event root that goes with it, both for
+/// `provable::state_holds` with the `merkleRoot` of the status row's head.
+/// Aborts if it is not so, or if the last block changed it: the next
+/// block's header proves that.
+pub fn merkle_prove(
+    key: &[u8],
+    value: Option<&[u8]>,
+) -> (crate::provable::Hash, crate::provable::Proof) {
+    let (data, len) = value.map_or((std::ptr::null(), u32::MAX), |value| {
+        (value.as_ptr(), value.len() as u32)
+    });
+    let answer = unsafe {
+        take(native_raw::merkleProve(
+            key.as_ptr(),
+            key.len() as u32,
+            data,
+            len,
+            std::ptr::null_mut(),
+            0,
+        ))
+    };
+    let (events, proof) = answer.split_first_chunk().unwrap();
+    (*events, crate::provable::Proof::from_bytes(proof).unwrap())
+}
+
 /// Sets the CPU timer to expire after the current transaction/query/callback
 /// context has run for a given time. When the timer
 /// expires, the current context will be terminated. Setting the timeout

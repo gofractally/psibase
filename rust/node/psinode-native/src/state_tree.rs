@@ -13,9 +13,9 @@
 //! next block, on that block's thread.
 use crate::{
     db::Database,
-    error::{check, Error, Result},
+    error::{check, check_as, Cause, Error, Result},
 };
-use psibase::DbId;
+use psibase::{DbId, ProvenRootsRow, StatusRow};
 use psibase_provable::{fork, leaf, state_root, Hash, Proof, EMPTY};
 
 /// The row of the tree's top: the number of leaves (8 bytes, little-endian)
@@ -28,7 +28,9 @@ const FORK: u8 = 2;
 const BITS: u8 = 160;
 
 /// What names a subtree: the bits all its paths begin with, how many they
-/// are (the place its fork parts at), and its hash.
+/// are (the place its fork parts at), and its hash. Of a leaf it is the
+/// VALUE's hash, which a proof needs; [`Link::node`] is what the tree above
+/// has of either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Link {
     prefix: Hash,
@@ -64,7 +66,13 @@ impl Link {
         Link {
             prefix: *path,
             len: BITS,
-            hash: leaf(path, value),
+            hash: *value,
+        }
+    }
+    fn node(&self) -> Hash {
+        match self.len {
+            BITS => leaf(&self.prefix, &self.hash),
+            _ => self.hash,
         }
     }
     fn parent(left: &Link, right: &Link) -> Link {
@@ -72,7 +80,7 @@ impl Link {
         Link {
             prefix: masked(&left.prefix, len),
             len,
-            hash: fork(len, &left.hash, &right.hash),
+            hash: fork(len, &left.node(), &right.node()),
         }
     }
     fn key(&self) -> Vec<u8> {
@@ -292,7 +300,7 @@ pub fn advance<R: Rows + ?Sized>(rows: &R) -> Result<Advance> {
         update.writes.push((TOP.to_vec(), Some(row)));
     }
     Ok(Advance {
-        root: state_root(update.count, &after.map_or(EMPTY, |link| link.hash)),
+        root: state_root(update.count, &after.map_or(EMPTY, |link| link.node())),
         writes: update.writes,
     })
 }
@@ -304,12 +312,11 @@ pub fn pack_written(mut paths: Vec<Hash>) -> Vec<u8> {
     paths.concat()
 }
 
-/// What the state of block N says of `path`, against the state root in
-/// header N + 1. `rows`: the state of block N. `tree`: that of block N + 1,
-/// which holds the tree of block N's rows.
-pub fn prove<A: Rows + ?Sized, B: Rows + ?Sized>(rows: &A, tree: &B, path: &Hash) -> Result<Proof> {
+/// What the tree in the state `rows` says of `path`. In the state block
+/// N + 1 left it is the tree of what block N left, under header N + 1.
+pub fn prove<R: Rows + ?Sized>(rows: &R, path: &Hash) -> Result<Proof> {
     let (count, link) =
-        top(tree)?.ok_or_else(|| Error::msg("state tree: this state has no tree"))?;
+        top(rows)?.ok_or_else(|| Error::msg("state tree: this state has no tree"))?;
     let mut proof = Proof {
         count,
         ..Proof::default()
@@ -318,7 +325,7 @@ pub fn prove<A: Rows + ?Sized, B: Rows + ?Sized>(rows: &A, tree: &B, path: &Hash
         return Ok(proof);
     };
     let read = Update {
-        rows: tree,
+        rows,
         count,
         writes: vec![],
     };
@@ -330,16 +337,58 @@ pub fn prove<A: Rows + ?Sized, B: Rows + ?Sized>(rows: &A, tree: &B, path: &Hash
         } else {
             (left, right)
         };
-        proof.siblings.push(other.hash);
+        proof.siblings.push(other.node());
         link = next;
     }
     proof.siblings.reverse();
-    proof.path = link.prefix;
-    let value = rows
-        .get(DbId::MerkleRows, &link.prefix)?
-        .ok_or_else(|| Error::msg("state tree: a leaf has no row"))?;
-    proof.value = hash_of(&value, "a merkle row's value is not a hash")?;
+    (proof.path, proof.value) = (link.prefix, link.hash);
     Ok(proof)
+}
+
+/// The refusal of a proof the head's header does not give, of what the next
+/// block's header will.
+pub const NEXT_HEADER_PROVES: &str = "the header of the next block will prove this, not the head's";
+/// The refusal of a proof of what is not so.
+pub const NOT_THE_VALUE: &str = "the state has another value under this key, or none";
+
+/// The proof that `path` has the value with the hash `value` (`None`: has
+/// none), against the `merkleRoot` of the HEAD's header: `db` is the head's
+/// state. With it the event root of the block before the head, which a
+/// verifier needs too. What the head's own block changed has no proof yet.
+pub fn prove_to_head(db: &Database, path: &Hash, value: Option<&Hash>) -> Result<(Hash, Proof)> {
+    let head = db
+        .kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key())?
+        .and_then(|status| status.head)
+        .ok_or_else(|| Error::msg("the state has no head block"))?;
+    let now = db
+        .kv_get_raw(DbId::MerkleRows, path)?
+        .map(|value| hash_of(&value, "a merkle row's value is not a hash"))
+        .transpose()?;
+    let refused = || {
+        check_as(now.as_ref() == value, Cause::Argument, NOT_THE_VALUE)?;
+        Err(Error::caused(Cause::Refused, NEXT_HEADER_PROVES))
+    };
+    let previous = head.header.blockNum.wrapping_sub(1);
+    let events = db
+        .kv_get::<ProvenRootsRow, _>(ProvenRootsRow::DB, &psibase::proven_roots_key())?
+        .filter(|row| row.blockNum == previous)
+        .map_or(EMPTY, |row| row.eventRoot);
+    let Some((count, link)) = top(db)? else {
+        return refused();
+    };
+    // (A node that joined has the tree of the head's own rows until the next
+    // block: of no header yet)
+    let root = state_root(count, &link.map_or(EMPTY, |link| link.node()));
+    let root = psibase_provable::merkle_root(&root, &events);
+    if head.header.merkleRoot != psibase::Checksum256::from(root) {
+        return refused();
+    }
+    let proof = prove(db, path)?;
+    let held = (count != 0 && proof.path == *path).then_some(&proof.value);
+    if held != value {
+        return refused();
+    }
+    Ok((events, proof))
 }
 
 /// Writes `advance` to the state of `db`'s open write session.
@@ -365,7 +414,8 @@ pub fn event_root(db: &Database, block_num: psibase::BlockNum) -> Result<Hash> {
 /// The end of a block on its own thread. `before`: a reader of the state the
 /// block began from, of block `previous` (0: none). Returns the block's
 /// `merkleRoot`, and leaves in `db` the tree of the state before, this
-/// block's paths, and its event root.
+/// block's paths, its event root, and the two roots of a block before that
+/// had events.
 pub(crate) fn finish(
     db: &Database,
     before: &Database,
@@ -375,11 +425,8 @@ pub(crate) fn finish(
     let Advance { root, writes } = advance(before)?;
     write(db, writes)?;
     let written = pack_written(db.take_merkle_written());
-    if before
-        .kv_get_raw(DbId::MerkleTree, &WRITTEN)?
-        .unwrap_or_default()
-        != written
-    {
+    // (`db`'s own, which a tree made again has lost)
+    if db.kv_get_raw(DbId::MerkleTree, &WRITTEN)?.as_ref() != Some(&written) {
         db.kv_put_raw(DbId::MerkleTree, &WRITTEN, &written)?;
     }
     let events = db.take_merkle_events();
@@ -393,7 +440,19 @@ pub(crate) fn finish(
             },
         )?;
     }
-    Ok(psibase_provable::merkle_root(&root, &event_root(before, previous)?).into())
+    let event_root = event_root(before, previous)?;
+    if event_root != EMPTY {
+        db.kv_put(
+            ProvenRootsRow::DB,
+            &psibase::proven_roots_key(),
+            &ProvenRootsRow {
+                blockNum: previous,
+                stateRoot: root,
+                eventRoot: event_root,
+            },
+        )?;
+    }
+    Ok(psibase_provable::merkle_root(&root, &event_root).into())
 }
 
 /// A state that deltas made, in the open write session of `db`: brings the
@@ -504,7 +563,7 @@ mod tests {
             let (next, root) = state.block(&entries);
             assert_eq!(root, rule::root(&leaves), "block {block}");
             for n in 0..512 {
-                let proof = prove(&state, &next, &path(n)).unwrap();
+                let proof = prove(&next, &path(n)).unwrap();
                 assert_eq!(proof, rule::prove(&leaves, &path(n)));
                 assert_eq!(
                     rule::check(&root, &path(n), &proof),
@@ -569,7 +628,7 @@ mod tests {
             ..entries[0]
         };
         let (changed, _) = state.block(&[one]);
-        let depth = prove(&state, &changed, &one.path).unwrap().siblings.len();
+        let depth = prove(&changed, &one.path).unwrap().siblings.len();
         assert_eq!(advance(&changed).unwrap().writes.len(), depth + 1);
     }
 }

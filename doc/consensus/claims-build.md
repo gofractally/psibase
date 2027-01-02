@@ -407,7 +407,6 @@ the first that fails refusing the transaction:
   | `indexGasStated` | `the gas of index requests is a transaction's` |
   | `getSequence` | `getSequence can only be called by a transaction` |
   | `eventsRegion`, `eventsWait` | `Service is not allowed to index events` |
-  | `indexSetRoot` | `a root is reported on an index thread only` |
 
   The row of the three section calls is NEW with this part, and holds for a listed verify
   service too: the three were answered in verify mode before. They read no row (no
@@ -571,7 +570,7 @@ the privilege gets. It is there for its text.
     `a_privileged_service_is_told_the_names_its_execution_has_called`. NO case by id, because
     the conformance module has no operation for them: `socketSubscribe`, the file calls
     other than `readFile`, `vault`, `indexEvent`, `indexGasStated`, `eventsRegion`,
-    `eventsWait`, `indexSetRoot`. Each is refused first by a check of the kind a tested
+    `eventsWait`. Each is refused first by a check of the kind a tested
     call has (the kind of run, or the privilege); that is read from the code, not shown
     by a test.
 11. The host function `sha256` gives the same digests in code a claim names

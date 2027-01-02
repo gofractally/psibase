@@ -436,6 +436,7 @@ fn rust_and_cpp_declare_the_same_types() {
     same_schema_and_bytes::<ProducerChangeBlocks>(&mut f, "ProducerChangeBlocks");
     same_schema_and_bytes::<DeltaAttestRow>(&mut f, "DeltaAttestRow");
     same_schema_and_bytes::<EventRootRow>(&mut f, "EventRootRow");
+    same_schema_and_bytes::<ProvenRootsRow>(&mut f, "ProvenRootsRow");
     same_schema_and_bytes::<BlockHeader>(&mut f, "BlockHeader");
     same_schema_and_bytes::<BlockInfo>(&mut f, "BlockInfo");
     same_schema_and_bytes::<StatusRow>(&mut f, "StatusRow");

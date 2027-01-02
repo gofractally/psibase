@@ -114,7 +114,7 @@ pub fn last_writes(entries: &[Entry]) -> Vec<&Entry> {
     order.into_iter().map(|i| &entries[i]).collect()
 }
 
-/// The leaves of a tree: each path and its value's hash.
+/// The leaves of a tree: each path and its value's hash, never [`REMOVED`].
 pub type Leaves = BTreeMap<Hash, Hash>;
 
 /// Brings the leaves from what one block left to what the next one left.
@@ -206,7 +206,8 @@ pub fn prove(leaves: &Leaves, path: &Hash) -> Proof {
 
 /// What `proof` shows of `path` under the state root `root`:
 /// `Some(Some(value hash))`, or `Some(None)` that the path has no leaf, or
-/// `None`: it shows nothing.
+/// `None`: it shows nothing. `root` must be known to be a STATE root, as
+/// [`state_holds`] makes sure: no leaf is the same zeros in every tree.
 pub fn check(root: &Hash, path: &Hash, proof: &Proof) -> Option<Option<Hash>> {
     if proof.count == 0 {
         return (*root == EMPTY && *proof == Proof::default()).then_some(None);
@@ -339,20 +340,38 @@ impl Ordered {
         counted(self as u8, leaves.len() as u64, &ordered_top(leaves))
     }
 
-    /// Whether `leaf` is the one at `index` (from 0) of the `count` leaves
-    /// under `root`. `siblings` as [`siblings`] gives them.
-    pub fn check(
-        self,
-        root: &Hash,
-        leaf: &Hash,
-        index: u64,
-        count: u64,
-        siblings: &[Hash],
-    ) -> bool {
-        self.root_from(leaf, index, count, siblings) == Some(*root)
+    /// Whether `proof` shows `leaf` at its place under `root`.
+    pub fn check(self, root: &Hash, leaf: &Hash, proof: &Place) -> bool {
+        self.root_from(leaf, proof) == Some(*root)
     }
 
-    fn root_from(self, leaf: &Hash, index: u64, count: u64, siblings: &[Hash]) -> Option<Hash> {
+    /// The proof of the leaf at `index` (from 0). `None`: there is none.
+    pub fn prove(self, mut leaves: &[Hash], index: u64) -> Option<Place> {
+        let count = leaves.len() as u64;
+        if index >= count {
+            return None;
+        }
+        let (mut at, mut siblings) = (index as usize, vec![]);
+        while leaves.len() > 1 {
+            let (left, right) = leaves.split_at(left_of(leaves.len() as u64) as usize);
+            if at < left.len() {
+                siblings.push(ordered_top(right));
+                leaves = left;
+            } else {
+                at -= left.len();
+                siblings.push(ordered_top(left));
+                leaves = right;
+            }
+        }
+        siblings.reverse();
+        Some(Place {
+            index,
+            count,
+            siblings,
+        })
+    }
+
+    fn root_from(self, leaf: &Hash, proof: &Place) -> Option<Hash> {
         fn top(leaf: &Hash, index: u64, count: u64, siblings: &[Hash]) -> Option<Hash> {
             if count == 1 {
                 return siblings.is_empty().then_some(*leaf);
@@ -365,50 +384,62 @@ impl Ordered {
                 inner(last, &top(leaf, index - left, count - left, rest)?)
             })
         }
-        if index >= count {
+        if proof.index >= proof.count {
             return None;
         }
-        Some(counted(
-            self as u8,
-            count,
-            &top(leaf, index, count, siblings)?,
-        ))
+        let top = top(leaf, proof.index, proof.count, &proof.siblings)?;
+        Some(counted(self as u8, proof.count, &top))
+    }
+}
+
+/// The place of a leaf in an ordered tree, and the way from it to the root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// From 0. In a block's events it is what tells two equal ones apart.
+    pub index: u64,
+    pub count: u64,
+    /// The other side of each join, from the leaf up.
+    pub siblings: Vec<Hash>,
+}
+
+impl Place {
+    /// The place and the count (8 bytes each, least significant first), then
+    /// the siblings. Never as long as the bytes of a [`Proof`].
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = self.index.to_le_bytes().to_vec();
+        out.extend_from_slice(&self.count.to_le_bytes());
+        out.extend_from_slice(self.siblings.as_flattened());
+        out
+    }
+
+    /// `None`: not the bytes of a place. Whether the siblings are as many as
+    /// the place needs is asked by the check.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Place> {
+        let (index, rest) = bytes.split_first_chunk::<8>()?;
+        let (count, hashes) = rest.split_first_chunk::<8>()?;
+        let (siblings, []) = hashes.as_chunks::<20>() else {
+            return None;
+        };
+        (siblings.len() <= 64).then(|| Place {
+            index: u64::from_le_bytes(*index),
+            count: u64::from_le_bytes(*count),
+            siblings: siblings.to_vec(),
+        })
     }
 }
 
 /// Whether the block before the header with this `merkleRoot` had this event
-/// at place `index` (from 0) of its `count`. `state`: the state root that
-/// block left.
+/// at the place `proof` names. `state`: the state root that block left. Both
+/// may come from the prover. To act once for each event, keep the place.
 pub fn event_holds(
     merkle_root: &[u8; 32],
     (emitter, key, value): (u64, &[u8], &[u8]),
-    (index, count): (u64, u64),
-    siblings: &[Hash],
+    proof: &Place,
     state: &Hash,
 ) -> bool {
     Ordered::Events
-        .root_from(&event(emitter, key, value), index, count, siblings)
+        .root_from(&event(emitter, key, value), proof)
         .is_some_and(|events| self::merkle_root(state, &events) == *merkle_root)
-}
-
-/// The siblings of the leaf at `index`, from the leaf up. `index` is below
-/// the number of leaves.
-pub fn siblings(mut leaves: &[Hash], mut index: usize) -> Vec<Hash> {
-    assert!(index < leaves.len());
-    let mut out = vec![];
-    while leaves.len() > 1 {
-        let (left, right) = leaves.split_at(left_of(leaves.len() as u64) as usize);
-        if index < left.len() {
-            out.push(ordered_top(right));
-            leaves = left;
-        } else {
-            index -= left.len();
-            out.push(ordered_top(left));
-            leaves = right;
-        }
-    }
-    out.reverse();
-    out
 }
 
 /// An ordered tree that grows at its end, kept as the roots of its full
@@ -421,7 +452,8 @@ pub struct Growing {
 }
 
 impl Growing {
-    /// What was kept of one. `None`: no tree has these two.
+    /// What was kept of one. `None`: not as many hashes as a tree of `count`
+    /// has. Which hashes they are is not asked.
     pub fn from_parts(count: u64, peaks: Vec<Hash>) -> Option<Growing> {
         (peaks.len() as u32 == count.count_ones()).then_some(Growing { count, peaks })
     }
@@ -451,6 +483,10 @@ impl Growing {
 
     /// Adds [`EMPTY`] leaves until there are `count`; none where there are
     /// as many already. The work is by the count's bits, not by the leaves.
+    ///
+    /// In a range such a leaf says "this block had no event", and nothing says
+    /// that a block is yet to come: commit to a padded range only when its
+    /// last block has ended.
     pub fn pad_to(&mut self, count: u64) {
         // The root of the full tree of empty leaves of each height
         let mut empty = vec![EMPTY];

@@ -150,6 +150,7 @@ another byte follows, in its shortest form (unsigned LEB128).
    | 1 | `service` state | `DbId::Service` |
    | 2 | `events0` | `DbId::WriteOnly`. In no block's delta (section 14) |
    | 3, 4, 5 | `events1`, `events2`, `events3` | `DbId::Events1`, `Events2`, `Events3` (17, 18, 19) |
+   | 6 | `merkleRows` | `DbId::MerkleRows` (6): what can be proven ([provable-state.md](provable-state.md)) |
 
    One function each way holds this
    (`state_delta.rs`: `number_of`, `database_of`, `is_defined`). A
@@ -158,7 +159,9 @@ another byte follows, in its shortest form (unsigned LEB128).
    before `service`. A database with no row in the delta has no database
    record.
 2a. **What a block's delta holds:** the writes to `native`, `service`,
-   `events1`, `events2` and `events3` (section 14). `events0` in this
+   `events1`, `events2`, `events3` (section 14) and `merkleRows`. The
+   tree over the last (`DbId::MerkleTree`, 7) is each node's own and in
+   no delta. `events0` in this
    node is the history index, each node's own: no block's delta holds
    it, and a node that applies a delta (section 5, section 12) refuses
    one that does: `state delta: database 2 (events0) is in the delta and
@@ -519,6 +522,7 @@ not have. So a snapshot carries it, and the producers sign it.
 StateChecksum {
     serviceRoot: Checksum256
     nativeRoot:  Checksum256
+    stateRoot:   byte[20]                   // of the state itself (provable-state.md)
     eventsRoots: optional<EventsRoots>      // section 14
     headDelta:   optional<StateDeltaRef>    // new, last
 }
@@ -546,14 +550,14 @@ StateChecksum {
 
    | `eventsRoots` | `headDelta` | Bytes |
    |---|---|---|
-   | absent | absent | 65: `40`, the two roots |
-   | there | absent | 162: `41`, the two roots, `41`, the three roots |
-   | absent | there | 107: `42`, the two roots, `42 42` (the place of `eventsRoots`, which is empty: it ends where `headDelta` begins; the place of `headDelta`), the id, the size as a little-endian `u64` |
-   | there | there | 203: `42`, the two roots, `42 a2`, the three roots, the id, the size |
+   | absent | absent | 85: `54`, the roots |
+   | there | absent | 182: `55`, the roots, `55`, the three roots |
+   | absent | there | 127: `56`, the roots, `56 56` (the place of `eventsRoots`, which is empty: it ends where `headDelta` begins; the place of `headDelta`), the id, the size as a little-endian `u64` |
+   | there | there | 223: `56`, the roots, `56 b6`, the three roots, the id, the size |
 
    Vectors: `doc/consensus/vectors/state-checksum.json` (eight
-   checksums: one of each form without `eventsRoots`, 65 and 107
-   bytes, and three of each form with it, 162 and 203 bytes; each with
+   checksums: one of each form without `eventsRoots`, 85 and 127
+   bytes, and three of each form with it, 182 and 223 bytes; each with
    its members, its packed bytes
    and the 36 bytes a producer signs; one packed form that is refused).
    The same bytes are the lines `state-checksum` of
@@ -1149,7 +1153,6 @@ of it that is about deltas.
    undo has one record, by the table of "Which record a row has", with
    *before* the row as the block before left it. That is:
    - the rows index services wrote for events that were indexed;
-   - the rows the root service wrote in `endBlock`;
    - the rows added to the table of failed events;
    - the removals of erased rows of the table of failed events. They are
      removals the block makes, the same on every node, so they are

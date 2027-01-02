@@ -62,7 +62,6 @@ pub const RULES: &[(&str, Rule)] = &[
     ("kvScan", Rule::Charged(DATABASE_CALL)),
     ("kvRemoveRange", Rule::Charged(DATABASE_CALL)),
     // The root, for a service that cannot fail (nothing is counted there)
-    ("indexSetRoot", Rule::Charged(HOST_CALL)),
     // A hash: [`SHA256_BYTE`] for each byte of its input, not
     // [`HOST_BYTE`], and nothing for the 32 bytes it writes
     ("sha256", Rule::Charged(HOST_CALL)),
@@ -78,6 +77,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("merkleSet", Rule::Refused),
     ("merkleEvent", Rule::Refused),
     ("merkleCount", Rule::Refused),
+    ("merkleProve", Rule::Refused),
     ("getCalledServices", Rule::Refused),
     ("clockTimeGet", Rule::Refused),
     ("getRandom", Rule::Refused),

@@ -533,20 +533,9 @@ pub struct BlockContext {
     /// events (the record is the last subjective entry of the block's
     /// first transaction).
     index_record_count: Cell<Option<u32>>,
-    /// What the join gave: the root for the header (on a chain with a
-    /// root service) and how long this thread waited. `None` for a block
-    /// without index threads, or before `write_revision`.
-    pub index_result: RefCell<Option<(Option<Checksum256>, std::time::Duration)>>,
-    /// In the context an index thread runs its services in: the root the
-    /// thread's cannot-fail service reported for the block
-    /// (`indexSetRoot`), and whether the service running now cannot fail.
-    pub index_root: Cell<Option<Checksum256>>,
-    /// In the context an index thread runs its services in: the chain's
-    /// root service, the only one whose `indexSetRoot` counts. In a
-    /// block's own context: the same, as the state said when the block
-    /// began (`IndexConfigRow::eventRootService`).
-    pub index_root_service: Cell<Option<AccountNumber>>,
-    pub index_cannot_fail: Cell<bool>,
+    /// How long this thread waited at the join. `None` for a block without
+    /// index threads, or before `write_revision`.
+    pub index_waited: Cell<Option<std::time::Duration>>,
     this: Weak<BlockContext>,
 }
 
@@ -689,10 +678,7 @@ impl BlockContext {
             index: RefCell::new(None),
             history_threaded: Cell::new(false),
             index_record_count: Cell::new(None),
-            index_result: RefCell::new(None),
-            index_root: Cell::new(None),
-            index_root_service: Cell::new(None),
-            index_cannot_fail: Cell::new(false),
+            index_waited: Cell::new(None),
             this: this.clone(),
         })
     }
@@ -948,9 +934,6 @@ impl BlockContext {
             ]);
             self.index_record_count.set(None);
             self.history_threaded.set(false);
-            // (read before the block's first transaction: what the block
-            // before left)
-            self.index_root_service.set(index_config.root_service());
             // The block's index work begins with the block: the threads
             // are given events as transactions are applied, and read
             // their `events` databases as the block before left them.
@@ -966,7 +949,6 @@ impl BlockContext {
                         current.header.time,
                         self.db.get_base_revision(),
                         self.is_producing.get(),
-                        index_config.root_service(),
                     ));
                 }
             }
@@ -1806,7 +1788,7 @@ impl BlockContext {
                     self.db.adopt_root(DbId::WriteOnly, revision)?;
                 }
             }
-            *self.index_result.borrow_mut() = Some((joined.root, joined.waited));
+            self.index_waited.set(Some(joined.waited));
         }
 
         // Without index threads: the block waits for its history index
@@ -3073,6 +3055,17 @@ impl BlockContext {
         (id, trace, result)
     }
 
+    /// The refusal of a transaction that is over a limit of the block. A
+    /// producer that took it from its queue offers it again in a later
+    /// block if it `fits_alone`; else no block has room for it.
+    pub(crate) fn no_room(&self, fits_alone: bool, why: &str, over: &str) -> Error {
+        if self.defer_uncompiled_code.get() && fits_alone {
+            *self.deferral.borrow_mut() = Some(why.into());
+            return Error::Deferred(why.into());
+        }
+        Error::caused(Cause::Limit, over)
+    }
+
     /// One event of the transaction that began at `transaction_start`.
     /// Fails if the block cannot take it.
     pub fn emit_event(
@@ -3087,18 +3080,9 @@ impl BlockContext {
         // The limit is checked the same way everywhere. Nothing else here
         // may depend on whether this node keeps the events.
         if count[k] >= self.max_events.get()[k] {
-            // A producer that took the transaction from its queue offers it
-            // again in a later block, unless the transaction is over the
-            // limit by itself: then no block has room for it.
-            if self.defer_uncompiled_code.get()
-                && count[k] - transaction_start[k] < self.max_events.get()[k]
-            {
-                let why = "the block has no room for the transaction's events";
-                *self.deferral.borrow_mut() = Some(why.into());
-                return Err(Error::Deferred(why.into()));
-            }
-            return Err(Error::caused(
-                Cause::Limit,
+            return Err(self.no_room(
+                count[k] - transaction_start[k] < self.max_events.get()[k],
+                "the block has no room for the transaction's events",
                 "transaction exceeds the events a block may emit",
             ));
         }
@@ -3215,17 +3199,9 @@ impl BlockContext {
     ) -> Result<u32> {
         let count = self.index_event_count.get();
         if count >= crate::index_threads::MAX_BLOCK_INDEX_EVENTS {
-            // As for the other events: a producer offers the transaction
-            // again in a later block unless it is over the limit alone.
-            if self.defer_uncompiled_code.get()
-                && count - self.index_tx_start.get() < crate::index_threads::MAX_BLOCK_INDEX_EVENTS
-            {
-                let why = "the block has no room for the transaction's index requests";
-                *self.deferral.borrow_mut() = Some(why.into());
-                return Err(Error::Deferred(why.into()));
-            }
-            return Err(Error::caused(
-                Cause::Limit,
+            return Err(self.no_room(
+                count - self.index_tx_start.get() < crate::index_threads::MAX_BLOCK_INDEX_EVENTS,
+                "the block has no room for the transaction's index requests",
                 "transaction exceeds the index requests a block may hold",
             ));
         }

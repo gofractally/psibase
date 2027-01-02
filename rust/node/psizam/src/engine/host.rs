@@ -312,6 +312,10 @@ host_functions! {
     chain fn merkle_event = "merkleEvent" (emitter: u64, key: Span, value: Span) -> u32;
     /// How many times this transaction called `merkleSet`.
     chain fn merkle_count = "merkleCount" () -> u32;
+    /// For a query: the proof that `key` has the value (a `value_len` of
+    /// `u32::MAX`: has none) under the head's `merkleRoot`, by the
+    /// destination rule: the event root beside it (20 bytes), then the proof.
+    chain fn merkle_prove = "merkleProve" (key: Span, value: u32, value_len: u32, dest: u32, dest_size: i32) -> i64;
     chain fn checkout_subjective = "checkoutSubjective" () -> ();
     chain fn commit_subjective = "commitSubjective" () -> bool;
     chain fn abort_subjective = "abortSubjective" () -> ();
@@ -329,9 +333,6 @@ host_functions! {
     /// index service `service` on index thread `thread`, with the stated
     /// `gas`. Returns the event's number in the block.
     chain fn index_event = "indexEvent" (gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
-    /// On an index thread: the root (32 bytes) that thread reports for the
-    /// block.
-    chain fn index_set_root = "indexSetRoot" (root: Span) -> ();
     /// In a transaction: the sum of the gas stated in the index requests
     /// the transaction has made so far (those to the thread of the
     /// services that cannot fail state none). For the service that bills
