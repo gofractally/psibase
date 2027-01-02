@@ -35,6 +35,9 @@ fn main() {
     );
     for library in ["psibase-macros-derive", "psibase-macros-lib"] {
         let dir = here.join(library);
+        if !dir.is_dir() {
+            continue;
+        }
         println!("cargo:rerun-if-changed={}", dir.display());
         let mut files = Vec::new();
         sources(&dir, &mut files);
