@@ -31,10 +31,14 @@
 //                        that is kept as `made` for the round, and the tab goes back. What the passkey unlocked
 //                        stays with the vault for its own time: the app may ask again.
 //   THE ENTRY            is the page's own log-in by name (`enter`), which reads the record once. Where that shows
-//                        the passkey's keys, the person is signed in as the new account and goes on to the dock.
-//                        WHERE IT DOES NOT, NOTHING FAILED AND NOTHING IS SAID: the tab goes back, with no words on
-//                        the outcome, and the frame reads the record when the dock next asks it. The page does not
-//                        wait and does not read again.
+//                        a key of the passkey's and the account is in its normal state, the person is signed in as
+//                        the new account, and the page enters the dock as after any log-in (main.ts
+//                        `goToDestination`). Where it shows one and the account is paused or frozen, the log-in
+//                        goes to the page's accounts, and the tab is not sent back. WHERE IT SHOWS NONE, OR WAS NOT
+//                        READ, OR THE GUEST LOGIN WAS NOT MADE, NO NOTICE IS SHOWN: the tab goes back, with no words
+//                        on the outcome, and what became of the round is the frame's to say when the dock next asks
+//                        it. So too where anything else in the log-in fails. The page does not wait and does not
+//                        read again.
 //                        THE LOG-IN SAYS THAT THE ACCOUNT IS THE PERSON'S CHOICE FOR THE DOCK (passkey.ts
 //                        `personChose`: an account they made) ONLY ON THIS PAGE'S OWN RECORD OF THE SIGN-UP
 //                        (`madeHere`): the outcome kept for the round's word and name says a vault was made, for the
@@ -115,9 +119,10 @@ export interface ActivateHands {
     /** Signs the transaction and sends it (activation-tx.ts `pushActivation`). */
     send: (net: Network, what: Activation, keys: AccountKeys) => Promise<void>;
     /**
-     * The page's own log-in by name, with what the passkey unlocked. Whether the person was entered. Where they were
-     * not because its one read of the record did not show the passkey's keys, or that read or the guest login could
-     * not be made: nothing was shown, and what the passkey unlocked was not given up. `madeHere`: the account is one
+     * The page's own log-in by name, with what the passkey unlocked. FALSE WHERE THE LOG-IN ENDED FOR THE STEP TO SEND
+     * THE TAB BACK, with no notice shown: its one read of the record did not show a key of the passkey's, or that read
+     * or the guest login could not be made (in these, what the passkey unlocked was not given up), or something else
+     * in it failed. True in every other end: the log-in went on as the page's own. `madeHere`: the account is one
      * the person made in this sign-up, by this page's own record of it (`madeHere` below); the log-in says their
      * choice only then.
      */

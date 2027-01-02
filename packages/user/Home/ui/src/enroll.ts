@@ -71,9 +71,9 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *                           service, or the node, did not answer this time) and not others (a host with no sign-up
  *                           service; this browser's session for the new passkey has run out). The desk cannot tell
  *                           them apart, so no advice is given.
- *   not-read-not-saved      nothing was asked of the network: the tab's store did not keep the round's record, or
- *                           the supervisor's frame says that its note was not left. The tab has not left, so no
- *                           passkey was asked for.
+ *   not-read-not-saved      the tab's store did not keep the round's record, or the supervisor's frame says that
+ *                           its note was not left. The host was asked which app it names and nothing else of the
+ *                           network. The tab has not left, so no passkey was asked for.
  *   not-read-not-kept       `activate`'s row of the same end: the tab's store did not keep the record's mark, or the
  *                           supervisor's frame says that nothing stood against its note but the note's write, which
  *                           failed. The host was asked which app it names and nothing else of the network, and the

@@ -1015,17 +1015,23 @@ bytes). No other key reaches the app. With `cancelled` come `name`,
 `request`, `cause` and `words`.
 
 **Where `cancelled` is said of a round whose vault WAS made.** These are
-all the ends of it. The cause is `other-keys` in the first, and
-`not-made` in each of the others:
+all the ends of it in a browser whose storage holds what these pages
+left there. (What the sign-in page kept for a round can also be removed
+from the browser's storage by something other than these pages: the
+Supervisor frame then finds no outcome for the round, and answers
+`cancelled` as well.) The cause is `other-keys` in the first of the
+ends below, and `not-made` in each of the others:
 
 1. THE SIGN-IN PAGE ENDED THE ROUND AT ITS FIRST TRANSACTION
    (`activate`): the chain holds a record of the name's keys that is
    not the passkey's two, each the first of its kind. The page reads it
    before it has the transaction signed, and has none signed then.
 2. A LATER ROUND TOOK THE PLACE OF THIS ROUND'S OUTCOME: a round of any
-   name, begun in any tab of this browser, once it has an outcome of its
-   own (limit 1); or a round of this name, once the sign-in page has
-   taken its note (limit 2).
+   name, begun in any tab of this browser, once an outcome of its own
+   is kept after this round's (limit 1; LATER BY ITS OUTCOME, whichever
+   of the two was begun first, and also where that outcome is the one
+   its first transaction ended it with, as in 1); or a round of this
+   name, once the sign-in page has taken its note (limit 2).
 3. THE NEW PASSKEY'S SESSION COULD NOT BE MADE, or what the tab came
    back with was not whole and this round's (what the passkey unlocked;
    the two keys as the Vault's frame described them; the round's app in
@@ -1155,9 +1161,11 @@ What the tab does:
    kept for the way. Where the way back brought nothing (the person
    gave it up, or the passkey could not be used), or the visitor could
    not be sent there, or the Vault's hold is gone again while the page
-   is at work on the way back, the page shows one sentence, "Your
-   passkey is needed once more to finish `name`.", with one press, "Use
-   passkey", which asks again. Nothing was sent.
+   is at work on the way back, the page shows one sentence, that the
+   name's passkey is needed once more, with one press, which asks
+   again. (The words are the sign-in page's: Supervisor
+   `ui/src/sign-in/activate-round.ts`, `passkeyNeededWords`.) Nothing
+   was sent.
 4. It reads the chain's record of the name, as the passkey's guest,
    BEFORE THE TRANSACTION IS SIGNED:
    - no record: the transaction is signed and sent;
@@ -1174,13 +1182,33 @@ What the tab does:
    keeps one that says a vault was made, and the tab is sent back.
    `enrollment` then answers `made` with those `words`. What the
    passkey unlocked stays with the Vault for its own time.
-6. THE ENTRY is the sign-in page's own log-in by name, which reads the
-   record once. Where that shows the passkey's keys, the person is
-   signed in as the new account, and the tab goes on to the dock at the
-   round's place. Where it does not, nothing failed and nothing is said:
-   the tab is sent back, nobody was signed in by it, and the record is
-   read again when the app next asks `enrollment`. The page does not
-   wait and does not read a second time.
+6. THE ENTRY is the sign-in page's own log-in by name. It shows that it
+   is at work, makes the passkey's guest login, and reads the record
+   ONCE. What follows is by what that read shows:
+   - A KEY OF THE PASSKEY'S (the owner key, or the key the account's
+     devices sign with), AND THE ACCOUNT IN ITS NORMAL STATE: the
+     account is brought to this browser, and the person is signed in
+     as the new account. The page shows a screen that greets the
+     account by name, and enters the dock at the round's place as it
+     does after every log-in. Where that entering fails, the page does
+     what it does after any log-in (Supervisor
+     `ui/src/sign-in/quiet-entry.ts`, `afterFailedEntry`).
+   - A KEY OF THE PASSKEY'S, AND THE ACCOUNT PAUSED OR FROZEN: the dock
+     is not entered. The Vault is told to forget what the passkey
+     unlocked, and the page goes to its own step for this browser's
+     accounts, with the account named to it. The tab is not sent back.
+   - NO KEY OF THE PASSKEY'S, OR NO RECORD; or the record could not be
+     read, or the guest login could not be made: NO NOTICE IS SHOWN.
+     The tab is sent back, nobody was signed in by it, and what the
+     passkey unlocked stays with the Vault for its own time. The page
+     does not wait and does not read a second time: what became of the
+     round is said when the app next asks `enrollment`, as said of
+     `enrollment` above.
+
+   Where anything else in the log-in fails, whether or not the account
+   was brought to this browser by then, the tab is sent back as well,
+   and no notice is shown.
+
    The log-in tells the Vault's own page that the account is the
    person's choice for the dock ONLY ON THE SIGN-IN PAGE'S OWN RECORD OF
    THIS SIGN-UP: the outcome it keeps for the round's word and name says
@@ -1412,9 +1440,10 @@ whatever else failed on that page.
     outcome that says a vault was made for the round (limits 1 and 2),
     they are written nowhere.
 11. ONCE THE NEW ACCOUNT IS SIGNED IN, THE APP IS TOLD `none`, AND IS
-    FRAMED ONLY BY THE DOCK'S RULE FOR EVERY APP. A first transaction
-    that ends with the entry brings the tab to the round's place signed
-    in as the new account. From then on `enrollment` answers `none`,
+    FRAMED ONLY BY THE DOCK'S RULE FOR EVERY APP. Where the entry
+    signs the person in and enters the dock (step 6 of `activate`),
+    the tab is at the round's place signed in as the new account.
+    From then on `enrollment` answers `none`,
     never `active`, and `enroll` and `activate` are refused
     `signed-in`. The dock frames an app for a signed-in account by one
     rule (Home `ui/src/arrive.ts`, `mayFrame`). For an app that is
@@ -1425,7 +1454,8 @@ whatever else failed on that page.
     (`isNetworksOwn`). Otherwise nothing of the sign-up app is loaded
     for the new account. For an app the App Store lists, the dock
     shows the store's page of it once the store has answered, with its
-    line over it and the presses "Add to Home" and "Not now".
+    line over it and two presses: one that adds the app to the
+    account's list, and one that does not.
 12. NO RECOVERY PARTNER, AND NO APP IN THE ACCOUNT'S LIST. The first
     transaction sets the account's two keys and names no recovery
     partner. Nothing the dock or the sign-in page does for a round adds
