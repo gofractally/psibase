@@ -40,6 +40,29 @@ node response through the existing Activity log. A recorded node response
 by itself does not establish finality. This local log covers sends through
 that Supervisor. It cannot identify a separate client's submissions.
 
+While nobody is signed in, Home takes `dock.submitSigned(bytes)` from one
+foreground app only: the app this host names as its sign-up app, for the
+new account that app began in this tab with `dock.enroll`. Nobody is
+asked and no trust is kept: there is no person, and the host's naming of
+the app stands in their place. Which app the host names, Home asks its
+Supervisor frame each time. Home sends the bytes only where all of this
+holds:
+
+- this tab holds that app's round, and a vault was made for its name;
+- no first transaction of the new account that the app had begun with
+  `dock.activate` is under way. (The chain's record of the name is read
+  only for a round with one begun: where it holds the new account's two
+  keys, nothing further is sent);
+- the bytes are one signed transaction of up to 16 KiB with exactly one
+  action, whose service is the asking app's own account;
+- no signed transaction of this tab is on its way;
+- none of the round's was answered as applied.
+
+Where one does not hold, Home refuses with a code and its sentence, and
+sends nothing. The rule is `Home/ui/src/enroll.ts` (`submit`);
+`Supervisor/DOCK-APPS.md`, section 16, has the round, the states, the
+codes and the limits.
+
 `HttpServer` enforces the browser boundary at the resolved target.
 An app proxy and the event socket cannot submit. The browser origins
 allowed to post directly are this network's Supervisor and its operator

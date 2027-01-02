@@ -67,10 +67,18 @@ signature is good only on a chain that has that block.
 The signer fills `expiration` and `flags` in one of two ways. Either way it counts from the
 head's `headTime`, never from its own clock:
 
-- **Hash mode** (`flags` 0): for software that signs and sends at once. `expiration` is a
+- **Hash mode** (`flags` 0): for a signer that signs and sends at once, with nothing asked
+  of a person between the head and the push. So sign, among others, the `psibase`
+  command-line client (unless `--sequenced` is given or a key is a device's) and, in the
+  browser, the Supervisor for an account's owner-key transaction from the sign-in pages,
+  where the passkey is used before the head is read, for the removal of a published key,
+  and for a plugin's `push-pre-approved`, which nothing signs. `expiration` is a
   time, at most 10 seconds after the time of the block that takes the transaction; a signer
   uses `headTime` + 8 seconds.
-- **Sequenced mode** (`flags` 2): for anything a person confirms. `expiration` carries a
+- **Sequenced mode** (`flags` 2): among others, for a client plugin's transaction in the
+  browser (made by the Supervisor's host, or by the `transact` plugin for a signed-in
+  account) or in the terminal client `psicl`, for the node's admin page, and for the
+  `psibase` command-line client with `--sequenced` or a device's key. `expiration` carries a
   sequence number of the account that sends the first action, written as the time that many
   seconds after 1970: `max(headTime, the last sequence signed for the account + 1)`. It must
   be above the account's last and at most 3600 above the block's time. Naming one of the 128
@@ -95,9 +103,11 @@ What the answer does not say: who holds the name, or that it is an app. An accou
 published nothing answers `true`.
 
 The answer is there for a page to ask before it offers to enter an app of that name. No page
-asks it yet: the pages' half of
+asks it for that yet: the pages' half of
 [gofractally/psibase#3443](https://github.com/gofractally/psibase/issues/3443) follows in its
-own commits.
+own commits. One page asks it today, for a new account: the Vault's page for a new account's
+passkey asks whether the name is already an account's before the device is asked for a passkey,
+and has none made for a name that is one (Vault `ui/src/passkey/name-asked.ts`).
 
 The node goes by the same rule itself. The three requests that set a host's session
 (`POST /common/enter`, `POST /common/accept-session`, and `POST /common/set-host-cookie` for

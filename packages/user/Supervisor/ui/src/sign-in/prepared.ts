@@ -7,17 +7,20 @@
 // seconds before it. So the page sends it AT ONCE: nothing a person does,
 // and no other request, stands between the service's answer and the push.
 //
-// A slow link can still outlast the eight seconds. The chain then refuses
-// the transaction by its time, and nothing was applied: the page asks the
-// service ONCE more for one signed anew and sends that. If that fails too,
-// the visitor is told in a sentence of the caller's; the chain's own words
-// are never shown for this.
+// A slow link can still outlast the eight seconds. The node then answers
+// with a refusal for the transaction's time, and that answer speaks for the
+// request it answers: the page asks the service ONCE more for one signed
+// anew and sends that. If that fails too, the visitor is told in a sentence
+// of the caller's; the chain's own words are never shown for this.
 
-/** The chain refused the transaction for its time alone: nothing was applied, and one signed anew may be taken. */
+/**
+ * What was thrown holds the chain's words for a transaction refused for its time alone: its time has passed, or lies
+ * too far ahead. Such an answer speaks for the request it answers.
+ */
 export const outOfWindow = (e: unknown): boolean =>
     /transaction has expired|transaction was submitted too early/i.test(e instanceof Error ? e.message : String(e));
 
-/** The transaction did not reach a block inside its window, asked for twice. `message` is for the visitor. */
+/** The push was answered with a refusal for the transaction's time, and so was the second, or the service signed no second. `message` is for the visitor. */
 export class OutOfTime extends Error {}
 
 /**

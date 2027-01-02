@@ -1,9 +1,16 @@
 // What a sign-in transaction's push says to the person (push-reply.ts).
 import { describe, expect, it } from "vitest";
 
-import { requireInBlock } from "./push-reply";
+import { NotKnown, requireInBlock } from "./push-reply";
 
 const ID = "cd".repeat(32);
+/** What the reader threw for an answer: its words, and whether it was thrown as not known. */
+const thrownFor = (res: Response) =>
+    requireInBlock(res).then(
+        () => "nothing was thrown",
+        (e: unknown) => ({ words: (e as Error).message, notKnown: e instanceof NotKnown }),
+    );
+const answer = (status: number, body: unknown) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
 const refused = (cause: string, bytes: string, text: string) =>
     new Response(JSON.stringify({ cause, error: { trxId: ID, actionIndex: 0, service: "auth-sig", method: "setKey", bytes }, text }), { status: 500 });
 
@@ -45,5 +52,32 @@ describe("the answer to a sign-in transaction's push", () => {
 
     it("one accepted and then not applied says the reply's error", async () => {
         await expect(requireInBlock(new Response(JSON.stringify({ level: "block", outcome: "failed", error: "no fuel" }), { status: 200 }))).rejects.toThrow("no fuel");
+    });
+});
+
+describe("whether an answer says what became of the transaction", () => {
+    it("THROWN AS NOT KNOWN, in the words each had: the node stopped waiting; it did not keep the block; it took the transaction and named no block", async () => {
+        expect(await thrownFor(answer(503, { outcome: "wait_ended", error: "the node is stopping" }))).toEqual({
+            words: "The node stopped waiting before the transaction was in a block. It is not known whether it was applied. Check, then try again.",
+            notKnown: true,
+        });
+        expect(await thrownFor(answer(503, { outcome: "lost" }))).toEqual({
+            words: "The block with this transaction was not kept by the node. It is not known whether the transaction was applied. Check, then try again.",
+            notKnown: true,
+        });
+        expect(await thrownFor(answer(200, { outcome: "ok", level: "speculative" }))).toEqual({ words: "The node did not say the transaction is in a block.", notKnown: true });
+    });
+
+    it("THROWN AS NOT KNOWN: what is no answer of the node's to the push, a status above the 400s that is not its refusal and a 200 that names no outcome; ONE OF THE 400s IS A NO TO THE REQUEST, and is not", async () => {
+        expect(await thrownFor(answer(502, "Bad Gateway"))).toEqual({ words: "Bad Gateway", notKnown: true });
+        expect(await thrownFor(answer(200, {}))).toEqual({ words: "{}", notKnown: true });
+        expect(await thrownFor(answer(403, "this page may not submit"))).toEqual({ words: "this page may not submit", notKnown: false });
+        expect(await thrownFor(answer(404, ""))).toEqual({ words: "The node answered 404.", notKnown: false });
+    });
+
+    it("A NO TO THE REQUEST IS NOT THROWN AS NOT KNOWN: the node's refusal, a transaction that failed where the node first ran it, and one that failed where it was applied", async () => {
+        expect(await thrownFor(refused("service", "00", "the key is already the account's"))).toEqual({ words: "the key is already the account's", notKnown: false });
+        expect(await thrownFor(answer(200, { level: "speculative", outcome: "trial_failed", error: "no such action" }))).toEqual({ words: "no such action", notKnown: false });
+        expect(await thrownFor(answer(200, { level: "block", outcome: "failed", error: "no fuel" }))).toEqual({ words: "no fuel", notKnown: false });
     });
 });

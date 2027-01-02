@@ -12,18 +12,21 @@
 // is pushed are written here, with the shared library's packer. The node
 // packs an action's own arguments (the auth service's `pack_action`) and
 // nothing else: a claim's verifier is never handed to it as text.
-// (These two modules of the shared library, from their source: they import nothing. The header and the head come
-// from the library's entry `./tapos`, which reads the head with the format library's reader and so brings that
-// library to the sign-in pages; beside it, the one module of the refusals' words. The method's number is this
-// package's ../method-number.ts, which brings the name codec of psio and nothing else of it. The account's last
-// sequence is asked by a query prepared when the page is built, ../generated/accounts/tx-sequence.pql, which brings
-// the small run time of prepared queries and none of the compiler; ../host/door imports nothing.)
-// (../generated/** is not in the checkout: `yarn queries` makes it (../../prepare-queries.mjs), and `yarn test`, `yarn typecheck` and `yarn build` run that first.)
+// (These two modules of the shared library, from their source: they import nothing. The head and the budget for
+// the proofs come from the library's entry `./tapos`, which reads the head with the format library's reader and so
+// brings that library to the sign-in pages; beside it, the one module of the refusals' words. The header is this
+// package's ../hash-header.ts, which the host's own sender states its header with too and which brings nothing of
+// its own. The method's number is this package's ../method-number.ts, which brings the name codec of psio and
+// nothing else of it. ./prepared imports nothing.)
+//
+// ONE LOOP SIGNS AND SENDS (`pushClaimedToBlock`): the head, the header, the signature, the push and the one signing
+// anew are written once, here. Two makers hand it their actions and their claim: an owner's actions of the auth
+// service (`pushSignedToBlock`, below), and the first transaction of an account that no key record names yet
+// (./activation-tx.ts).
 import { accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
-import { fetchHead, isSequenceRefusal, raiseSequence, sequencedTapos, signedElsewhereText } from "@psibase/common-lib/tapos";
-import { txSequenceQuery } from "../generated/accounts/tx-sequence.pql";
-import { PQL } from "../host/door";
+import { type Action, type Claim, packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { budgetFor, fetchHead } from "@psibase/common-lib/tapos";
+import { hashHeader } from "../hash-header";
 import { noteResponse, noteSending } from "../host/signed-log";
 import { actionMethod } from "../method-number";
 import { storedChecker } from "../stored-checker";
@@ -31,22 +34,26 @@ import type { ChainRecord } from "./device";
 import { requestFailed } from "./failed";
 import { hexToBytes } from "./key-format";
 import type { AccountKeys } from "./passkey";
-import { requireInBlock } from "./push-reply";
+import { outOfWindow } from "./prepared";
+import { NotKnown, requireInBlock } from "./push-reply";
 
-const AUTH_SERVICE = "auth-sig";
+export const AUTH_SERVICE = "auth-sig";
 
 /** The bytes of hex text; undefined for text that is not whole bytes in hex, and for none. */
-const wholeBytes = (hex: unknown): Uint8Array | undefined => (typeof hex === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(hex) ? hexToBytes(hex) : undefined);
+export const wholeBytes = (hex: unknown): Uint8Array | undefined => (typeof hex === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(hex) ? hexToBytes(hex) : undefined);
 
 /** An account's number from its name. Throws for what is no account's name: nothing is packed for it. */
-const numberOf = (name: string): bigint => {
+export const numberOf = (name: string): bigint => {
     const number = accountNumber(name);
     if (!number) throw new Error(`${name} is not an account's name`);
     return number;
 };
 
-/** What the person reads where the account's record gave no checker beside the key that would sign. */
+/** What the person reads where the key that would sign, or the checker beside it, could not be read whole. */
 export const keyNotRead = (account: string) => `The key of ${account} could not be read. Nothing was signed.`;
+
+/** What the person reads where the node refused the transaction for its time alone, and then the one signed anew for its time too. */
+const notTakenInTime = "The network turned this down twice because of its timing. Try again.";
 
 export interface OwnerAction {
     method: string;
@@ -56,7 +63,11 @@ export interface OwnerAction {
     sender?: string;
 }
 
-const postForBytes = async (
+/**
+ * Posts JSON and gives the answer's bytes: an action's arguments, packed by the service that reads them (its
+ * `/pack_action/<method>`). Throws the request's failure in words (./failed.ts).
+ */
+export const postForBytes = async (
     url: string,
     json: unknown,
     token?: string,
@@ -94,35 +105,11 @@ export interface TxSigner {
 }
 
 /**
- * The chain's last sequence of `account` (`Accounts::getAccount(account).txSequence`); undefined if it cannot be read.
- *
- * ONE PREPARED QUERY at the accounts service's `/pql` (../queries/accounts/tx-sequence.graphql), past every cache,
- * with the token of who asks. UNDEFINED, and nothing more is made of it, for every end that is no number: a name
- * that is no account's (the service answers that there is none), an answer that failed, a refusal, a query prepared
- * for other definitions than the service has, a field that failed, bytes that are no answer, and a request that did
- * not reach the node.
- */
-export const chainSequence = async (net: { siblingOrigin: (service: string) => string; token: string }, account: string): Promise<number | undefined> => {
-    try {
-        const res = await fetch(`${net.siblingOrigin("accounts")}/pql`, {
-            method: "POST",
-            headers: { "Content-Type": PQL, ...(net.token ? { Authorization: `Bearer ${net.token}` } : {}) },
-            body: txSequenceQuery.request({ name: new TextEncoder().encode(account) }) as BodyInit,
-            cache: "no-store",
-        });
-        if (!res.ok) return undefined;
-        const read = txSequenceQuery.read(new Uint8Array(await res.arrayBuffer()));
-        const last = read.kind === "data" && read.errors.length === 0 ? read.data?.getAccount?.txSequence : undefined;
-        return typeof last === "number" ? last : undefined;
-    } catch {
-        return undefined;
-    }
-};
-
-/**
- * Signs `actions` as `account` and submits them. Returns once the
- * transaction has been applied; throws with the network's reason if it was
- * refused.
+ * THE ONE LOOP: signs `actions` (each by its numbers, its arguments
+ * packed) for `claim` and submits them. Returns once the transaction has
+ * been applied; throws with the network's reason if it was refused.
+ * `account` is named in the one sentence of its own (a key that did not
+ * sign).
  *
  * THE ORDER (doc/consensus/claims.md, section 8). Everything that needs
  * the person comes BEFORE this function is called: the passkey prompt that
@@ -134,26 +121,111 @@ export const chainSequence = async (net: { siblingOrigin: (service: string) => s
  * asks nobody anything: between the head and the signature there is no
  * question.
  *
- * THE TRANSACTION IS SEQUENCED (gofractally/psibase#2512): its sequence is
- * the head block's time in seconds, or one above the last this page signed
- * for the first action's sender; it is good for 120 blocks after the head
- * it was made against. This computer's clock is not read.
+ * THE TRANSACTION IS THE CHAIN'S PLAIN KIND, NOT A SEQUENCED ONE
+ * (../hash-header.ts states its header): it expires eight seconds after
+ * the time of the head it is signed for, and the chain takes it only in a
+ * block whose time is before that and at most ten seconds before it. It
+ * carries no sequence: the account's is not read, not used and not moved
+ * here, the chain is not asked for it, and no sequence is remembered from
+ * one signing to the next. A transaction signed here is not held to the
+ * sequence the account's sequenced transactions move. This computer's
+ * clock is not read for it.
  *
- * If the node refuses it because the account's sequence is not below its
- * own, a transaction of the account signed somewhere else was applied
- * first. This one was not: these bytes left this page once, and the answer
- * to that push is the refusal. It is then signed again ONCE, for a head
- * read anew, with the sequence after the chain's last
- * (`Accounts::getAccount`), and sent; if that is refused the same way, the
- * person is told in a plain sentence. AFTER ANY OTHER REFUSAL NOTHING IS
- * SIGNED AGAIN BY ITSELF (one that says the transaction names a block the
- * chain does not hold among them): the person reads the node's words.
+ * If the node refuses the push FOR ITS TIME ALONE (./prepared.ts
+ * `outOfWindow`, the one rule for that), it is signed again ONCE, as a
+ * new signing: a head read anew, the transaction packed anew for it,
+ * signed and sent. THAT REFUSAL SPEAKS FOR THE REQUEST IT ANSWERS, and
+ * says nothing of an earlier arrival of the same bytes
+ * (../host/publish-roots-doors.ts `pushSaid` says the same of the
+ * package's other sender that signs). What this function does: each
+ * signing is pushed by one request; nothing of the account is read
+ * between the refusal and the second signing; the second signing is of
+ * the same actions, by the same key; and where the head read anew is the
+ * head read before, it is of the same transaction. If that one is
+ * refused for its time too, the person reads one sentence
+ * (`notTakenInTime`).
+ * AFTER ANY OTHER REFUSAL NOTHING IS SIGNED AGAIN BY ITSELF (one that says
+ * the transaction names a block the chain does not hold among them), and
+ * nothing after an answer that says the outcome is not known: the person
+ * reads the node's words. AFTER A PUSH WHOSE ANSWER DOES NOT COME (the
+ * request fails as a request) nothing is signed again either: the person
+ * reads the request's own failure, and those bytes may have reached the
+ * node.
+ *
+ * WHAT IS THROWN SAYS WHICH OF THE TWO IT WAS, for a caller that goes on
+ * by it (./push-reply.ts `NotKnown`): a push whose answer does not come,
+ * and an answer that does not say what became of the transaction, are
+ * thrown as `NotKnown`. A refusal, the sentence for its time twice, and
+ * every failure before the push are not: a refusal speaks for the request
+ * it answers, and before the push nothing left. The words are the same
+ * either way.
+ *
+ * THE CLAIM IS THE CALLER'S, whole: its checker's 32 bytes and the key's
+ * bytes go into the transaction as they are handed in, and the same ones
+ * into the second signing after a refusal for the time. Nothing is read
+ * anew for the claim between the two.
+ *
+ * A signature that is not whole bytes in hex: nothing is pushed.
+ */
+export const pushClaimedToBlock = async (
+    net: { siblingOrigin: (service: string) => string },
+    account: string,
+    claim: Claim,
+    actions: Action[],
+    sign: TxSigner["sign"],
+): Promise<void> => {
+    for (let signing = 0; ; ++signing) {
+        // One reading of the head for this signing; one claim, the key's, so the budget for one signature (where
+        // the chain's limit gives none, `budgetFor` throws the library's sentence and nothing is signed).
+        const head = await fetchHead();
+        const packed = packTransaction({ tapos: hashHeader(head, budgetFor(head, 1)), actions, claims: [claim] });
+        // (Read back from the bytes this page packed: a header that does not name the head's block is not signed.)
+        const { signedHash } = await whatAKeySigns(packed, head);
+        const proof = wholeBytes(await sign(signedHash));
+        if (proof === undefined) throw new Error(`The key of ${account} did not sign. Nothing was sent.`);
+        const signed = packSignedTransaction(packed, [proof]);
+        const sent = noteSending(signed, { path: "owner" }, net.siblingOrigin("transact"));
+        let res: Response;
+        try {
+            res = await fetch(
+                `${net.siblingOrigin("transact")}/push_transaction?wait_for=block`,
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/octet-stream",
+                        Accept: "application/json",
+                    },
+                    body: new Blob([signed.buffer as ArrayBuffer]),
+                },
+            );
+        } catch (e) {
+            // (The request failed as a request, in its own words: its bytes may have reached the node.)
+            throw new NotKnown(e instanceof Error ? e.message : String(e));
+        }
+        noteResponse(sent, res);
+        try {
+            await requireInBlock(res);
+            return;
+        } catch (e) {
+            // Refused for its time alone: one more signing, for a head read anew. Any other refusal is the person's to read.
+            if (!outOfWindow(e)) throw e;
+            if (signing > 0) throw new Error(notTakenInTime);
+        }
+    }
+};
+
+/**
+ * Signs `actions` of the auth service as `account` and submits them, by
+ * the one loop (`pushClaimedToBlock`: the order, the header, the one
+ * signing anew and what is thrown are said there). Returns once the
+ * transaction has been applied; throws with the network's reason if it
+ * was refused.
  *
  * THE CLAIM'S CHECKER is the one the account's record holds beside the key
  * (`signer.checker`). A record that gave none: the person reads that the
  * key could not be read, and the node is asked nothing. It is the one read
  * for the action, also for the second signing after a refusal for the
- * sequence: the record is not read anew between the two, and if the
+ * time: the record is not read anew between the two, and if the
  * account's keys changed meanwhile the node refuses the claim and the
  * person reads that. ITS 32 BYTES GO INTO THE CLAIM AS THEY ARE: what
  * `storedChecker` gave is the claim's verifier, with nothing made of it
@@ -162,8 +234,7 @@ export const chainSequence = async (net: { siblingOrigin: (service: string) => s
  * WHAT IS NOT WHOLE IS NOT PACKED. A key that is not whole bytes in hex:
  * the same sentence as for no checker, and the node is asked nothing. A
  * name that is no account's, a method that is none: refused before the
- * node is asked anything. A signature that is not whole bytes in hex:
- * nothing is pushed.
+ * node is asked anything.
  */
 export const pushSignedToBlock = async (
     net: { siblingOrigin: (service: string) => string; token: string },
@@ -174,10 +245,7 @@ export const pushSignedToBlock = async (
     const checker = storedChecker(signer.checker);
     const key = wholeBytes(signer.claimHex);
     if (checker === undefined || key === undefined) throw new Error(keyNotRead(account));
-    const claims = [{ verifier: checker, rawData: key }];
-    // The numbers the chain reads, all of them before the node is asked anything. The account the sequence is of:
-    // the sender of the first action, by its name.
-    const first = actions[0].sender ?? account;
+    // The numbers the chain reads, all of them before the node is asked anything.
     const service = numberOf(AUTH_SERVICE);
     const numbered = actions.map((action) => ({ sender: numberOf(action.sender ?? account), service, method: actionMethod(action.method) }));
     // (The node packs each action's own arguments, as the auth service reads them; nothing else.)
@@ -187,42 +255,7 @@ export const pushSignedToBlock = async (
             rawData: await postForBytes(`${net.siblingOrigin(AUTH_SERVICE)}/pack_action/${action.method}`, action.data, net.token),
         })),
     );
-    for (let signing = 0; ; ++signing) {
-        // One reading of the head for this signing; one claim, the key's, so the budget for one signature (where
-        // the chain's limit gives none, `sequencedTapos` throws that sentence and no sequence is used).
-        const head = await fetchHead();
-        const { sequence, flags, refBlockIndex, claimBudget } = sequencedTapos(head, first, 1);
-        // (A sequenced transaction's header carries its sequence where another's carries the time it expires.)
-        const packed = packTransaction({ tapos: { expiration: BigInt(sequence), flags, refBlockIndex, claimBudget }, actions: packedActions, claims });
-        // (Read back from the bytes this page packed: a header that does not name the head's block is not signed.)
-        const { signedHash } = await whatAKeySigns(packed, head);
-        const proof = wholeBytes(await signer.sign(signedHash));
-        if (proof === undefined) throw new Error(`The key of ${account} did not sign. Nothing was sent.`);
-        const signed = packSignedTransaction(packed, [proof]);
-        const sent = noteSending(signed, { path: "owner" }, net.siblingOrigin("transact"));
-        const res = await fetch(
-            `${net.siblingOrigin("transact")}/push_transaction?wait_for=block`,
-            {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/octet-stream",
-                    Accept: "application/json",
-                },
-                body: new Blob([signed.buffer as ArrayBuffer]),
-            },
-        );
-        noteResponse(sent, res);
-        try {
-            await requireInBlock(res);
-            return;
-        } catch (e) {
-            if (!(e instanceof Error) || !isSequenceRefusal(e.message)) throw e;
-            // The next one signed for the account is above the chain's last.
-            const last = await chainSequence(net, first);
-            if (last !== undefined) raiseSequence(first, last);
-            if (signing > 0) throw new Error(signedElsewhereText(first));
-        }
-    }
+    await pushClaimedToBlock(net, account, { verifier: checker, rawData: key }, packedActions, (digest) => signer.sign(digest));
 };
 
 /**
@@ -247,5 +280,3 @@ export const pushAsOwnerToBlock = (
         },
         actions,
     );
-
-export { hexToBytes };

@@ -56,6 +56,10 @@ import {
 } from "./handover-request";
 import { arrivedFrom } from "./arrived-from";
 import { nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt, takeRecorded, takeServed } from "./destination";
+import { endOutcomeFor, keepOutcome, keepWords, madeKept, outcomeOf, takeActivationNote, takeNote } from "../enroll-note";
+import { enrollNamed, enrollStep } from "./enroll-round";
+import { activateNamed, activateStep, finishingWords, passkeyNeededWords } from "./activate-round";
+import { pushActivation } from "./activation-tx";
 import { sessionAccepted } from "./session-probe";
 import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
 import { logInLink, logInWords } from "./login-link";
@@ -123,9 +127,11 @@ import {
     type Returned,
     Unsupported,
     type Unlocked,
+    accountKeys,
     accountOfUserId,
     canDiscardPasskey,
     lastHandle,
+    unlockedByHandle,
     vaultKeepsKey,
     vaultSharesStorage,
     canLookUpSilently,
@@ -1281,6 +1287,22 @@ const showRefusedRequest = (said: string) => {
 };
 
 /**
+ * A NEW ACCOUNT'S FIRST TRANSACTION NEEDS THE NAME'S PASSKEY, AND THE PAGE DOES NOT ASK FOR IT BY ITSELF
+ * (activate-round.ts), on the page's one-sentence screen: the sentence, and ONE PRESS, which asks for the passkey on
+ * the vault's page (`press`). Nothing was sent.
+ */
+const showPasskeyNeeded = (name: string, press: () => void) => {
+    const words = passkeyNeededWords(name);
+    $("refused-title").textContent = words.said;
+    $("refused-detail").textContent = "";
+    $("refused-detail").hidden = true;
+    $("btn-refused-retry").textContent = words.press;
+    $("btn-refused-retry").onclick = press;
+    $("btn-refused-accounts").hidden = true;
+    show("refused");
+};
+
+/**
  * The account is logged in to again with its passkey, which makes the vault take its present key: this page sends
  * itself there, on its own word (switch-sent.ts `reloginParams`), to an address that says nothing of the round that
  * brought the tab here. The visitor is told afterwards that what they were doing was not sent.
@@ -1427,7 +1449,7 @@ const toTakeoverStep = async (session: GuestSession, intent: "recover" | "import
 /** The accounts that arrived at an app without passing these pages, taken up on this load (arrived-list.ts). */
 let arrivedNow: Arrival[] = [];
 
-const goToDestination = async (session: GuestSession, celebrate: boolean) => {
+const goToDestination = async (session: GuestSession, celebrate: boolean, first = false) => {
     // An app is entered as the account chosen for it. A visitor who has not
     // chosen for this app is asked, so an app never learns of an account
     // the visitor uses elsewhere; one with no account yet goes on to make
@@ -1445,7 +1467,8 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         return;
     }
     if (celebrate) {
-        $("done-detail").textContent = `Welcome back, ${account}`;
+        // (`first`: the log-in that follows a new account's first transaction (`signIn`). "Back" is not said of it.)
+        $("done-detail").textContent = first ? `Welcome, ${account}` : `Welcome back, ${account}`;
         show("done");
         await new Promise((r) => setTimeout(r, 900));
     }
@@ -1664,8 +1687,18 @@ const madeFor = (name: string): Uint8Array | undefined => {
  * to after a row's press). Left out where the page asks for the passkey by
  * itself. Only a pressed log-in tells the vault's own page that the account
  * is the person's choice for the app (once-more.ts `pressedLogIn`).
+ * `first`: THE LOG-IN THAT FOLLOWS A NEW ACCOUNT'S FIRST TRANSACTION (activate-round.ts `enter`), with what the
+ * passkey unlocked handed in as `back`. It is this log-in, line for line, but for three things. WHERE IT DOES NOT OPEN
+ * THE ACCOUNT (the record as read once here does not show the passkey's keys, or it could not be read, or the guest
+ * login was not made) NOTHING FAILED THAT A PERSON IS TO BE TOLD OF: `notShown` is called and the log-in ends there,
+ * before anything is shown and before what the passkey unlocked is given up. (Something thrown after the account was
+ * opened ends it with `notShown` too, and no notice; what the passkey unlocked was given up by then, as at every
+ * log-in.) The screen that greets whoever was entered says no "back" (`goToDestination`). And `madeHere`: THE ACCOUNT
+ * IS ONE THE PERSON MADE IN THIS SIGN-UP, by this page's own record of it (activate-round.ts `madeHere`, which says
+ * what that record has to say). Such a log-in is their choice for the app as a pressed one is: it goes by the page's
+ * one door for a choice. Where the record does not say so, nothing is told, as for any log-in nobody pressed for.
  */
-const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedHere = false) => {
+const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedHere = false, first?: { notShown: () => void; madeHere: boolean }) => {
     setNotice();
     let unlocked: Unlocked | undefined;
     try {
@@ -1723,6 +1756,7 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
             opened = result === "held";
         } catch (e) {
             console.warn("Could not check the account against the chain", e);
+            if (first) return first.notShown();
             // Not checked, so nobody is entered. That this browser
             // lists the account says nothing about the passkey that
             // was just presented: the test is whether it derives the
@@ -1735,6 +1769,7 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
             );
             return;
         }
+        if (first && !opened && !unusable) return first.notShown();
         // Which account the passkey says it is for, to name it if it was
         // the wrong one.
         const labelled = accountOfUserId(unlocked.userId, bytesHex(unlocked.chainId));
@@ -1799,8 +1834,9 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
             // DROPS THE STANDING NOTE THAT THE DOCK WAS LEFT where the choice is for the dock: the dock's page names
             // the account before the frame under it has entered, and a tab that left then never reached that frame's
             // drop. A log-in nobody pressed for drops nothing here: the frame's drop is the one for that road.
-            if (pressed && accountFor(destination.app) === name) await personChose(destination.app, name, isQuiet);
-            await goToDestination(session, true);
+            // (AN ACCOUNT THE PERSON MADE IN THIS SIGN-UP, `first.madeHere`, is their choice too: the same door.)
+            if ((pressed || first?.madeHere) && accountFor(destination.app) === name) await personChose(destination.app, name, isQuiet);
+            await goToDestination(session, true, !!first);
             return;
         }
         if (unusable) {
@@ -1869,6 +1905,7 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
         setNotice(notItsKeyNotice(name, used.byKey, labelled));
         offerOwnAccount(name);
     } catch (e) {
+        if (first) return first.notShown();
         unlocked?.wipe();
         if (e instanceof Unsupported) {
             $("unsupported-detail").textContent = e.message;
@@ -2351,6 +2388,30 @@ const begin = async () => {
         // (`placing`: nothing to log in to again, the keys are placed on the way back in. `ordinary`: nothing of a key.)
         if (round.does === "says") noKey = round.account;
     }
+    // AN ENROLLMENT'S ROUND (enroll-round.ts): the dock sent the tab here to have a passkey and a vault made for a new
+    // name, or the tab is back from the vault's page with that. FROM HERE ON the round's step is all that runs for
+    // such an address, and it ends by sending the tab back to the dock: the step shows nothing of this page and signs
+    // nobody in. (What stands above has run by then, as for any address: an account that arrived on the vault's own
+    // page is taken up, the apps left elsewhere are, and the vault may be asked again to forget a key. And a load
+    // that left above never comes here: a round's last step, an address whose app is one of the node's own services,
+    // a hand-over that is resumed, `step=vault`, a key's round that sent the tab on.) Only in a tab of its own.
+    if (query.has("enroll") && window.top === window) {
+        const back = await takeReturn();
+        await forgetOtherNetwork();
+        return enrollStep(enrollNamed(query), back, {
+            going: { app: destination.app, path: destination.path },
+            note: () => takeNote(window.localStorage, Date.now()),
+            // (An outcome this origin keeps for the name that says a vault was made, before the visitor is sent on.)
+            end: (name) => endOutcomeFor(window.localStorage, name),
+            // (The app the note named goes with the tab's own record of the visit, and into no address.)
+            make: ({ name, word, app }) => makePasskey(name, { isNew: true, fresh: false }, { kind: "enroll", name, word, app }),
+            // (The new passkey's own session, as a sign-up's is made: `guestLogin`. It is the one thing this page
+            // hands the frame under the dock beside the outcome, which carries the new account's two public keys.)
+            session: async (unlocked) => saveGuestSession(await guestLogin(unlocked)),
+            keep: (outcome) => keepOutcome(window.localStorage, outcome),
+            home: async () => window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`),
+        });
+    }
     // Back from the vault's page, where a passkey was made or used: the
     // log-in goes on from here, and what it needs is started at once.
     if (query.has("pk_state") && query.has("pk")) warmForLogIn();
@@ -2448,7 +2509,10 @@ const begin = async () => {
         const intent = query.get("intent");
         const takingOver = step === "account" && (intent === "recover" || intent === "import");
         if (!device.accounts.length && !takingOver) {
-            clearGuestSession();
+            // (KEPT IN THIS BROWSER, and used for nothing of this page, while an enrollment's outcome says a vault
+            // was made for a new name: the frame under the dock reads the new account's record as that guest.
+            // ../enroll-note.ts `madeKept`. With the outcome gone it goes as any such session does.)
+            if (!madeKept(window.localStorage)) clearGuestSession();
             session = undefined;
         }
     }
@@ -2553,6 +2617,47 @@ const begin = async () => {
         }
     };
     forget.addEventListener("click", () => void signOut());
+
+    // A NEW ACCOUNT'S FIRST TRANSACTION (activate-round.ts): the dock sent the tab here to have it signed and sent for
+    // a name whose vault was made in this browser, or the tab is back from the vault's page with that name's passkey.
+    // The step is all that runs for such an address from here on. It ends with the person signed in as the new
+    // account and on the way to the dock, or with the tab sent back to the dock, or on the one sentence that asks for
+    // the passkey. Only in a tab of its own.
+    // (HERE, and not beside the enrollment's round above: the step's entry is this page's log-in, which needs what the
+    // page has settled by now, as the log-in after a return from the vault's page below does.)
+    if (query.has("activate") && window.top === window) {
+        return activateStep(activateNamed(query), back, {
+            going: { app: destination.app, path: destination.path },
+            note: () => takeActivationNote(window.localStorage, Date.now()),
+            endQuiet: () => window.sessionStorage.removeItem(QUIET_KEY),
+            held: async () => {
+                const handle = lastHandle();
+                return handle ? unlockedByHandle(handle) : undefined;
+            },
+            ask: ({ name, word }, digest) => readPasskey(undefined, { kind: "activate", name, word, digest }, false, name),
+            working: (name) => working(...finishingWords(name)),
+            needsPasskey: showPasskeyNeeded,
+            // (The passkey's own session, kept as a sign-up's is: the record is read and the arguments are packed as that guest.)
+            session: async (unlocked) => {
+                const session = await guestLogin(unlocked);
+                saveGuestSession(session);
+                return network(session);
+            },
+            keys: (unlocked, name) => accountKeys(unlocked, name, 0n, 0n),
+            record: (net, name) => fetchRecord(net.siblingOrigin("auth-sig"), name, net.token),
+            send: pushActivation,
+            // (`signIn`, as for a visitor back from the vault's page with the name's passkey; `first` says what differs.)
+            enter: async (unlocked, name, madeHere) => {
+                let entered = true;
+                await signIn({ resume: { kind: "signin", name }, unlocked }, false, { notShown: () => void (entered = false), madeHere });
+                return entered;
+            },
+            outcome: (word, name) => outcomeOf(window.localStorage, word, name),
+            keep: (outcome) => keepOutcome(window.localStorage, outcome),
+            keepWords: (word, name, words) => keepWords(window.localStorage, word, name, words),
+            home: async () => window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`),
+        });
+    }
 
     // The visitor is back from the vault's page: what they started on this
     // page carries on with what the passkey unlocked there.

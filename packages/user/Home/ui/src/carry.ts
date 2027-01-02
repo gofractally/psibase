@@ -1547,12 +1547,33 @@ export const carrier = (deps: {
     return made;
 };
 
+/** The one frame of the supervisor's host on this page, as far as this page speaks to it (`startHostFrame`). */
+export interface HostFrame {
+    /** Posted to the frame's window, for the supervisor's origin, once the frame has said hello: what is posted before that waits for the hello, in order. */
+    post(message: object): void;
+    /**
+     * ONE QUESTION WITH ONE PORT FOR ITS ONE ANSWER: posted as `post` posts, the port with it; what the frame answers
+     * on the port, as it came. NO CLOCK RUNS ON IT: a frame that does not come up, or that answers nothing, leaves
+     * the question open for as long as this page lives.
+     */
+    ask(message: object): Promise<unknown>;
+    /**
+     * Who hears the frame from now on. `up`: it said hello (its first, and each later one: its document was loaded
+     * anew), with the questions it says it answers. `back`: anything else it said. A frame that said hello BEFORE
+     * anybody heard it is said to be up at once, with what it said then.
+     */
+    heard(by: { up(answers: unknown): void; back(data: unknown): void }): void;
+}
+
 /**
- * The one frame of the supervisor's host, made in this document, and the
- * carrier on it. What arrives is taken only from that frame's window at the
- * supervisor's origin, both as the browser reports them.
+ * THE ONE FRAME OF THE SUPERVISOR'S HOST, made in this document. What arrives is taken only from that frame's window
+ * at the supervisor's origin, both as the browser reports them.
+ *
+ * Made for an account with the carrier on it (`startCarrier`); and for a visitor with nothing on it, where the app
+ * in front asks the dock what only that frame can answer (enroll.ts): no channel is opened on it then and nothing is
+ * carried. A carrier started later is put on the same frame: the page has one.
  */
-export const startCarrier = (origin: string, deps: Omit<Parameters<typeof carrier>[0], "post">): Carrier => {
+export const startHostFrame = (origin: string): HostFrame => {
     const element = document.createElement("iframe");
     // THE ONE FRAME OF THE SUPERVISOR'S HOST ON THIS PAGE. The page library, when the dock's own page uses it (for
     // the dock's account: who has been signed in here), finds this element by its id and speaks to this same
@@ -1563,36 +1584,68 @@ export const startCarrier = (origin: string, deps: Omit<Parameters<typeof carrie
     element.hidden = true;
     element.title = "";
     let ready = false;
-    const waiting: object[] = [];
-    const carry = carrier({
-        ...deps,
-        post: (message) => {
-            if (ready) element.contentWindow?.postMessage(message, origin);
-            else waiting.push(message);
-        },
-    });
+    let answers: unknown;
+    let hears: Parameters<HostFrame["heard"]>[0] | undefined;
+    const waiting: { message: object; port?: MessagePort }[] = [];
+    const send = (message: object, port?: MessagePort) => (port ? element.contentWindow?.postMessage(message, origin, [port]) : element.contentWindow?.postMessage(message, origin));
+    const post = (message: object, port?: MessagePort) => {
+        if (ready) send(message, port);
+        else waiting.push({ message, ...(port ? { port } : {}) });
+    };
     window.addEventListener("message", (event: MessageEvent) => {
         if (event.source !== element.contentWindow || event.origin !== origin || !event.data) return;
-        const data = event.data as { type?: unknown; protocol?: unknown };
+        const data = event.data as { type?: unknown; protocol?: unknown; answers?: unknown };
         if (data.type === READY) {
             if (data.protocol !== PROTOCOL) return;
-            // A LATER HELLO: the frame's document was loaded anew. The carrier is told, and ends what cannot be
-            // answered any more (`frameUp`: an erasing that waits). NOTHING ELSE OF THE FIRST HELLO IS DONE AGAIN:
-            // nothing waits to be sent, and what this page's library reads of the frame stays as it was.
-            if (ready) return carry.frameUp((data as { answers?: unknown }).answers);
+            // A LATER HELLO: the frame's document was loaded anew. Whoever hears the frame is told (the carrier ends
+            // what cannot be answered any more, `frameUp`: an erasing that waits). NOTHING ELSE OF THE FIRST HELLO IS
+            // DONE AGAIN: nothing waits to be sent, and what this page's library reads of the frame stays as it was.
+            if (ready) return hears?.up(data.answers);
             ready = true;
+            answers = data.answers;
             // (For the page library on this page: the frame is up, and which of its own questions it answers.)
-            element.dataset.answers = JSON.stringify(Array.isArray((data as { answers?: unknown }).answers) ? (data as { answers: unknown[] }).answers : []);
+            element.dataset.answers = JSON.stringify(Array.isArray(data.answers) ? data.answers : []);
             element.dataset.ready = "1";
-            for (const message of waiting.splice(0)) element.contentWindow?.postMessage(message, origin);
+            for (const { message, port } of waiting.splice(0)) send(message, port);
             // (And for the pages the dock carries: a request for a call this frame did not name is not sent to it. What
             // of the dock's own waited for this hello is sent now, AFTER what was posted before it: a channel is opened
             // before anything is asked on it.)
-            carry.frameUp((data as { answers?: unknown }).answers);
+            hears?.up(data.answers);
             return;
         }
-        carry.back(event.data);
+        hears?.back(event.data);
     });
     document.body.append(element);
+    return {
+        post: (message) => post(message),
+        ask: (message) =>
+            new Promise((answer) => {
+                const { port1, port2 } = new MessageChannel();
+                port1.onmessage = (event: MessageEvent) => {
+                    port1.close();
+                    answer(event.data);
+                };
+                post(message, port2);
+            }),
+        heard: (by) => {
+            hears = by;
+            if (ready) by.up(answers);
+        },
+    };
+};
+
+/**
+ * THE PAGE HAS ONE SUCH FRAME: made at the first asking for it, and the same one at every asking after that (a
+ * visitor's app in front asks first, enroll.ts, or the account's start does).
+ */
+export const oneHostFrame = (origin: string): (() => HostFrame) => {
+    let made: HostFrame | undefined;
+    return () => (made ??= startHostFrame(origin));
+};
+
+/** The carrier, on the page's one frame of the supervisor's host: what it posts goes to that frame, and what the frame says is heard by it from now on. */
+export const startCarrier = (frame: HostFrame, deps: Omit<Parameters<typeof carrier>[0], "post">): Carrier => {
+    const carry = carrier({ ...deps, post: (message) => frame.post(message) });
+    frame.heard({ up: (answers) => carry.frameUp(answers), back: (data) => carry.back(data) });
     return carry;
 };
