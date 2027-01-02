@@ -233,6 +233,15 @@ describe("the outcome (the sign-in page -> the frame under the dock)", () => {
         expect([worded, lies(rows), outcomeOf(kept, WORD, "alice")]).toStrictEqual([[{ ...MADE, words: SAID }, { ...MADE_READ, words: SAID }], { ...MADE }, MADE_READ]);
     });
 
+    it("ONE THAT SAYS A VAULT WAS MADE AND CARRIES THE WORDS A FIRST TRANSACTION WAS TURNED DOWN IN IS ENDED BY ITS NAME AS ONE WITHOUT WORDS IS: nothing lies under the outcome's name after it, so the words lie nowhere; it is read by nobody, and no \"a vault was made is kept\"", () => {
+        const { kept, rows } = storage();
+        keepOutcome(kept, MADE);
+        keepWords(kept, WORD, "alice", SAID);
+        const worded = outcomeOf(kept, WORD, "alice");
+        endOutcomeFor(kept, "alice");
+        expect([worded, rows.size, outcomeOf(kept, WORD, "alice"), madeKept(kept)]).toEqual([{ ...MADE_READ, words: SAID }, 0, undefined, false]);
+    });
+
     it("WORDS THAT LIE THERE AND ARE NO TEXT are handed to nobody: the outcome is read as made, with none", () => {
         const { kept, rows } = storage();
         rows.set(OUTCOME_KEY, JSON.stringify({ ...MADE, words: 7 }));

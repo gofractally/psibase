@@ -250,6 +250,20 @@ describe("what the frame asks with its own hands", () => {
         ]);
     });
 
+    it("A NEW ROUND FOR THE SAME NAME HAS ITS NOTE TAKEN, AND THE FIRST TAB'S ROUND IS KEPT AS CANCELLED BECAUSE THE CHAIN'S RECORD HOLDS OTHER KEYS (`other-keys`): that outcome is left as it lies, and the first tab's question, which says that the first transaction was begun, is answered `cancelled` WITH THAT CAUSE; the chain is asked nothing", async () => {
+        const OTHER_KEYS: EnrollOutcome<string> = { word: WORD, name: "alice", is: "cancelled", cause: "other-keys" };
+        keepOutcome(window.localStorage, OTHER_KEYS);
+        await secondTabGoesOn();
+        const left = outcomeOf(window.localStorage, WORD, "alice");
+        expect([left, await answered({ type: "dock/enrollment", word: WORD, name: "alice", begun: true }), asked]).toEqual([OTHER_KEYS, { is: "cancelled", cause: "other-keys" }, []]);
+    });
+
+    it("A NEW ROUND FOR THE SAME NAME HAS ITS NOTE TAKEN, AND THE FIRST TAB'S QUESTION SAYS THAT THE FIRST TRANSACTION WAS BEGUN: the outcome that said a vault was made for the name is ended, and the question is answered `cancelled`, `not-made`, WITH NO KEY; THE NAME'S RECORD IS NOT ASKED FOR, and the vault's frame is asked nothing", async () => {
+        keepOutcome(window.localStorage, MADE);
+        await secondTabGoesOn();
+        expect([await answered({ type: "dock/enrollment", word: WORD, name: "alice", begun: true }), asked, stood.request.mock.calls]).toEqual([{ is: "cancelled", cause: "not-made" }, [], []]);
+    });
+
     it("dock/enrollment, a vault was made, the first transaction was begun, and this browser holds no guest session: the record is asked with no token (a node that asks who reads refuses it, which is \"not read\")", async () => {
         keepOutcome(window.localStorage, MADE);
         recordSaid = { status: 401, body: new TextEncoder().encode("sign-in required") };
