@@ -49,7 +49,9 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  * proved-send.ts.)
  *
  * `cancelled`: by why the round made no vault, for the new name.
- *   taken, held, not-read   in the words the vault's page has for each (Vault ui passkey/page.ts `create`).
+ *   taken                   in the dock's own words: the vault's page was told by the chain that the name is an
+ *                           account's (Vault ui passkey/page.ts `create`), and what a person can do next is said.
+ *   held, not-read          in the words the vault's page has for each (there).
  *   no-secret               in the vault's own words too (Vault ui passkey/passkey.ts `createPasskey`). The passkey
  *                           the device made stays on the device and opens nothing: no vault was made with it.
  *   not-made                one sentence for every end it stands for: the person gave the passkey up; the network
@@ -69,23 +71,23 @@ export const SAID = {
         "bad-name": (name: string | undefined) => (name === undefined ? "That is not an account name." : `${name} is not an account name.`),
         "bad-request": "The request value is 16 to 128 bytes.",
         "bad-resume": "That is not a path of this app.",
-        busy: "Another account round is open in this tab.",
+        busy: "A new account is already being set up in this tab.",
         "not-read": "The network could not be asked. Try again.",
         "sign-in": "Sign in to send this transaction.",
         "not-made": "No new account is being made in this tab.",
         "bad-transaction": "That is not one signed transaction with one action of this app.",
         "on-its-way": "A transaction of this app is already on its way.",
-        "in-a-block": "This new account's transaction is already in a block.",
+        "in-a-block": "The network already has this new account's request.",
         "not-sent": NOT_SENT,
         "no-answer": "No answer came. It may still be taken.",
     },
     cancelled: {
-        taken: (name: string) => `${name} is already an account.`,
+        taken: (name: string) => `${name} is already taken. Choose another name.`,
         held: (name: string) => `This browser already has a vault for ${name}.`,
         "not-read": (name: string) => `The network could not be asked about ${name}. No passkey was made.`,
         "no-secret": () => "This device made a passkey, but it can't produce the secret this network derives your keys from.",
         "not-made": (name: string) => `Setting up a passkey for ${name} was not completed.`,
-        "kept-apart": (name: string) => `${name} was not set up in this browser. Try again on another device.`,
+        "kept-apart": (name: string) => `${name} was not set up in this browser. Try another browser or another device.`,
     } satisfies Record<Cause, (name: string) => string>,
 } as const;
 

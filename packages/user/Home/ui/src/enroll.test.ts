@@ -342,7 +342,7 @@ describe("`enroll`: THE ROUND BEGINS", () => {
         const second = await d.says({ ...ENROLL, name: "carol" });
         d.release();
         await first;
-        expect([second.said, d.record()?.name, d.went.length]).toEqual([[refusal("busy", "Another account round is open in this tab.")], "alice", 1]);
+        expect([second.said, d.record()?.name, d.went.length]).toEqual([[refusal("busy", "A new account is already being set up in this tab.")], "alice", 1]);
     });
 
     it("THE PAGE IS SHOWN AGAIN AS IT WAS WHILE IT WAS LEAVING: until the dock is told, a new `enroll` is refused as busy; after it, one is taken", async () => {
@@ -351,7 +351,7 @@ describe("`enroll`: THE ROUND BEGINS", () => {
         const before = await d.says({ ...ENROLL, name: "carol" });
         d.desk.shown();
         const after = await d.says({ ...ENROLL, name: "carol" });
-        expect([before.said, after.said, d.record()?.name, d.went.length]).toEqual([[refusal("busy", "Another account round is open in this tab.")], [], "carol", 2]);
+        expect([before.said, after.said, d.record()?.name, d.went.length]).toEqual([[refusal("busy", "A new account is already being set up in this tab.")], [], "carol", 2]);
     });
 
     it.each([
@@ -410,12 +410,12 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
     });
 
     it.each([
-        ["taken", "alice is already an account."],
+        ["taken", "alice is already taken. Choose another name."],
         ["held", "This browser already has a vault for alice."],
         ["not-read", "The network could not be asked about alice. No passkey was made."],
         ["no-secret", "This device made a passkey, but it can't produce the secret this network derives your keys from."],
         ["not-made", "Setting up a passkey for alice was not completed."],
-        ["kept-apart", "alice was not set up in this browser. Try again on another device."],
+        ["kept-apart", "alice was not set up in this browser. Try another browser or another device."],
     ])("NO VAULT WAS MADE (`%s`): said ONCE, in its sentence, with the name and the app's own value; the record goes with it, and the next asking is answered none with the frame not asked", async (cause, words) => {
         const d = await begun({ became: { is: "cancelled", cause } });
         const first = await d.says(ENROLLMENT);
@@ -466,7 +466,7 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
         const { said } = await d.says(ENROLLMENT);
         d.release();
         await leaving;
-        expect([said, d.types(), d.went.length]).toEqual([[refusal("busy", "Another account round is open in this tab.")], ["dock/sign-up-app", "dock/enroll-begin", "dock/sign-up-app"], 1]);
+        expect([said, d.types(), d.went.length]).toEqual([[refusal("busy", "A new account is already being set up in this tab.")], ["dock/sign-up-app", "dock/enroll-begin", "dock/sign-up-app"], 1]);
     });
 
     it("WHILE THE FRAME WAS ASKED WHAT BECAME OF A ROUND, A NEW ONE WAS BEGUN: refused as busy, and the new round's record is not touched", async () => {
@@ -476,7 +476,7 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
         await settle();
         const next = await d.says({ ...ENROLL, name: "carol" });
         d.release();
-        expect([(await asked).said, next.said, d.record()?.name]).toEqual([[refusal("busy", "Another account round is open in this tab.")], [], "carol"]);
+        expect([(await asked).said, next.said, d.record()?.name]).toEqual([[refusal("busy", "A new account is already being set up in this tab.")], [], "carol"]);
     });
 
     it("WHILE THE FRAME WAS ASKED, THE TAB'S RECORD BECAME ANOTHER ROUND'S: none is said of the round asked about, and that record is not touched", async () => {
@@ -604,7 +604,7 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         expect([sent.said, again.said, first.said, second.said, d.types(), d.sends]).toEqual([
             [unsent("not-made", "No new account is being made in this tab.")],
             [unsent("not-made", "No new account is being made in this tab.")],
-            [{ state: "cancelled", name: "alice", request: REQUEST, words: "alice is already an account." }],
+            [{ state: "cancelled", name: "alice", request: REQUEST, words: "alice is already taken. Choose another name." }],
             [{ state: "none" }],
             ["dock/sign-up-app", "dock/sign-up-app", "dock/sign-up-app"],
             [],
@@ -643,7 +643,7 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         const third = await d.says(submitOf());
         expect([second.said, round.said, answered.said, third.said, d.sends.length, d.record()?.name]).toEqual([
             [unsent("on-its-way", "A transaction of this app is already on its way.")],
-            [refusal("busy", "Another account round is open in this tab.")],
+            [refusal("busy", "A new account is already being set up in this tab.")],
             [{ status: 400, applied: false, error: "the node's words" }],
             [{ status: 200, applied: true }],
             2,
@@ -660,8 +660,8 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         const told = await anew.says(ENROLLMENT);
         expect([first.said, second.said, third.said, d.sends.length + anew.sends.length, d.record()?.inBlock, told.said]).toEqual([
             [{ status: 200, applied: true }],
-            [unsent("in-a-block", "This new account's transaction is already in a block.")],
-            [unsent("in-a-block", "This new account's transaction is already in a block.")],
+            [unsent("in-a-block", "The network already has this new account's request.")],
+            [unsent("in-a-block", "The network already has this new account's request.")],
             1,
             true,
             [{ state: "made", name: "alice", request: REQUEST, owner: OWNER, active: ACTIVE }],
