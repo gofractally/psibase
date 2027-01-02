@@ -110,3 +110,4 @@ cryptoki-sys = "0.1"
 # the key file is used through.
 p384 = { version = "=0.13.1", default-features = false, features = ["ecdsa", "sha384", "std"] }
 psibase_signer = { path = "../psibase_signer" }
+nft-interface = { path = "../../packages/user/Nft/interface" }
