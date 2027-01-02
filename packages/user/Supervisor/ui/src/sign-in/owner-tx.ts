@@ -18,8 +18,13 @@
 // package's ../hash-header.ts, which the host's own sender states its header with too and which brings nothing of
 // its own. The method's number is this package's ../method-number.ts, which brings the name codec of psio and
 // nothing else of it. ./prepared imports nothing.)
+//
+// ONE LOOP SIGNS AND SENDS (`pushClaimedToBlock`): the head, the header, the signature, the push and the one signing
+// anew are written once, here. Two makers hand it their actions and their claim: an owner's actions of the auth
+// service (`pushSignedToBlock`, below), and the first transaction of an account that no key record names yet
+// (./activation-tx.ts).
 import { accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { type Action, type Claim, packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { budgetFor, fetchHead } from "@psibase/common-lib/tapos";
 import { hashHeader } from "../hash-header";
 import { noteResponse, noteSending } from "../host/signed-log";
@@ -30,22 +35,22 @@ import { requestFailed } from "./failed";
 import { hexToBytes } from "./key-format";
 import type { AccountKeys } from "./passkey";
 import { outOfWindow } from "./prepared";
-import { requireInBlock } from "./push-reply";
+import { NotKnown, requireInBlock } from "./push-reply";
 
-const AUTH_SERVICE = "auth-sig";
+export const AUTH_SERVICE = "auth-sig";
 
 /** The bytes of hex text; undefined for text that is not whole bytes in hex, and for none. */
-const wholeBytes = (hex: unknown): Uint8Array | undefined => (typeof hex === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(hex) ? hexToBytes(hex) : undefined);
+export const wholeBytes = (hex: unknown): Uint8Array | undefined => (typeof hex === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(hex) ? hexToBytes(hex) : undefined);
 
 /** An account's number from its name. Throws for what is no account's name: nothing is packed for it. */
-const numberOf = (name: string): bigint => {
+export const numberOf = (name: string): bigint => {
     const number = accountNumber(name);
     if (!number) throw new Error(`${name} is not an account's name`);
     return number;
 };
 
-/** What the person reads where the account's record gave no checker beside the key that would sign. */
-const keyNotRead = (account: string) => `The key of ${account} could not be read. Nothing was signed.`;
+/** What the person reads where the key that would sign, or the checker beside it, could not be read whole. */
+export const keyNotRead = (account: string) => `The key of ${account} could not be read. Nothing was signed.`;
 
 /** What the person reads where the node refused the transaction for its time alone, and then the one signed anew for its time too. */
 const notTakenInTime = "The network turned this down twice because of its timing. Try again.";
@@ -58,7 +63,11 @@ export interface OwnerAction {
     sender?: string;
 }
 
-const postForBytes = async (
+/**
+ * Posts JSON and gives the answer's bytes: an action's arguments, packed by the service that reads them (its
+ * `/pack_action/<method>`). Throws the request's failure in words (./failed.ts).
+ */
+export const postForBytes = async (
     url: string,
     json: unknown,
     token?: string,
@@ -96,9 +105,11 @@ export interface TxSigner {
 }
 
 /**
- * Signs `actions` as `account` and submits them. Returns once the
- * transaction has been applied; throws with the network's reason if it was
- * refused.
+ * THE ONE LOOP: signs `actions` (each by its numbers, its arguments
+ * packed) for `claim` and submits them. Returns once the transaction has
+ * been applied; throws with the network's reason if it was refused.
+ * `account` is named in the one sentence of its own (a key that did not
+ * sign).
  *
  * THE ORDER (doc/consensus/claims.md, section 8). Everything that needs
  * the person comes BEFORE this function is called: the passkey prompt that
@@ -141,6 +152,75 @@ export interface TxSigner {
  * reads the request's own failure, and those bytes may have reached the
  * node.
  *
+ * WHAT IS THROWN SAYS WHICH OF THE TWO IT WAS, for a caller that goes on
+ * by it (./push-reply.ts `NotKnown`): a push whose answer does not come,
+ * and an answer that does not say what became of the transaction, are
+ * thrown as `NotKnown`. A refusal, the sentence for its time twice, and
+ * every failure before the push are not: a refusal speaks for the request
+ * it answers, and before the push nothing left. The words are the same
+ * either way.
+ *
+ * THE CLAIM IS THE CALLER'S, whole: its checker's 32 bytes and the key's
+ * bytes go into the transaction as they are handed in, and the same ones
+ * into the second signing after a refusal for the time. Nothing is read
+ * anew for the claim between the two.
+ *
+ * A signature that is not whole bytes in hex: nothing is pushed.
+ */
+export const pushClaimedToBlock = async (
+    net: { siblingOrigin: (service: string) => string },
+    account: string,
+    claim: Claim,
+    actions: Action[],
+    sign: TxSigner["sign"],
+): Promise<void> => {
+    for (let signing = 0; ; ++signing) {
+        // One reading of the head for this signing; one claim, the key's, so the budget for one signature (where
+        // the chain's limit gives none, `budgetFor` throws the library's sentence and nothing is signed).
+        const head = await fetchHead();
+        const packed = packTransaction({ tapos: hashHeader(head, budgetFor(head, 1)), actions, claims: [claim] });
+        // (Read back from the bytes this page packed: a header that does not name the head's block is not signed.)
+        const { signedHash } = await whatAKeySigns(packed, head);
+        const proof = wholeBytes(await sign(signedHash));
+        if (proof === undefined) throw new Error(`The key of ${account} did not sign. Nothing was sent.`);
+        const signed = packSignedTransaction(packed, [proof]);
+        const sent = noteSending(signed, { path: "owner" }, net.siblingOrigin("transact"));
+        let res: Response;
+        try {
+            res = await fetch(
+                `${net.siblingOrigin("transact")}/push_transaction?wait_for=block`,
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/octet-stream",
+                        Accept: "application/json",
+                    },
+                    body: new Blob([signed.buffer as ArrayBuffer]),
+                },
+            );
+        } catch (e) {
+            // (The request failed as a request, in its own words: its bytes may have reached the node.)
+            throw new NotKnown(e instanceof Error ? e.message : String(e));
+        }
+        noteResponse(sent, res);
+        try {
+            await requireInBlock(res);
+            return;
+        } catch (e) {
+            // Refused for its time alone: one more signing, for a head read anew. Any other refusal is the person's to read.
+            if (!outOfWindow(e)) throw e;
+            if (signing > 0) throw new Error(notTakenInTime);
+        }
+    }
+};
+
+/**
+ * Signs `actions` of the auth service as `account` and submits them, by
+ * the one loop (`pushClaimedToBlock`: the order, the header, the one
+ * signing anew and what is thrown are said there). Returns once the
+ * transaction has been applied; throws with the network's reason if it
+ * was refused.
+ *
  * THE CLAIM'S CHECKER is the one the account's record holds beside the key
  * (`signer.checker`). A record that gave none: the person reads that the
  * key could not be read, and the node is asked nothing. It is the one read
@@ -154,8 +234,7 @@ export interface TxSigner {
  * WHAT IS NOT WHOLE IS NOT PACKED. A key that is not whole bytes in hex:
  * the same sentence as for no checker, and the node is asked nothing. A
  * name that is no account's, a method that is none: refused before the
- * node is asked anything. A signature that is not whole bytes in hex:
- * nothing is pushed.
+ * node is asked anything.
  */
 export const pushSignedToBlock = async (
     net: { siblingOrigin: (service: string) => string; token: string },
@@ -166,7 +245,6 @@ export const pushSignedToBlock = async (
     const checker = storedChecker(signer.checker);
     const key = wholeBytes(signer.claimHex);
     if (checker === undefined || key === undefined) throw new Error(keyNotRead(account));
-    const claims = [{ verifier: checker, rawData: key }];
     // The numbers the chain reads, all of them before the node is asked anything.
     const service = numberOf(AUTH_SERVICE);
     const numbered = actions.map((action) => ({ sender: numberOf(action.sender ?? account), service, method: actionMethod(action.method) }));
@@ -177,38 +255,7 @@ export const pushSignedToBlock = async (
             rawData: await postForBytes(`${net.siblingOrigin(AUTH_SERVICE)}/pack_action/${action.method}`, action.data, net.token),
         })),
     );
-    for (let signing = 0; ; ++signing) {
-        // One reading of the head for this signing; one claim, the key's, so the budget for one signature (where
-        // the chain's limit gives none, `budgetFor` throws the library's sentence and nothing is signed).
-        const head = await fetchHead();
-        const packed = packTransaction({ tapos: hashHeader(head, budgetFor(head, 1)), actions: packedActions, claims });
-        // (Read back from the bytes this page packed: a header that does not name the head's block is not signed.)
-        const { signedHash } = await whatAKeySigns(packed, head);
-        const proof = wholeBytes(await signer.sign(signedHash));
-        if (proof === undefined) throw new Error(`The key of ${account} did not sign. Nothing was sent.`);
-        const signed = packSignedTransaction(packed, [proof]);
-        const sent = noteSending(signed, { path: "owner" }, net.siblingOrigin("transact"));
-        const res = await fetch(
-            `${net.siblingOrigin("transact")}/push_transaction?wait_for=block`,
-            {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/octet-stream",
-                    Accept: "application/json",
-                },
-                body: new Blob([signed.buffer as ArrayBuffer]),
-            },
-        );
-        noteResponse(sent, res);
-        try {
-            await requireInBlock(res);
-            return;
-        } catch (e) {
-            // Refused for its time alone: one more signing, for a head read anew. Any other refusal is the person's to read.
-            if (!outOfWindow(e)) throw e;
-            if (signing > 0) throw new Error(notTakenInTime);
-        }
-    }
+    await pushClaimedToBlock(net, account, { verifier: checker, rawData: key }, packedActions, (digest) => signer.sign(digest));
 };
 
 /**

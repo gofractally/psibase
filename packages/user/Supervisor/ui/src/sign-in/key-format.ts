@@ -3,7 +3,9 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
-export { type KeySpec } from "../../../../Vault/ui/src/passkey/wire";
+import type { KeySpec } from "../../../../Vault/ui/src/passkey/wire";
+
+export { type KeySpec };
 
 export const hexToBytes = (hex: string): Uint8Array =>
     Uint8Array.from(hex.match(/.{2}/g) ?? [], (b) => parseInt(b, 16));
@@ -18,6 +20,12 @@ export const publicKeyPem = (spkiHex: string): string => {
     const b64 = btoa(String.fromCharCode(...hexToBytes(spkiHex)));
     return `-----BEGIN PUBLIC KEY-----\n${b64.match(/.{1,64}/g)!.join("\n")}\n-----END PUBLIC KEY-----\n`;
 };
+
+/**
+ * A key with its sequence as the auth service reads one in an action's JSON: the key as PEM text, the sequence as
+ * it stands in the spec (a u64 in decimal text).
+ */
+export const keySpecJson = (spec: KeySpec): { key: string; seq: string } => ({ key: publicKeyPem(spec.key), seq: spec.seq });
 
 // PKCS#8 header for a secp256k1 private key with no public-key field.
 const PKCS8_K1 = Uint8Array.from([

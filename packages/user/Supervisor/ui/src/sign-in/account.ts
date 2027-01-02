@@ -22,7 +22,7 @@ import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
 import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, provenBlock, standingOf } from "./handed-keys";
 import { type HandoverRequest, askedNow, forgetRequest, handoverWords, heldForKeys, keptRequest, returnNow, takeChosen } from "./handover-request";
-import { publicKeyPem, sha256Hex } from "./key-format";
+import { keySpecJson, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
     NAME_RULE,
@@ -898,7 +898,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                 [
                     {
                         method: "setActive",
-                        data: { active: { key: publicKeyPem(offer.key), seq: offer.seq } },
+                        data: { active: keySpecJson(offer) },
                     },
                 ],
             );
