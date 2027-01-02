@@ -17,7 +17,6 @@ mod actions;
 pub mod app_deploy;
 pub mod app_folder;
 pub mod app_profile;
-mod auth;
 mod block;
 mod block_id;
 #[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
@@ -104,7 +103,6 @@ mod wif;
 pub use account_number::*;
 pub use action_template::*;
 pub use actions::*;
-pub use auth::*;
 pub use block::*;
 pub use block_id::*;
 #[cfg(any(not(psibase_sdk), psibase_sdk_tester))]

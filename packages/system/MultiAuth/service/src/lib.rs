@@ -2443,7 +2443,7 @@ pub mod service {
 
     /// The number asked: `control` for a method that changes control (or
     /// a pattern that can), `needed` for any other method. WITH NO METHOD
-    /// NAMED THE QUESTION IS ABOUT EVERY ACTION (`psibase::auth::is_auth`),
+    /// NAMED THE QUESTION IS ABOUT EVERY ACTION,
     /// the control actions among them: the larger of the two.
     fn needed_for_method(set: &MemberSet, method: &Option<ServiceMethod>) -> usize {
         match method {
@@ -2483,8 +2483,8 @@ pub mod service {
     /// change with this rule too; the staged-transaction service's policy
     /// (`does_auth`, `does_reject`) at its four call places; auth-delg,
     /// with this account alone, for an account it owns that stands behind
-    /// the question itself; and the library's `psibase::is_auth` (two query
-    /// services, each about the one account signed in: unchanged).
+    /// the question itself.
+    ///
     ///
     /// FROM A WALK AT MOST ONE SEAT IS COUNTED: a walk cannot tell two acts
     /// of two people from one act of one person who stands behind two
