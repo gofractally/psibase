@@ -1826,3 +1826,40 @@ TEST_CASE("x-signup: a host hands off as many as its limit on all allows in its 
    CHECK(f.handoffs().size() == 3);
    CHECK(f.countOfAll() == 1);
 }
+
+TEST_CASE("x-signup: /status names the invite service the host is set to use, and null while it "
+          "names none")
+{
+   Fixture f;
+   auto    named = [&](const std::string& target = "/status")
+   {
+      auto reply = f.t.http(XSignup::service).get<HttpReply>(target);
+      REQUIRE(reply.status == HttpStatus::ok);
+      auto        said  = psio::from_ijson<psio::json_value>(textOf(reply));
+      const auto* value = said.find("invite_service");
+      REQUIRE(value != nullptr);
+      if (value->is_null())
+         return std::string{"null"};
+      REQUIRE(value->as_string() != nullptr);
+      return "\"" + *value->as_string() + "\"";
+   };
+   CHECK(named() == "null");
+   CHECK(named("/status?invite_service=elsewhere") == "null");
+
+   f.configure(HostSettings{}.members());
+   CHECK(!f.status().open);
+   CHECK(named() == "\"invite\"");
+   CHECK(named("/status?invite_service=elsewhere") == "\"invite\"");
+
+   f.configure(HostSettings{.open = false, .service = "elsewhere"}.members());
+   CHECK(named() == "\"elsewhere\"");
+
+   f.nextBlock();
+   f.t.addService(stub, "InviteStub.wasm");
+   f.configure(HostSettings{}.members());
+   CHECK(f.status().open);
+   CHECK(named() == "\"invite\"");
+
+   f.configure(R"("open":true,"dev_provider":true)");
+   CHECK(named() == "null");
+}

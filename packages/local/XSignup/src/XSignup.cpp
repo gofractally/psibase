@@ -979,6 +979,10 @@ namespace
       std::string gift;
       std::string fuel;
       std::string unit;
+      // SAFETY: THE OPERATOR'S SETTING AS IT IS STORED, never a value a
+      // request brought: other software reads it to know which one app
+      // may ask this host for an invitation.
+      std::optional<AccountNumber> invite_service;
       PSIO_REFLECT(Status,
                    open,
                    attr(why, utf8),
@@ -989,15 +993,17 @@ namespace
                    attr(host, utf8),
                    attr(gift, utf8),
                    attr(fuel, utf8),
-                   attr(unit, utf8))
+                   attr(unit, utf8),
+                   invite_service)
    };
 
    HttpReply serveStatus(const HttpRequest& req, const SessionInfo& session)
    {
       auto   config = readConfig();
       Status status{.guest = session.guest};
-      status.inviter = config.inviter;
-      status.host    = to<XHttp>().rootHost(req.host);
+      status.inviter        = config.inviter;
+      status.host           = to<XHttp>().rootHost(req.host);
+      status.invite_service = config.invite_service;
       if (chainIsBooted() && config.invite_service)
       {
          std::string why;

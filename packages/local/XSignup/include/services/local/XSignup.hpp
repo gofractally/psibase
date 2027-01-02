@@ -550,7 +550,8 @@ namespace LocalService
    ///
    /// - `GET /status`: what is offered, and the caller's own state:
    ///   `{open, why, providers: [{name, label}], guest, recovery: {account,
-   ///   valid_seconds} | null, inviter, gift, fuel, unit}`. `open`: the
+   ///   valid_seconds} | null, inviter, host, gift, fuel, unit,
+   ///   invite_service}`. `open`: the
    ///   node invites, its inviting account is ready and can pay for an
    ///   invite, and the network bills in a token; or, WHERE NOBODY BILLS
    ///   (`transact` names no billing service), the node invites and its
@@ -566,6 +567,10 @@ namespace LocalService
    ///   signing one needs; `why` is the sentence for what is missing;
    ///   `gift`, `fuel` and `unit` are empty (what an invitation gives is
    ///   its campaign's, which this service cannot see).
+   ///   `invite_service`: the account of the invite service the operator
+   ///   named (SignupConfig::invite_service), or null while none is
+   ///   named. It is the setting as stored, whether or not sign-up is
+   ///   open: the one app that may ask this host for an invitation.
    /// - `GET /check_name?name=`: `{ok, problem, taken}`.
    /// - `POST /oauth/start {provider, browser, resume, purpose: "recover",
    ///   account}`: begins a provider sign-in by which the calling guest
