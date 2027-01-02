@@ -225,8 +225,9 @@ export const failedAnswer = (status: number, body: string | Uint8Array): FailedA
 /**
  * THE REFUSALS A SIGNER MEETS (doc/consensus/claims.md), told apart by their words, wherever the words stand in
  * what a plugin or a page hands on. AFTER ANY OF THEM NOTHING IS SIGNED AGAIN BY ITSELF: none says that this
- * transaction's sequence was used (tapos.ts `isSequenceRefusal`), the one refusal a signer answers by signing
- * once more.
+ * transaction's sequence was used (read by the Rust library's `refused_sequence_last`, which the Supervisor's maker
+ * of transactions asks) or that the transaction was refused for its time alone (`outOfWindow` of the Supervisor's
+ * sign-in pages), the refusals a signer answers by signing once more.
  * - "names-no-block": the header's index names no block the chain holds. ONE wording, the nodes' and the
  *   Transact services' alike. It does not say that another block than the signed one is there.
  * - "limit-covers-no-signature": the chain's limit for proofs does not cover the checks of the transaction's

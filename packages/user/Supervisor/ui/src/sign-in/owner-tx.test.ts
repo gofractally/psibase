@@ -14,29 +14,32 @@ import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
-import { type Tapos as Header, readSigningHead } from "@psibase/common-lib/tapos";
+import { readSigningHead } from "@psibase/common-lib/tapos";
 import { fromHex, toHex } from "../host/host";
 import { claimsOf, packSignedTransaction, packTransaction, signedOf, taposOf } from "../host/transaction";
-import { heldSequence } from "../test/held-sequence";
 import { named } from "../test/named";
 import { pushAsOwnerToBlock, pushSignedToBlock } from "./owner-tx";
 
 // (The log of what this origin sent is not what is looked at here.)
 vi.mock("../host/signed-log", () => ({ noteSending: () => undefined, noteResponse: () => undefined }));
 
-// THE HEADER'S MAKER AND THE HEAD'S READER, each with one way in for a test. `made.header` is handed each header the
-// library makes for a signing and gives the one the page gets; `made.head` is handed each head the library read from
-// the node and gives the one the page gets (not set: as it is). Everything else of the module is the library's own.
-type Sequenced = Header & { sequence: number };
+// THE HEADER'S MAKER AND THE HEAD'S READER, each with one way in for a test. `made.header` is handed each header this
+// package's one maker of it makes for a signing (../hash-header.ts) and gives the one the page gets; `made.head` is
+// handed each head the library read from the node and gives the one the page gets (not set: as it is). Everything
+// else of the two modules is their own.
+type Header = ReturnType<typeof import("../hash-header").hashHeader>;
 type Head = Awaited<ReturnType<typeof import("@psibase/common-lib/tapos").fetchHead>>;
-const made = vi.hoisted(() => ({ header: undefined as undefined | ((header: Sequenced) => Sequenced), head: undefined as undefined | ((head: Head) => Head) }));
+const made = vi.hoisted(() => ({ header: undefined as undefined | ((header: Header) => Header), head: undefined as undefined | ((head: Head) => Head) }));
 vi.mock("@psibase/common-lib/tapos", async (original) => {
     const library = await original<typeof import("@psibase/common-lib/tapos")>();
     return {
         ...library,
         fetchHead: async (...given: Parameters<typeof library.fetchHead>): Promise<Head> => (made.head ?? ((head: Head) => head))(await library.fetchHead(...given)),
-        sequencedTapos: (...given: Parameters<typeof library.sequencedTapos>): Sequenced => (made.header ?? ((header: Sequenced) => header))(library.sequencedTapos(...given)),
     };
+});
+vi.mock("../hash-header", async (original) => {
+    const own = await original<typeof import("../hash-header")>();
+    return { ...own, hashHeader: (...given: Parameters<typeof own.hashHeader>): Header => (made.header ?? ((header: Header) => header))(own.hashHeader(...given)) };
 });
 
 const VECTORS = resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors");
@@ -51,8 +54,8 @@ const DEFAULTS = (JSON.parse(readFileSync(resolve(VECTORS, "checkers.json"), "ut
     (c) => c.name === "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes",
 )!;
 const [K1, P256] = DEFAULTS.entries.map((entry) => fromHex(entry.codeHash));
-/** What a key signs for a packed `Transaction` built for that head. */
-const signsFor = (packed: Uint8Array) => toHex(sha256(signedPreimage(HEAD.refBlockId, sha256(packed))));
+/** What a key signs for a packed `Transaction` built for that head (none packed: said so, and no hash). */
+const signsFor = (packed: Uint8Array | undefined) => (packed ? toHex(sha256(signedPreimage(HEAD.refBlockId, sha256(packed)))) : "no transaction was packed");
 const NET = { siblingOrigin: (service: string) => `https://${service}.net.example`, token: "a-token" };
 // A secp256k1 key as the chain stores it (hex DER), and what the key answers.
 const KEY = "3036301006072a8648ce3d020106052b8104000a0322000279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -62,17 +65,45 @@ const PROOF = "ab".repeat(64);
 /** The packed arguments the auth service answers for an action. */
 const ARGUMENTS = Uint8Array.of(1, 2, 3);
 const IN_BLOCK = () => new Response(JSON.stringify({ outcome: "ok", level: "block" }), { status: 200 });
-/** The node's answer to a push it refused in its trial, with these words. */
-const refused = (error: string) => () => new Response(JSON.stringify({ outcome: "failed", level: "none", error }), { status: 200 });
+/**
+ * The node's answer to a push whose trial failed, with these words (packages/system/Transact/PUSH-LEVELS.md: status
+ * 200 and the outcome `trial_failed` at the level `speculative`). Of its members the page reads `error`, and
+ * `refusal` where the answer has one: this one has none.
+ */
+const refused = (error: string) => () => new Response(JSON.stringify({ outcome: "trial_failed", level: "speculative", error }), { status: 200 });
+/**
+ * THE NODE'S OTHER ROADS FOR A REFUSAL (packages/system/Transact/PUSH-LEVELS.md), each with the words given.
+ * `atOnce`: status 500 and the words as text (the push is refused in the node's first look, before anything of it is
+ * kept, and no object is built). `atOnceObject`: the same look answered with the refusal object, a service its cause,
+ * with no id and no action. `inBlock`: status 200 and the outcome `failed` at the level `block` (the trial passed, and
+ * the transaction failed where the node applied it: it is in no block).
+ */
+const atOnce = (words: string) => () => new Response(`${words}\n`, { status: 500 });
+const atOnceObject = (words: string) => () =>
+    new Response(JSON.stringify({ cause: "service", error: { trxId: "", actionIndex: null, service: null, method: null, bytes: toHex(new TextEncoder().encode(words)) }, text: words }), { status: 500 });
+const inBlock = (words: string) => () => new Response(JSON.stringify({ outcome: "failed", level: "block", error: words }), { status: 200 });
+/** The chain's two refusals of a transaction for its time alone (Transact, where it checks the header), in its words. */
+const EXPIRED = "transaction has expired";
+const TOO_EARLY = "transaction was submitted too early: it may expire at most 10 seconds after the block's time";
+/** A chain that goes on: each head the page is given is three seconds after the one before it (the first: the vector file's). */
+const goesOn = () => {
+    let reads = 0;
+    made.head = (head) => ({ ...head, headTime: head.headTime + 3n * BigInt(reads++) });
+};
+/** What the page's asker of the vault throws where the vault no longer holds what the passkey unlocked: the vault's words. */
+const NOT_HELD = "The passkey has to be used again.";
 
 /**
- * The node and the key. `pushes`: the node's answers to the pushes, in order (after them: in a block). `checker`:
+ * The node and the key. `pushes`: the node's answers to the pushes, in order (after them: in a block); one that
+ * throws is a push whose answer never came. `checker`:
  * what the account's record answered beside the key that signs (not given: the usual checker of such a key). `key`:
- * that key as the record has it (not given: `KEY`). `proof`: what the key answers (not given: `PROOF`). `events`:
- * every request and every question to the key, in the order they happened; `pushed`: the bytes of each push;
- * `packed`: the `Transaction` in each, read back with this host's own reader.
+ * that key as the record has it (not given: `KEY`). `proof`: what the key answers (not given: `PROOF`). `heldFor`:
+ * for how many signings the vault holds the owner key (not given: for all); asked after them, it throws `NOT_HELD`.
+ * `events`: every request and every question to the key, in the order they happened; `pushed`: the bytes of each push;
+ * `packed`: the `Transaction` in each, read back with this host's own reader. `steps`: the events of the signings
+ * alone (each head read, each question to the key, each push), a question to the key said as `sign`.
  */
-const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string; proof?: string } = {}) => {
+const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string; proof?: string; heldFor?: number } = {}) => {
     const events: string[] = [];
     const pushed: Uint8Array[] = [];
     const packed: Uint8Array[] = [];
@@ -90,9 +121,7 @@ const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string
             packed.push(signedOf(pushed[pushed.length - 1]).transaction);
             return (pushes.shift() ?? IN_BLOCK)();
         }
-        // (The account's last sequence, asked after a refusal for its sequence: the accounts service's own answer for
-        // an account, whoever is asked about. Its bytes are the service's file's: ../test/held-sequence.ts.)
-        if (at === "/pql") return answered(heldSequence.account.answer());
+        // (Nothing else is answered: a request for anything else fails as a request, and stays in `events`.)
         throw new Error(`the node was asked ${at}`);
     });
     const signer = { checker: "checker" in o ? o.checker : K1, claimHex: o.key ?? KEY, sign: (digest: Uint8Array) => (events.push(`sign ${toHex(digest)}`), o.proof ?? PROOF) };
@@ -107,12 +136,19 @@ const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string
     const asOwner = (account: string, stored: { owner: unknown; active: unknown }) => {
         // (The record of both keys, as the pages hand it over.)
         const record = { owner: { key: KEY, seq: 0n, checker: stored.owner }, active: { key: ACTIVE_KEY, seq: 0n, checker: stored.active } };
-        const keys = { owner: { key: KEY, seq: "0" }, active: { key: ACTIVE_KEY, seq: "0" }, signAsOwner: async (digest: Uint8Array) => (events.push(`sign ${toHex(digest)}`), PROOF) };
+        let asked = 0;
+        const signAsOwner = async (digest: Uint8Array) => {
+            events.push(`sign ${toHex(digest)}`);
+            if (asked++ >= (o.heldFor ?? Infinity)) throw new Error(NOT_HELD);
+            return PROOF;
+        };
+        const keys = { owner: { key: KEY, seq: "0" }, active: { key: ACTIVE_KEY, seq: "0" }, signAsOwner };
         return ended(pushAsOwnerToBlock(NET, account, keys, record, [{ method: "setActive", data: {} }]));
     };
     /** The claims of each transaction that was pushed: the hash that names the checker's code, all of it, and the key. */
     const claims = () => packed.map((one) => claimsOf(one).map((c) => [toHex(c.verifier), toHex(c.data)]));
-    return { events, pushed, packed, push, asOwner, claims };
+    const steps = () => events.filter((e) => !e.includes("/pack_action/")).map((e) => (e.startsWith("sign ") ? "sign" : e));
+    return { events, pushed, packed, push, asOwner, claims, steps };
 };
 
 afterEach(() => {
@@ -138,16 +174,23 @@ describe("a transaction signed with an account's own key, from a sign-in page", 
         await w.push("karl");
         const transaction = packTransaction(
             named([{ sender: "karl", service: "auth-sig", method: "setActive", data: ARGUMENTS }]),
-            { expiration: HEAD.headTime, flags: 2, refBlockIndex: HEAD.refBlockIndex, claimBudget: signatureBudget(HEAD.claimGasLimit, HEAD.claimGasSetup, 1)! },
+            { expiration: HEAD.headTime + 8n, flags: 0, refBlockIndex: HEAD.refBlockIndex, claimBudget: signatureBudget(HEAD.claimGasLimit, HEAD.claimGasSetup, 1)! },
             [{ verifier: K1, data: fromHex(KEY) }],
         );
         expect(w.pushed.map(toHex)).toEqual([toHex(packSignedTransaction(transaction, [fromHex(PROOF)]))]);
     });
 
-    it("ITS HEADER IS FOR THAT HEAD: sequenced from the head's time, the head's block, and the budget for its one signature", async () => {
+    it("ITS HEADER IS FOR THAT HEAD, AND IT IS NOT SEQUENCED: no flag, good until eight seconds after the head's time, the head's block, and the budget for its one signature", async () => {
         const w = world();
         await w.push("bob");
-        expect(taposOf(w.packed[0])).toEqual({ expiration: HEAD.headTime, flags: 2, refBlockIndex: HEAD.refBlockIndex, claimBudget: signatureBudget(HEAD.claimGasLimit, HEAD.claimGasSetup, 1) });
+        expect(taposOf(w.packed[0])).toEqual({ expiration: HEAD.headTime + 8n, flags: 0, refBlockIndex: HEAD.refBlockIndex, claimBudget: signatureBudget(HEAD.claimGasLimit, HEAD.claimGasSetup, 1) });
+    });
+
+    it("WHERE THE CHAIN'S LIMIT GIVES NO BUDGET FOR ONE SIGNATURE NOTHING IS SIGNED AND NOTHING IS PUSHED: the person reads the library's sentence, and no budget of 0 stands in its place", async () => {
+        // (A limit under what one proof needs with the setup, as the library's own case of it has.)
+        made.head = (head) => ({ ...head, claimGasLimit: 10_000_000n });
+        const w = world();
+        expect([await w.push("gus"), w.steps()]).toEqual(["the chain's limit for proofs does not cover one signature", ["GET /common/tapos/head"]]);
     });
 
     it("A TRANSACTION WHOSE HEADER NAMES ANOTHER BLOCK THAN THE HEAD'S IS NOT SIGNED: read back from the bytes this page packed, the key is not asked and nothing is pushed", async () => {
@@ -157,25 +200,79 @@ describe("a transaction signed with an account's own key, from a sign-in page", 
         expect([await w.push("carol"), w.events.filter((e) => e.startsWith("sign") || e.endsWith("/push_transaction"))]).toEqual(["the transaction's header does not name the block it would be signed for", []]);
     });
 
-    it("REFUSED FOR ITS SEQUENCE, IT IS SIGNED AGAIN ONCE, AS A NEW SIGNING: the head is read anew, and the key is handed the hash for the transaction built then", async () => {
-        // (A chain whose head's time is 4 below the account's last sequence as the accounts service's file answers
-        // it: the first sequence, which is the head's time, is then not above the chain's last.)
-        const last = BigInt(heldSequence.account.last);
-        made.head = (head) => ({ ...head, headTime: last - 4n });
-        const w = world({ pushes: [refused("sequence 1800000000 is not above the last of dave")] });
-        expect([await w.push("dave"), w.events.filter((e) => e.endsWith("/head") || e.startsWith("sign"))]).toEqual([
+    it.each([
+        ["its time has passed, said in words in the node's first look", atOnce(EXPIRED)],
+        ["its time has passed, said in the refusal object", atOnceObject(EXPIRED)],
+        ["its time has passed where the node applied it in a block", inBlock(EXPIRED)],
+        ["its time lies too far ahead", atOnce(TOO_EARLY)],
+    ])("REFUSED FOR ITS TIME ALONE (%s), IT IS SIGNED ONCE MORE, AS A NEW SIGNING: the head is read anew, the key is handed the hash for the transaction built then, and that one is taken", async (_how, refusal) => {
+        goesOn();
+        const w = world({ pushes: [refusal] });
+        // (The second is another transaction, for the head read then: its time is counted from that head's.)
+        expect([await w.push("dave"), w.events.filter((e) => !e.includes("/pack_action/")), w.packed.map((one) => taposOf(one).expiration)]).toEqual([
             "done",
-            ["GET /common/tapos/head", `sign ${signsFor(w.packed[0])}`, "GET /common/tapos/head", `sign ${signsFor(w.packed[1])}`],
+            ["GET /common/tapos/head", `sign ${signsFor(w.packed[0])}`, "POST /push_transaction", "GET /common/tapos/head", `sign ${signsFor(w.packed[1])}`, "POST /push_transaction"],
+            [HEAD.headTime + 8n, HEAD.headTime + 3n + 8n],
         ]);
-        // (The second is another transaction: its sequence is one above the chain's last, which the node answered.)
-        expect(w.packed.map((one) => taposOf(one).expiration)).toEqual([last - 4n, last + 1n]);
-        // (The last sequence was asked once, by the prepared query's door, between the two signings.)
-        expect(w.events.filter((e) => e.endsWith("/pql") || e.endsWith("/graphql"))).toEqual(["POST /pql"]);
     });
 
-    it("AFTER THE REFUSAL THAT NAMES A BLOCK NOTHING SIGNS AGAIN BY ITSELF: one head, one signature, one push, and the person reads the node's words", async () => {
-        const w = world({ pushes: [refused("the transaction names a block this chain does not hold")] });
-        expect([await w.push("erin"), w.events.filter((e) => e.endsWith("/head") || e.startsWith("sign") || e.endsWith("/push_transaction")).length]).toEqual(["the transaction names a block this chain does not hold", 3]);
+    it.each([
+        ["its time has passed, both times", atOnce(EXPIRED), atOnceObject(EXPIRED)],
+        ["its time lies too far ahead, both times", atOnce(TOO_EARLY), atOnce(TOO_EARLY)],
+        ["its time has passed, then lies too far ahead", atOnce(EXPIRED), atOnce(TOO_EARLY)],
+        ["its time lies too far ahead, then has passed", atOnce(TOO_EARLY), atOnce(EXPIRED)],
+    ])("REFUSED FOR ITS TIME TWICE (%s), THE PERSON READS ONE SENTENCE AND NOTHING IS SIGNED A THIRD TIME: two heads, two signatures, two pushes, and not the node's words", async (_how, first, second) => {
+        goesOn();
+        // (A node that would refuse a third for its time as well.)
+        const w = world({ pushes: [first, second, atOnce(EXPIRED)] });
+        expect([await w.push("dave"), w.steps()]).toEqual([
+            "The network turned this down twice because of its timing. Try again.",
+            ["GET /common/tapos/head", "sign", "POST /push_transaction", "GET /common/tapos/head", "sign", "POST /push_transaction"],
+        ]);
+    });
+
+    it("THE OWNER KEY IN THE VAULT, REFUSED FOR ITS TIME, AND THE VAULT NO LONGER HOLDS THE KEY AT THE SECOND SIGNING: the person reads the vault's sentence, and nothing is pushed a second time", async () => {
+        goesOn();
+        const w = world({ pushes: [atOnce(EXPIRED)], heldFor: 1 });
+        expect([await w.asOwner("ivan", { owner: K1, active: K1 }), w.steps()]).toEqual([NOT_HELD, ["GET /common/tapos/head", "sign", "POST /push_transaction", "GET /common/tapos/head", "sign"]]);
+    });
+
+    it("NOTHING IS ASKED OF THE NODE BUT THE ACTION'S ARGUMENTS, THE HEAD AND THE PUSH, also where a push is refused for its time: no account's sequence is read", async () => {
+        goesOn();
+        const w = world({ pushes: [atOnce(EXPIRED)] });
+        await w.push("hana");
+        expect(w.events.filter((e) => !e.startsWith("sign "))).toEqual(["POST /pack_action/setActive", "GET /common/tapos/head", "POST /push_transaction", "GET /common/tapos/head", "POST /push_transaction"]);
+    });
+
+    // (The words of a used sequence, as the node refuses a sequenced transaction: this page's is not sequenced, and the words are as any other's.)
+    const USED = "transaction sequence 1800000000 is not above the last of erin, 1800000000: this or a later transaction of the account was applied";
+    it.each([
+        ["one that names a block", refused("the transaction names a block this chain does not hold"), "the transaction names a block this chain does not hold"],
+        ["one in the words of a used sequence", atOnceObject(USED), USED],
+        [
+            "the outcome `expired`, which the node says in words of its own",
+            () => new Response(JSON.stringify({ outcome: "expired", level: "block", error: "The transaction expired before it was in a block." }), { status: 200 }),
+            "The transaction expired before it was in a block.",
+        ],
+        [
+            "no refusal: the node stopped waiting, and what became of the transaction is not known",
+            () => new Response(JSON.stringify({ outcome: "wait_ended", error: "the node is stopping" }), { status: 503 }),
+            "The node stopped waiting before the transaction was in a block. It is not known whether it was applied. Check, then try again.",
+        ],
+    ])("AFTER ANY OTHER ANSWER THAN A REFUSAL FOR ITS TIME NOTHING SIGNS AGAIN BY ITSELF (%s): one head, one signature, one push, and the person reads what the node's answer says", async (_what, answer, words) => {
+        const w = world({ pushes: [answer] });
+        expect([await w.push("erin"), w.steps()]).toEqual([words, ["GET /common/tapos/head", "sign", "POST /push_transaction"]]);
+    });
+
+    it("A PUSH WHOSE ANSWER NEVER CAME IS NOT SIGNED AGAIN: one head, one signature, one push, and the person reads the request's own failure", async () => {
+        const w = world({
+            pushes: [
+                () => {
+                    throw new TypeError("Failed to fetch");
+                },
+            ],
+        });
+        expect([await w.push("fred"), w.steps()]).toEqual(["Failed to fetch", ["GET /common/tapos/head", "sign", "POST /push_transaction"]]);
     });
 
     it("A KEY OR A SIGNATURE THAT IS NOT WHOLE BYTES IN HEX IS NOT PACKED: for the key the node is asked nothing; for the signature nothing is pushed", async () => {

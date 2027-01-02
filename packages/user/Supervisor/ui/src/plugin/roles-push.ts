@@ -9,20 +9,19 @@
 // proof) is checked HERE, ON THE BYTES, after they are packed and before they
 // leave (`carried`): not on a count somebody states.
 
-import { transactionBytes } from "@psibase/common-lib";
 import type { SigningHead } from "@psibase/common-lib/tapos";
 
+import { hashHeader } from "../hash-header";
 import { claimsOf, numbered, packSignedTransaction, packTransaction, sentBy, signedOf, type PackedClaim } from "../host/transaction";
 
 /** The chain's head as the node packs it (`GET /common/tapos/head`), read by common-lib `readSigningHead`. */
 export type Head = SigningHead;
-/** How far ahead of the chain's head the transaction expires, in seconds: a hash-mode transaction's life. */
-export const AHEAD_SECONDS = transactionBytes.HASH_SIGN_AHEAD_SECONDS;
 
 /**
- * The packed signed transaction of the one action, for the head just read: its header names the head's block and
- * expires a few seconds after the head's time; with no claim it states no budget, and nothing signs it, so the
- * head's block id enters nowhere. (`claims`, `proofs`: none. Given only by tests, to show that `carried` sees them.)
+ * The packed signed transaction of the one action, for the head just read: its header is this package's one
+ * statement of it (../hash-header.ts: the head's block, a few seconds of life from the head's time, no flag); with no
+ * claim it states no budget (0), and nothing signs it, so the head's block id enters nowhere. (`claims`, `proofs`:
+ * none. Given only by tests, to show that `carried` sees them.)
  * The action is the plugin's, BY NAME (a legacy plugin's call names them): numbered here, once, where it is packed
  * (../host/transaction.ts `numbered`, `sentBy`).
  */
@@ -32,7 +31,7 @@ export const packUnsigned = (
     claims: PackedClaim[] = [],
     proofs: Uint8Array[] = [],
 ): Uint8Array =>
-    packSignedTransaction(packTransaction(sentBy(action.sender, [numbered(action)]), { expiration: head.headTime + BigInt(AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget: 0 }, claims), proofs);
+    packSignedTransaction(packTransaction(sentBy(action.sender, [numbered(action)]), hashHeader(head, 0), claims), proofs);
 
 /** How many claims and proofs the packed signed transaction carries, read from its bytes (strictly: throws on bytes that are not one). */
 export const carried = (packed: Uint8Array): number => {
