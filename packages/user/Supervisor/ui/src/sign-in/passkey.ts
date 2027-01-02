@@ -436,6 +436,12 @@ export type Resume =
     /** An enrollment's round (enroll-round.ts): the passkey and the vault are made for the new name; `word` names the round. */
     | { kind: "enroll"; name: string; word: string }
     /**
+     * A new account's first transaction (activate-round.ts): the vault no longer held what the passkey unlocked, and
+     * the passkey is used once more for the name. `word` names the round; `digest` is of the app, the method and the
+     * arguments the address carried when the visitor was sent.
+     */
+    | { kind: "activate"; name: string; word: string; digest: string }
+    /**
      * An owner action on a step of this page. `action` says which, where
      * the step can carry it on by itself when the visitor is back.
      */

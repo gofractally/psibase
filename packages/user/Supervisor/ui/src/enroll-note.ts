@@ -19,6 +19,12 @@
 //
 // No key, no token and no secret is in either: a word of 16 random bytes that names the round, an account's name, a
 // path of the dock, and what became of the round.
+//
+// A NEW ACCOUNT'S FIRST TRANSACTION GOES BY THE SAME TWO (sign-in/activate-round.ts). Its note is the round's note
+// with one member more, the digest of what the app asked to have sent (./activation-digest.ts); `takeNote` hands on
+// only a note without one and `takeActivationNote` only a note with one, so neither step acts on the other's note.
+// Its outcome is the round's, under the round's word: `made` with `words` where the transaction was not applied,
+// and `cancelled` with one cause of its own (`other-keys`). A digest is no secret either.
 
 /** The storage both sides are handed: this origin's, as the document that asks sees it. */
 export type Kept = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -39,6 +45,11 @@ export interface EnrollNote {
     path: string;
 }
 
+/** The note of a new account's first transaction: the round's note, and the digest of what the app asked to have sent (./activation-digest.ts). */
+export interface ActivationNote extends EnrollNote {
+    digest: string;
+}
+
 /**
  * WHY A ROUND MADE NO VAULT, as the sign-in page learns it from the vault's page:
  *   taken      the chain says the name is an account's;
@@ -46,11 +57,14 @@ export interface EnrollNote {
  *   not-read   the chain did not say whether the name is an account's;
  *   no-secret  the device made a passkey that cannot give the secret the keys are made from;
  *   not-made   anything else: the person gave it up, or the making did not finish.
+ * AND WHY A ROUND WHOSE VAULT WAS MADE ENDS ALL THE SAME, as the sign-in page reads it from the chain:
+ *   other-keys the chain's record of the name holds keys that are not the two of this passkey, each the first of its kind.
  */
-export const CAUSES = ["taken", "held", "not-read", "no-secret", "not-made"] as const;
+export const CAUSES = ["taken", "held", "not-read", "no-secret", "not-made", "other-keys"] as const;
 export type EnrollCause = (typeof CAUSES)[number];
 
-export type EnrollOutcome = { word: string; name: string } & ({ is: "made" } | { is: "cancelled"; cause: EnrollCause });
+/** (`words`, on `made`: the new account's first transaction was not applied, and these are the words it was said in.) */
+export type EnrollOutcome = { word: string; name: string } & ({ is: "made"; words?: string } | { is: "cancelled"; cause: EnrollCause });
 
 const read = (kept: Kept, key: string): Record<string, unknown> | undefined => {
     try {
@@ -69,9 +83,9 @@ const drop = (kept: Kept, key: string): void => {
 };
 
 /** THE NOTE'S WRITER (the frame under the dock's page, asked to begin). Whether it was left. */
-export const leaveNote = (kept: Kept, note: EnrollNote, now: number): boolean => {
+export const leaveNote = (kept: Kept, note: EnrollNote | ActivationNote, now: number): boolean => {
     try {
-        kept.setItem(NOTE_KEY, JSON.stringify({ word: note.word, name: note.name, path: note.path, at: now }));
+        kept.setItem(NOTE_KEY, JSON.stringify({ word: note.word, name: note.name, path: note.path, ...("digest" in note ? { digest: note.digest } : {}), at: now }));
         return true;
     } catch {
         return false;
@@ -82,11 +96,23 @@ export const leaveNote = (kept: Kept, note: EnrollNote, now: number): boolean =>
  * THE NOTE'S READER (the sign-in page, at an address that names a round): the note, ONCE. Whatever is kept under the
  * name is gone after this; only a whole note that was left within the last minute is handed on.
  */
-export const takeNote = (kept: Kept, now: number): EnrollNote | undefined => {
+const taken = (kept: Kept, now: number): (EnrollNote & { digest?: unknown }) | undefined => {
     const note = read(kept, NOTE_KEY);
     drop(kept, NOTE_KEY);
     if (!note || !isWord(note.word) || typeof note.name !== "string" || typeof note.path !== "string" || typeof note.at !== "number") return undefined;
-    return now - note.at < FRESH_MS ? { word: note.word, name: note.name, path: note.path } : undefined;
+    return now - note.at < FRESH_MS ? { word: note.word, name: note.name, path: note.path, digest: note.digest } : undefined;
+};
+
+/** AN ENROLLMENT'S NOTE, for its step (sign-in/enroll-round.ts): the note taken, where it carries no digest. One that carries a digest is gone with the take, and is handed to nobody. */
+export const takeNote = (kept: Kept, now: number): EnrollNote | undefined => {
+    const note = taken(kept, now);
+    return note && note.digest === undefined ? { word: note.word, name: note.name, path: note.path } : undefined;
+};
+
+/** THE NOTE OF A NEW ACCOUNT'S FIRST TRANSACTION, for its step (sign-in/activate-round.ts): the note taken, where it carries a digest. One that carries none is gone with the take, and is handed to nobody. */
+export const takeActivationNote = (kept: Kept, now: number): ActivationNote | undefined => {
+    const note = taken(kept, now);
+    return note && typeof note.digest === "string" ? { word: note.word, name: note.name, path: note.path, digest: note.digest } : undefined;
 };
 
 /**
@@ -102,7 +128,7 @@ export const noteUntaken = (kept: Kept, word: string): boolean => {
 /** THE OUTCOME'S WRITER (the sign-in page, as the tab comes back from the vault's page): it takes the place of whatever outcome was kept. */
 export const keepOutcome = (kept: Kept, outcome: EnrollOutcome): void => {
     try {
-        kept.setItem(OUTCOME_KEY, JSON.stringify(outcome.is === "made" ? { word: outcome.word, name: outcome.name, is: "made" } : { word: outcome.word, name: outcome.name, is: "cancelled", cause: outcome.cause }));
+        kept.setItem(OUTCOME_KEY, JSON.stringify(outcome.is === "made" ? { word: outcome.word, name: outcome.name, is: "made", ...(outcome.words !== undefined ? { words: outcome.words } : {}) } : { word: outcome.word, name: outcome.name, is: "cancelled", cause: outcome.cause }));
     } catch {
         // Not kept: the frame finds no outcome for the round, and says that no vault was made for it.
     }
@@ -112,7 +138,7 @@ export const keepOutcome = (kept: Kept, outcome: EnrollOutcome): void => {
 export const outcomeOf = (kept: Kept, word: string, name: string): EnrollOutcome | undefined => {
     const found = read(kept, OUTCOME_KEY);
     if (!found || found.word !== word || found.name !== name) return undefined;
-    if (found.is === "made") return { word, name, is: "made" };
+    if (found.is === "made") return { word, name, is: "made", ...(typeof found.words === "string" ? { words: found.words } : {}) };
     return found.is === "cancelled" && (CAUSES as readonly unknown[]).includes(found.cause) ? { word, name, is: "cancelled", cause: found.cause as EnrollCause } : undefined;
 };
 

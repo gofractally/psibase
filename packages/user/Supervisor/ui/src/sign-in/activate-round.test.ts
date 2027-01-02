@@ -1,0 +1,301 @@
+// A NEW ACCOUNT'S FIRST TRANSACTION ON THE SIGN-IN PAGE (activate-round.ts): what the page does for an address that
+// names a round and carries what the app asked, with its hands stood in for: the note it takes, what the vault still
+// holds, the visit to the vault's page, the guest session, the passkey's keys, the chain's record, the send, the
+// page's own log-in, the outcome it keeps, and the way back to the dock.
+import { describe, expect, it, vi } from "vitest";
+
+import { activationDigest } from "../activation-digest";
+import type { ActivationNote, EnrollOutcome } from "../enroll-note";
+import { type ActivateHands, type ActivateNamed, activateNamed, activateStep } from "./activate-round";
+import type { Activation } from "./activation-tx";
+import type { ChainKey, Network } from "./device";
+import { type AccountKeys, Cancelled, Gone, type Returned, type Unlocked } from "./passkey";
+import { NotKnown } from "./push-reply";
+
+// (The vault's frame is not loaded for this: the page's passkey module is taken for its classes.)
+vi.mock("../vault-client", () => ({ shareVaultFrame: () => undefined, warmVault: () => undefined, vaultRequest: async () => ({ ok: false, code: "unavailable" }) }));
+
+/** Two rounds' words, made up here. */
+const WORD = "a".repeat(32);
+const OTHER = "b".repeat(32);
+const PATH = "/@shop/new";
+/** The app's arguments: sixteen bytes. */
+const DATA = Uint8Array.from({ length: 16 }, (_, i) => 0xa0 + i);
+const DATA_HEX = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf";
+const ROUND: ActivateNamed = { word: WORD, name: "alice", app: "shop", method: "confirm", data: DATA };
+const DIGEST = activationDigest(ROUND);
+const NOTE: ActivationNote = { word: WORD, name: "alice", path: PATH, digest: DIGEST };
+const MADE: EnrollOutcome = { word: WORD, name: "alice", is: "made" };
+// Two secp256k1 keys as the vault answers them (hex DER): the owner key, and the key the account's devices sign with.
+const KEY = "3036301006072a8648ce3d020106052b8104000a0322000279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+const ACTIVE_KEY = "3036301006072a8648ce3d020106052b8104000a03220002c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+const KEYS: AccountKeys = { owner: { key: KEY, seq: "0" }, active: { key: ACTIVE_KEY, seq: "0" }, signAsOwner: async () => "ab".repeat(64) };
+const NET: Network = { siblingOrigin: (service) => `https://${service}.net.example`, token: "the passkey's guest" };
+type Held = { owner: ChainKey; active: ChainKey };
+/** The chain's record with both of the passkey's keys, each the first of its kind. */
+const BOTH: Held = { owner: { key: KEY, seq: 0n }, active: { key: ACTIVE_KEY, seq: 0n } };
+/** The app's arguments with one byte of them another. */
+const changed = (at: number) => DATA.map((byte, i) => (i === at ? 0 : byte));
+
+/**
+ * What a passkey unlocked, as far as the step uses it, and where the step has it from (`from`). At its `wipe` the
+ * vault is told to forget it ("given up").
+ */
+const unlocked = (did: string[], from: string): Unlocked => ({ from, wipe: () => void did.push("given up") }) as unknown as Unlocked;
+
+/**
+ * The page's hands, and what was done with them, in order. `note`: what lies for the page to take. `held`: whether
+ * the vault still holds what the passkey unlocked for this tab. `visit`: whether the visit to the vault's page begins.
+ * `record`: what the chain holds of the name (nothing given: no record), or the error of a read that failed. `session`,
+ * `keys`, `send`: what that hand fails with, where it fails. `enters`: whether the page's log-in enters the person.
+ */
+const hands = (at: { note?: ActivationNote; app?: string; held?: boolean; visit?: boolean; record?: Held | Error; session?: Error; keys?: Error; send?: Error; enters?: boolean } = {}) => {
+    const did: string[] = [];
+    const kept: EnrollOutcome[] = [];
+    const sent: Activation[] = [];
+    const presses: (() => void)[] = [];
+    let note = at.note;
+    const own: ActivateHands = {
+        going: { app: at.app ?? "home", path: PATH },
+        note: () => {
+            did.push("note");
+            const taken = note;
+            note = undefined;
+            return taken;
+        },
+        held: async () => {
+            did.push("held");
+            return at.held ? unlocked(did, "the vault's hold") : undefined;
+        },
+        ask: (named, digest) => {
+            did.push(`ask ${named.name} ${named.word === WORD ? "this round" : "another round"} ${digest === DIGEST ? "this digest" : "another digest"}`);
+            // (Sent: the page is left, and this never answers. Not sent: it fails, in the page's own words.)
+            return at.visit === false ? Promise.reject(new Error("The vault did not answer, so nothing was started.")) : new Promise<never>(() => undefined);
+        },
+        working: (name) => void did.push(`working ${name}`),
+        needsPasskey: (name, press) => {
+            did.push(`needs ${name}`);
+            presses.push(press);
+        },
+        session: async (given) => {
+            did.push(`session of ${(given as unknown as { from: string }).from}`);
+            if (at.session) throw at.session;
+            return NET;
+        },
+        keys: async (_given, name) => {
+            did.push(`keys ${name}`);
+            if (at.keys) throw at.keys;
+            return KEYS;
+        },
+        record: async (net, name) => {
+            did.push(`record ${name} as ${net.token}`);
+            if (at.record instanceof Error) throw at.record;
+            return at.record;
+        },
+        send: async (net, what, keys) => {
+            did.push(`send as ${net.token} with ${keys === KEYS ? "the passkey's keys" : "other keys"}`);
+            sent.push(what);
+            if (at.send) throw at.send;
+        },
+        enter: async (given, name) => {
+            did.push(`enter ${name} with ${(given as unknown as { from: string }).from}`);
+            return at.enters !== false;
+        },
+        keep: (outcome) => {
+            did.push("keep");
+            kept.push(outcome);
+        },
+        home: () => void did.push("home"),
+    };
+    return { own, did, kept, sent, presses };
+};
+const back = (over: Partial<Returned> = {}): Returned => ({ resume: { kind: "activate", name: "alice", word: WORD, digest: DIGEST }, ...over });
+/** What the step does from the guest session to the chain's record, for a hold of the vault's. */
+const READ = ["working alice", "session of the vault's hold", "keys alice", "record alice as the passkey's guest"];
+const SEND = "send as the passkey's guest with the passkey's keys";
+
+describe("the round an address names, and what it carries", () => {
+    const named = (search: string) => activateNamed(new URLSearchParams(search));
+    const WHOLE = `app=home&path=%2F&activate=${WORD}&account=alice&service=shop&method=confirm&data=${DATA_HEX}`;
+
+    it("A WORD, A NAME, A SERVICE, AN ACTION AND THE ARGUMENTS IN HEX: the round, with the arguments as their bytes", () => {
+        expect(named(WHOLE)).toEqual(ROUND);
+    });
+
+    it("NO ARGUMENTS (`data=` with nothing after it) is a round too, with no bytes", () => {
+        expect(named(WHOLE.replace(DATA_HEX, ""))).toEqual({ ...ROUND, data: new Uint8Array(0) });
+    });
+
+    it.each([
+        ["no word", WHOLE.replace(`activate=${WORD}&`, "")],
+        ["a word that is none", WHOLE.replace(WORD, "a-word")],
+        ["no name", WHOLE.replace("account=alice&", "")],
+        ["a name that is no account's", WHOLE.replace("account=alice", "account=Alice%21")],
+        ["no service", WHOLE.replace("service=shop&", "")],
+        ["no action", WHOLE.replace("method=confirm&", "")],
+        ["no arguments member", WHOLE.replace(`&data=${DATA_HEX}`, "")],
+        ["half a byte", WHOLE.replace(DATA_HEX, "a0a")],
+        ["letters that are no hex", WHOLE.replace(DATA_HEX, "zz")],
+        ["hex in capitals", WHOLE.replace(DATA_HEX, "A0A1")],
+    ])("%s: no round", (_what, search) => {
+        expect(named(search)).toBeUndefined();
+    });
+});
+
+describe("the tab arrives from the dock", () => {
+    it("THE NOTE IS THIS ROUND'S AND ITS DIGEST IS THAT OF WHAT THE ADDRESS CARRIES, the vault still holds what the passkey unlocked, and the chain has no record: the page says it is at work, logs the guest in, reads the record, SENDS WHAT THE ADDRESS CARRIES for the name, keeps the outcome as made with no words, and enters by its own log-in. The tab is not sent back", async () => {
+        const h = hands({ note: NOTE, held: true });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.sent, h.kept]).toEqual([["note", "held", ...READ, SEND, "keep", "enter alice with the vault's hold"], [{ name: "alice", app: "shop", method: "confirm", data: DATA }], [MADE]]);
+    });
+
+    it("NO NOTE (an address names values and has nothing signed for them by itself): the vault is not asked, nothing is read, sent or kept; the tab goes back to the dock", async () => {
+        const h = hands({ held: true });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.sent, h.kept]).toEqual([["note", "home"], [], []]);
+    });
+
+    it.each([
+        ["another round's word", { ...NOTE, word: OTHER }],
+        ["another name", { ...NOTE, name: "bob" }],
+        ["another path", { ...NOTE, path: "/@shop/other" }],
+        ["the digest of arguments that differ in one byte", { ...NOTE, digest: activationDigest({ ...ROUND, data: changed(15) }) }],
+        ["the digest of another action", { ...NOTE, digest: activationDigest({ ...ROUND, method: "refund" }) }],
+        ["the digest of another service", { ...NOTE, digest: activationDigest({ ...ROUND, app: "market" }) }],
+    ])("THE NOTE THAT LIES THERE HAS %s: it is taken, the vault is not asked, nothing is sent or kept; the tab goes back", async (_what, note) => {
+        const h = hands({ note, held: true });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.sent, h.kept]).toEqual([["note", "home"], [], []]);
+    });
+
+    it("THE ADDRESS NAMES ANOTHER APP THAN THE DOCK: no round. The note is not taken, nothing is sent, and the tab goes where the address says", async () => {
+        const h = hands({ note: NOTE, held: true, app: "shop" });
+        await activateStep(ROUND, undefined, h.own);
+        expect(h.did).toEqual(["home"]);
+    });
+
+    it("THE ADDRESS NAMES NO ROUND WHOLE: the note is not taken, nothing is sent, and the tab goes back", async () => {
+        const h = hands({ note: NOTE, held: true });
+        await activateStep(undefined, undefined, h.own);
+        expect(h.did).toEqual(["home"]);
+    });
+});
+
+describe("the vault holds what the passkey unlocked no more", () => {
+    it("AS THE TAB ARRIVES: the page asks for the passkey BY ITSELF, for this name, round and digest, and does nothing more: nothing is read, sent or kept, and no sentence is shown", async () => {
+        const h = hands({ note: NOTE });
+        void activateStep(ROUND, undefined, h.own);
+        await vi.waitFor(() => expect(h.did).toEqual(["note", "held", "ask alice this round this digest"]));
+    });
+
+    it("AND THE VISITOR WAS NOT SENT TO THE VAULT'S PAGE: the one sentence, for the name. ITS PRESS ASKS AGAIN, and where that is not sent either, says the same again. Nothing is kept and the tab stays", async () => {
+        const h = hands({ note: NOTE, visit: false });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.kept]).toEqual([["note", "held", "ask alice this round this digest", "needs alice"], []]);
+        h.presses[0]();
+        await vi.waitFor(() => expect(h.did.slice(4)).toEqual(["ask alice this round this digest", "needs alice"]));
+    });
+
+    it("WHILE THE PAGE WAS AT WORK, on the arrival from the dock (the owner key's signing answers that the hold is gone): the page asks for the passkey by itself, once; the failure is kept as no outcome and is said nowhere", async () => {
+        const h = hands({ note: NOTE, held: true, send: new Gone("The passkey has to be used again.") });
+        void activateStep(ROUND, undefined, h.own);
+        await vi.waitFor(() => expect(h.did).toEqual(["note", "held", ...READ, SEND, "ask alice this round this digest"]));
+    });
+
+    it("WHILE THE PAGE WAS AT WORK, ON THE WAY BACK FROM THE VAULT'S PAGE: the page does NOT ask by itself a second time. The one sentence, and its press asks", async () => {
+        const h = hands({ keys: new Gone("The passkey has to be used again.") });
+        await activateStep(ROUND, back({ unlocked: unlocked(h.did, "the return") }), h.own);
+        expect([h.did, h.kept]).toEqual([["working alice", "session of the return", "keys alice", "needs alice"], []]);
+        h.presses[0]();
+        expect(h.did.slice(4)).toEqual(["ask alice this round this digest"]);
+    });
+});
+
+describe("the chain's record of the name, read before anything is signed", () => {
+    it("BOTH KEYS OF THE PASSKEY, EACH THE FIRST OF ITS KIND: the account is under them already. Nothing is sent; the outcome is kept as made with no words, and the page enters", async () => {
+        const h = hands({ note: NOTE, held: true, record: BOTH });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.sent, h.kept]).toEqual([["note", "held", ...READ, "keep", "enter alice with the vault's hold"], [], [MADE]]);
+    });
+
+    it.each([
+        ["another owner key", { ...BOTH, owner: { key: ACTIVE_KEY, seq: 0n } }],
+        ["another signing key", { ...BOTH, active: { key: KEY, seq: 0n } }],
+        ["the passkey's owner key as a later one of its kind", { ...BOTH, owner: { key: KEY, seq: 1n } }],
+        ["the passkey's signing key as a later one of its kind", { ...BOTH, active: { key: ACTIVE_KEY, seq: 1n } }],
+    ])("THE RECORD HOLDS %s: nothing is sent and nobody is entered. The round is kept as cancelled, cause `other-keys`, what the passkey unlocked is given up, and the tab goes back", async (_what, record) => {
+        const h = hands({ note: NOTE, held: true, record });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.sent, h.kept]).toEqual([["note", "held", ...READ, "given up", "keep", "home"], [], [{ word: WORD, name: "alice", is: "cancelled", cause: "other-keys" }]]);
+    });
+
+    it.each([
+        ["the record could not be read", { record: new Error("Could not read the account.") }, READ, "Could not read the account."],
+        ["the node did not take the guest login", { session: new Error("The network did not accept the sign-in. Try again.") }, READ.slice(0, 2), "The network did not accept the sign-in. Try again."],
+    ])("NOTHING IS SIGNED WHERE THE CHAIN WAS NOT READ (%s): kept as made WITH THE WORDS AS THEY WERE SAID, bare; nobody is entered, what the passkey unlocked stays with the vault, and the tab goes back", async (_what, fails, done, words) => {
+        const h = hands({ note: NOTE, held: true, ...fails });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.sent, h.kept]).toEqual([["note", "held", ...done, "keep", "home"], [], [{ ...MADE, words }]]);
+    });
+});
+
+describe("after the send", () => {
+    it("IN A BLOCK, AND THE LOG-IN'S ONE READ DOES NOT SHOW THE PASSKEY'S KEYS: nothing failed. The outcome stays made with no words, NO SENTENCE IS SHOWN, what the passkey unlocked is not given up, and the tab goes back to the dock. Nothing is read or sent a second time", async () => {
+        const h = hands({ note: NOTE, held: true, enters: false });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.sent.length, h.kept, h.presses.length]).toEqual([["note", "held", ...READ, SEND, "keep", "enter alice with the vault's hold", "home"], 1, [MADE], 0]);
+    });
+
+    it.each([
+        [true, ["keep", "enter alice with the vault's hold"]],
+        [false, ["keep", "enter alice with the vault's hold", "home"]],
+    ])("AN OUTCOME THAT IS NOT KNOWN (no answer came) is no failure: no words are kept, and the page's log-in, with its one read, says which it was (it enters: %s)", async (enters, then) => {
+        const h = hands({ note: NOTE, held: true, enters, send: new NotKnown("The network did not answer.") });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.kept]).toEqual([["note", "held", ...READ, SEND, ...then], [MADE]]);
+    });
+
+    it.each([
+        ["the node refused it", "shop: alice has nothing to confirm"],
+        ["it was turned down twice for its time", "The network turned this down twice because of its timing. Try again."],
+        ["the owner key did not sign, for another cause than a hold that is gone", "The vault did not answer."],
+    ])("NOT APPLIED (%s): kept as made WITH THOSE WORDS, bare, and nothing before or after them; nobody is entered, what the passkey unlocked stays with the vault, and the tab goes back", async (_what, words) => {
+        const h = hands({ note: NOTE, held: true, send: new Error(words) });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.kept]).toEqual([["note", "held", ...READ, SEND, "keep", "home"], [{ ...MADE, words }]]);
+    });
+});
+
+describe("the tab is back from the vault's page", () => {
+    it("WITH WHAT IT ASKED FOR THERE, FOR THIS ROUND, NAME AND DIGEST: the step goes on with what the passkey unlocked, and takes no note", async () => {
+        const h = hands({ note: NOTE });
+        await activateStep(ROUND, back({ unlocked: unlocked(h.did, "the return") }), h.own);
+        expect([h.did, h.sent.length, h.kept]).toEqual([["working alice", "session of the return", "keys alice", "record alice as the passkey's guest", SEND, "keep", "enter alice with the return"], 1, [MADE]]);
+    });
+
+    it.each([
+        ["for another round's word", back({ resume: { kind: "activate", name: "alice", word: OTHER, digest: DIGEST } })],
+        ["for another name", back({ resume: { kind: "activate", name: "bob", word: WORD, digest: DIGEST } })],
+        ["for values with another digest", back({ resume: { kind: "activate", name: "alice", word: WORD, digest: activationDigest({ ...ROUND, data: changed(0) }) } })],
+        ["as a sign-in, not this step", back({ resume: { kind: "signin", name: "alice" } })],
+        ["as an enrollment's round", back({ resume: { kind: "enroll", name: "alice", word: WORD } })],
+    ])("WHAT THIS TAB ASKED FOR THERE WAS %s: nothing is read, sent or kept; what the passkey unlocked is given up, and the tab goes back", async (_what, returned) => {
+        const h = hands({ note: NOTE });
+        await activateStep(ROUND, { ...returned, unlocked: unlocked(h.did, "the return") }, h.own);
+        expect([h.did, h.sent, h.kept]).toEqual([["given up", "home"], [], []]);
+    });
+
+    it("WITH NOTHING (the person gave the passkey up): the one sentence, for the name, and the tab stays. Nothing is read, sent or kept; THE PRESS asks for the passkey for this name, round and digest", async () => {
+        const h = hands({ note: NOTE });
+        await activateStep(ROUND, back({ error: new Cancelled() }), h.own);
+        expect([h.did, h.sent, h.kept]).toEqual([["needs alice"], [], []]);
+        h.presses[0]();
+        expect(h.did.slice(1)).toEqual(["ask alice this round this digest"]);
+    });
+
+    it("AT AN ADDRESS THAT NAMES ANOTHER APP THAN THE DOCK: no round, whatever the tab came back with. What the passkey unlocked is given up, and nothing is read, sent or kept", async () => {
+        const h = hands({ app: "shop" });
+        await activateStep(ROUND, back({ unlocked: unlocked(h.did, "the return") }), h.own);
+        expect([h.did, h.kept]).toEqual([["given up", "home"], []]);
+    });
+});

@@ -2,7 +2,7 @@
 // for the sign-in page, and the outcome the sign-in page keeps for the frame. Each over a storage of the test's own.
 import { describe, expect, it } from "vitest";
 
-import { type EnrollOutcome, type Kept, endOutcome, isWord, keepOutcome, leaveNote, madeKept, noteUntaken, outcomeOf, takeNote } from "./enroll-note";
+import { type ActivationNote, type EnrollOutcome, type Kept, endOutcome, isWord, keepOutcome, leaveNote, madeKept, noteUntaken, outcomeOf, takeActivationNote, takeNote } from "./enroll-note";
 
 /** Two rounds' words, made up here: 32 characters each. */
 const WORD = "a".repeat(32);
@@ -79,6 +79,33 @@ describe("the note (the frame under the dock -> the sign-in page)", () => {
     });
 });
 
+describe("the note of a new account's first transaction (the round's note, and a digest)", () => {
+    /** A digest, made up here: 64 characters. */
+    const WITH_DIGEST: ActivationNote = { ...NOTE, digest: "d".repeat(64) };
+
+    it("IS TAKEN ONCE BY ITS OWN READER, whole: the word, the name, the path and the digest as they were left; whoever takes again finds none", () => {
+        const { kept, rows } = storage();
+        leaveNote(kept, WITH_DIGEST, NOW);
+        expect([takeActivationNote(kept, NOW + 1), takeActivationNote(kept, NOW + 2), rows.size]).toEqual([WITH_DIGEST, undefined, 0]);
+    });
+
+    it("EACH READER IS HANDED ONLY ITS OWN KIND OF NOTE, and the other kind is gone with the take all the same: an enrollment's reader nothing of a note with a digest, this reader nothing of a note without one", () => {
+        const { kept, rows } = storage();
+        leaveNote(kept, WITH_DIGEST, NOW);
+        expect([takeNote(kept, NOW), rows.size]).toEqual([undefined, 0]);
+        leaveNote(kept, NOTE, NOW);
+        expect([takeActivationNote(kept, NOW), rows.size]).toEqual([undefined, 0]);
+    });
+
+    it("A DIGEST THAT IS NO TEXT makes a note of neither kind: handed to nobody", () => {
+        const { kept, rows } = storage();
+        rows.set(NOTE_KEY, JSON.stringify({ ...NOTE, digest: 7, at: NOW }));
+        const first = takeActivationNote(kept, NOW);
+        rows.set(NOTE_KEY, JSON.stringify({ ...NOTE, digest: 7, at: NOW }));
+        expect([first, takeNote(kept, NOW)]).toEqual([undefined, undefined]);
+    });
+});
+
 describe("the outcome (the sign-in page -> the frame under the dock)", () => {
     const MADE: EnrollOutcome = { word: WORD, name: "alice", is: "made" };
     const TAKEN: EnrollOutcome = { word: WORD, name: "alice", is: "cancelled", cause: "taken" };
@@ -105,8 +132,27 @@ describe("the outcome (the sign-in page -> the frame under the dock)", () => {
         expect([outcomeOf(kept, WORD, "alice"), rows.size]).toEqual([undefined, 0]);
     });
 
+    it("MADE, WITH THE WORDS A NEW ACCOUNT'S FIRST TRANSACTION WAS TURNED DOWN IN: kept and read as they were said; words that are no text are read as made with none; and a later `made` without words takes their place", () => {
+        const { kept, rows } = storage();
+        const SAID: EnrollOutcome = { ...MADE, words: "shop: alice has nothing to confirm" };
+        keepOutcome(kept, SAID);
+        const read = [outcomeOf(kept, WORD, "alice")];
+        keepOutcome(kept, MADE);
+        read.push(outcomeOf(kept, WORD, "alice"));
+        rows.set(OUTCOME_KEY, JSON.stringify({ ...MADE, words: 7 }));
+        read.push(outcomeOf(kept, WORD, "alice"));
+        expect(read).toStrictEqual([SAID, MADE, MADE]);
+    });
+
+    it("CANCELLED BECAUSE THE CHAIN'S RECORD HOLDS OTHER KEYS (`other-keys`): kept and read as that cause", () => {
+        const { kept } = storage();
+        const OTHER_KEYS: EnrollOutcome = { word: WORD, name: "alice", is: "cancelled", cause: "other-keys" };
+        keepOutcome(kept, OTHER_KEYS);
+        expect(outcomeOf(kept, WORD, "alice")).toEqual(OTHER_KEYS);
+    });
+
     it.each([
-        ["a cause that is none of the five", { word: WORD, name: "alice", is: "cancelled", cause: "kept-apart" }],
+        ["a cause that is none of the six", { word: WORD, name: "alice", is: "cancelled", cause: "kept-apart" }],
         ["no cause", { word: WORD, name: "alice", is: "cancelled" }],
         ["a state that is neither", { word: WORD, name: "alice", is: "active" }],
         ["text that is no record", "made"],
