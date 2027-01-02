@@ -1269,9 +1269,9 @@ fn rust_and_cpp_declare_the_same_services() {
                setOwner, newAccount, getOwner, checkOwner, actAs, mayAct, ownedBy);
     // What a boot packs for services implemented in C++, calls of services
     // implemented in Rust, and the two callbacks with a capped argument list.
+    use nft_interface as nft;
     use psibase::services::{
-        accounts, auth_any, auth_sig, http_server, nft, packages, producers, sites, tokens,
-        transact,
+        accounts, auth_any, auth_sig, http_server, packages, producers, sites, tokens, transact,
     };
     arguments!(transact: startBoot, checkFirstAuth, execTrx);
     arguments!(accounts: newAccount, signOut);
@@ -1378,6 +1378,7 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
     transact::asOwner: in the view, not in C++\n\
     transact::callFrame: in the view, not in C++")]
 fn rust_views_name_parameters_as_the_implementation_does() {
+    use nft_interface as nft;
     use psibase::services::*;
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),

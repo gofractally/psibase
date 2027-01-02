@@ -1206,10 +1206,12 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     them acting on a walk's count: `transact::isAuth`, by the same walk as `runAs`
     (`check_auth`, in both builds of transact), which only answers whoever asked it, and
     its answers change with this rule too; `auth-delg`, which puts it to the service of
-    its account's one owner, with the owner alone; and the library's
-    `psibase::auth::is_auth`, by which two query services ask about the one account
-    that is signed in: their answers do not change. The staged-transaction service asks
-    through its policy, `does_auth` and `does_reject`, at four call places: where a
+    its account's one owner, with that owner alone; and transact once more, in its Rust
+    build, for an action a sub-account sends as its primary: it puts it to who decides
+    for the primary, with the primary alone and the action named (`check_sender` in
+    `packages/system/Transact/service-rs/src/state.rs`). Nothing asks through the shared
+    library: it has no function that puts the question. The staged-transaction service
+    asks through its policy, `does_auth` and `does_reject`, at four call places: where a
     staged transaction is proposed, accepted, rejected and executed.) Each of the two
     finds who stands behind the account by a walk
     (`getDlgsSys`: this service answers the members that may approve, `auth-delg` an
@@ -1263,7 +1265,10 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     still approve.)
 
     A QUESTION WITH NO METHOD NAMED (`method: None`) ASKS ABOUT EVERY ACTION
-    (`rust/psibase/src/auth.rs`, `is_auth`, says so), the control actions among them. In
+    (`needed_for_method` in `packages/system/MultiAuth/service/src/lib.rs` is the rule in
+    code and says so, as the text of `isAuthSys` there does; the declaration of the
+    question, `AuthActions::isAuthSys` in `rust/psibase/src/services/transact.rs`, does
+    not say what a question without a method asks), the control actions among them. In
     both answers the number asked is then the LARGER of `needed` and `control`, and
     `isAuthSys` does not take the account's own word, as it does not for a control
     action. (Settled by the same session after the same reading, which FOUND it answered

@@ -117,7 +117,11 @@ cut      packages/local/XAdmin/ui (src/lib/billing.ts, wasm/src/lib.rs) and
          contract: no interface file states it
 
 THE SDK (rust/psibase)
-stays    src/services/tokens.rs, token_types/, nft.rs, appstore.rs: the wrappers
+stays    src/services/tokens.rs, token_types/, appstore.rs: the wrappers
+stays    Cargo.toml: the library's test build (a dev-dependency of builds that are not
+         wasm) takes `nft-interface` by path, packages/user/Nft/interface, for the check
+         of nft against its C++ header (tests/psio_twins.rs). Nothing a service links
+         names it
 stays    src/services/virtual_server.rs: `vserver`'s wrapper, for callers on a chain that
          has the service. Nothing here compares it with the service any more: the package
          is not of this tree (tools/basesdk/untested-in-the-base.txt). The billing interface

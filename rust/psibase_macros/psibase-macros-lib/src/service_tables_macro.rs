@@ -13,12 +13,14 @@ use tables::{is_table_attr, process_service_tables, process_table_schema_root};
 #[darling(default)]
 pub struct Options {
     pub psibase_mod: String,
+    pub service: Option<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Options {
             psibase_mod: "psibase".into(),
+            service: None,
         }
     }
 }
@@ -42,6 +44,9 @@ pub fn service_tables_macro_impl(attr: TokenStream, item: TokenStream) -> TokenS
     match item {
         Item::Mod(mut impl_mod) => {
             process_mod(&psibase_mod, &mut impl_mod);
+            if let Some(service) = &options.service {
+                name_the_service(&psibase_mod, &mut impl_mod, service);
+            }
             quote! { #impl_mod }.into()
         }
         _ => {
@@ -50,6 +55,22 @@ pub fn service_tables_macro_impl(attr: TokenStream, item: TokenStream) -> TokenS
                 "service_tables attribute may only be used on a module"
             )
         }
+    }
+}
+
+fn name_the_service(psibase_mod: &proc_macro2::TokenStream, impl_mod: &mut ItemMod, service: &str) {
+    let Ok(service) = syn::parse_str::<syn::Path>(service) else {
+        abort!(
+            impl_mod.ident,
+            "`service` names the constant that holds the account of the service"
+        )
+    };
+    if let Some((_, items)) = &mut impl_mod.content {
+        items.push(syn::parse_quote! {
+            impl #psibase_mod::ServiceTablesWrapper for TablesWrapper {
+                const SERVICE: #psibase_mod::AccountNumber = #service;
+            }
+        });
     }
 }
 

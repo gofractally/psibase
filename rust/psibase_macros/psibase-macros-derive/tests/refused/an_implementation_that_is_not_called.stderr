@@ -1,0 +1,5 @@
+error: an implementation is what the node calls: `interface` and `dispatch = false` do not go together
+ --> tests/refused/an_implementation_that_is_not_called.rs:4:5
+  |
+4 | mod service {}
+  |     ^^^^^^^

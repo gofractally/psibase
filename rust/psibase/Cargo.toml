@@ -106,6 +106,7 @@ cryptoki = "0.6"
 cryptoki-sys = "0.1"
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+nft-interface = { path = "../../packages/user/Nft/interface" }
 # tests/p384.rs: what verify-384 does with a proof, and the signer module
 # the key file is used through.
 p384 = { version = "=0.13.1", default-features = false, features = ["ecdsa", "sha384", "std"] }

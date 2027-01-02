@@ -27,7 +27,7 @@
 # switch.
 #
 # What is out of both (marked `#[cfg(not(psibase_sdk))]`): snapshot,
-# deployments, refusal, secret_text, wif; of the services nft, registry,
+# deployments, refusal, secret_text, wif; of the services registry,
 # x_admin, x_keys; and the items of the `less` lines. cli, local_socket
 # and rpc were never in a wasm build.
 
@@ -38,6 +38,7 @@ sdk   native_tables
 sdk   service
 sdk   service_entry
 sdk   table
+sdk   record_keys
 sdk   db
 sdk   to_key
 sdk   flags
@@ -61,7 +62,6 @@ sdk   crypto
 sdk   ip_text
 
 # --- keys, claims and who may act
-sdk   auth
 sdk   checkers
 sdk   claims
 sdk   verifier

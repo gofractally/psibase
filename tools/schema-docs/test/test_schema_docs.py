@@ -310,6 +310,48 @@ class SourceReading(unittest.TestCase):
         self.assertEqual(len(result.facts["disagree"]), 1)
         self.assertIn("Emits no UI events (no emit call in source", text)
 
+    def write_a_service_in_two_crates(self):
+        self.write("CMakeLists.txt", "cargo_psibase_package(\n  OUTPUT x\n  PATH packages/Bank\n)\n")
+        self.write("packages/Bank/interface/Cargo.toml", "[package]\nname = \"bank-interface\"\n")
+        self.write("packages/Bank/interface/src/lib.rs", "#[psibase::service(name = \"bank\", dispatch = false)]\npub mod service {\n    /// Moves the amount.\n    #[action]\n    fn pay(to: u64) {\n        unimplemented!()\n    }\n    #[action]\n    fn close() {\n        unimplemented!()\n    }\n}\n")
+        self.write("packages/Bank/service/Cargo.toml", "[package]\nname = \"bank\"\n")
+        self.write("packages/Bank/service/src/lib.rs", "#[psibase::service(\n    name = \"bank\",\n    interface = \"bank_interface::service\",\n)]\nmod service {\n    #[action]\n    fn pay(to: u64) {}\n    #[action]\n    fn close() {}\n}\n")
+
+    def test_an_actions_comment_is_the_one_in_the_interface_the_shipped_implementation_names(self):
+        self.write_a_service_in_two_crates()
+        tree = docs.source_tree.Tree(self.top)
+        shipped = next(i for i in tree.implementations("bank", ["bank"]) if i.shipped)
+        self.assertEqual(shipped.path, "packages/Bank/service/src/lib.rs")
+        self.assertEqual(tree.actions(shipped)["pay"], ("packages/Bank/interface/src/lib.rs", 5, ["Moves the amount."]))
+        text = "\n".join(generate(build(BUILD), **{"--source": self.top})["bank"].lines)
+        self.assertIn("> Moves the amount.", text)
+        self.assertIn("(from source: `packages/Bank/interface/src/lib.rs:5`)", text)
+        self.assertIn("quoted from the module the Rust implementation names as its `interface` (`packages/Bank/interface/src/lib.rs:1`)", text)
+
+    def test_a_module_that_names_its_interface_is_not_a_second_declaration_of_the_service(self):
+        self.write_a_service_in_two_crates()
+        result = generate(build(BUILD), **{"--source": self.top})["bank"]
+        compared = [line for line in result.lines if line.startswith("- Rust at ")]
+        self.assertEqual(compared, ["- Rust at `packages/Bank/interface/src/lib.rs` (interface only): the same 2 actions."])
+        self.assertIn("shipped: `cargo_psibase_package(PATH packages/Bank)` builds it into the package; its actions are declared by the `interface` it names, `packages/Bank/interface/src/lib.rs:1`", "\n".join(result.lines))
+
+    def test_an_implementation_whose_interface_is_not_in_the_tree_is_read_itself(self):
+        self.write("rust/library/Cargo.toml", "[package]\nname = \"library\"\n")
+        self.write("rust/library/src/bank.rs", "#[crate::service(name = \"bank\", dispatch = false)]\nmod service {\n    /// Pays, as the library says it.\n    #[action]\n    fn pay(to: u64) {}\n}\n")
+        self.write("packages/Bank/service/Cargo.toml", "[package]\nname = \"bank\"\n")
+        self.write("packages/Bank/service/src/lib.rs", "#[psibase::service(name = \"bank\", interface = \"elsewhere::service\")]\nmod service {\n    /// Pays.\n    #[action]\n    fn pay(to: u64) {}\n}\n")
+        tree = docs.source_tree.Tree(self.top)
+        impl = next(i for i in tree.implementations("bank", ["bank"]) if not i.interface)
+        self.assertIsNone(impl.declared_at)
+        self.assertEqual(tree.actions(impl)["pay"], ("packages/Bank/service/src/lib.rs", 5, ["Pays."]))
+
+    def test_a_service_attribute_in_a_comment_declares_nothing(self):
+        self.write("packages/Bank/service/Cargo.toml", "[package]\nname = \"bank\"\n")
+        self.write("packages/Bank/service/src/lib.rs", "#[psibase::service(name = \"bank\")]\nmod service {}\n")
+        self.write("rust/macros/src/lib.rs", "/// ```ignore\n/// #[psibase::service(\n///     name = \"bank\",\n///     interface = \"bank_interface::service\",\n/// )]\n/// mod service {}\n/// ```\n    // #[psibase::service(name = \"bank\")]\n//! #[psibase::service(name = \"bank\")]\npub fn service() {}\n")
+        tree = docs.source_tree.Tree(self.top)
+        self.assertEqual(tree.rust, {"bank": [("packages/Bank/service/src/lib.rs", 1)]})
+
     def test_routes_are_the_path_texts_of_the_dispatcher_with_their_lines(self):
         self.write("packages/Web/service/Cargo.toml", "[package]\nname = \"web\"\n")
         self.write("packages/Web/service/src/lib.rs", "#[psibase::service(name = \"web\")]\nmod service {\n    fn serve(target: &str, method: &str) {\n        match (target, method) {\n            // The list of things.\n            (\"/things\", \"GET\") => {}\n            (\"/thing\", \"POST\") => {}\n            _ => {}\n        }\n    }\n}\n")

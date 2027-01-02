@@ -15,5 +15,6 @@ psio.workspace = true
 psibase.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 nft-client-api = { path = "api", version = "0.29.0" }
+nft-interface = { path = "../interface", version = "0.29.0" }
 serde.workspace = true
 serde_json.workspace = true

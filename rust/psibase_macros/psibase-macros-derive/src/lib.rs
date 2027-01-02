@@ -356,17 +356,76 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Two actions whose names have the same method number are a compile error.
 ///
-/// `dispatch` defaults to true if the `CARGO_PRIMARY_PACKAGE` environment
-/// variable is set, and false otherwise. Cargo sets this variable automatically.
-/// For example, assume you have two services, A and B. B brings in A as a
-/// dependency so it can use A's wrappers to call it. When cargo builds A,
-/// `dispatch` will default to true in A's service definition. When cargo builds
-/// B, `dispatch` will default to true in B's service definition but false
-/// in A's. This prevents B from accidentally including A's dispatch.
+/// `dispatch` defaults to true: the module is the service this crate is
+/// built as. A wasm build that is not a test build then holds the entry
+/// points the node calls, and a wasm test build holds the tester's host
+/// functions. `dispatch = false` declares a service for its callers
+/// only, with neither: it is what a crate writes for a service it calls.
 ///
-/// If the `CARGO_PSIBASE_TEST` environment variable is set, then the macro
-/// forces `dispatch` to false. `cargo psibase test` sets `CARGO_PSIBASE_TEST`
-/// to prevent tests from having service entry points.
+/// # An implementation held to its interface
+///
+/// `interface = "nft_interface::service"` says that the module implements
+/// a service which another module declares: the module named, which is
+/// in the service's interface crate, has `dispatch = false` and bodies
+/// that never run.
+///
+/// ```ignore
+/// #[psibase::service(
+///     name = "nft",
+///     interface = "nft_interface::service",
+///     tables = "::nft_tables::tables",
+/// )]
+/// mod service {
+///     #[action]
+///     fn mint(nftId: Option<NID>) -> NID {
+///         ..
+///     }
+/// }
+/// ```
+///
+/// The module then holds the actions as they run and nothing a caller
+/// uses: no `Wrapper`, `Actions`, `action_structs`, `SERVICE` or event of
+/// its own. Callers, and the implementation itself, take those from the
+/// interface.
+///
+/// The compiler holds the module to the interface. An action the
+/// interface declares and the module lacks, an action the interface does
+/// not declare, a parameter of another type or of another name,
+/// parameters in another order, and another result are each a compile
+/// error that names the action. The order is held by the names the
+/// interface gives the parameters: an action it declares
+/// `#[psio(positional)]` can be implemented only if it takes none.
+///
+/// The arguments of a call are decoded with the interface's argument
+/// records, and the schema the service is deployed with
+/// (`Implementation`) is the interface's actions and events with the
+/// tables the `tables` option names.
+///
+/// `name` is the account the interface declares, letter for letter, and
+/// the tables are that account's: another name, and tables that say they
+/// are another account's, are each a compile error.
+///
+/// `interface` is the path of the interface's module from the root of
+/// its crate (`crate::..` for a module of this crate). An interface that an
+/// implementation names keeps the default names of its generated items:
+/// the implementation takes `Wrapper` and `action_structs` from it by
+/// those names.
+///
+/// `tables` names the tables module. Beside `interface` it is the path
+/// of that module from the root of its crate where it begins with `::`
+/// or `crate::`, and the name of a module beside this one otherwise. In
+/// both forms the tables module says itself whose tables they are
+/// (`#[psibase::service_tables(service = "..")]`). Without `interface`,
+/// `tables` is the name of a module beside this one, which takes its
+/// account from the service module; a value that begins with `::` or
+/// `crate::` is refused.
+///
+/// `recursive`, `ui_events`, `query` and `psibase_mod` are options of the
+/// implementation. Events and the annotations of an action belong to the
+/// interface, and so do the options `constant`, `actions`, `wrapper`,
+/// `structs`, `history_events`, `merkle_events`, `event_structs`,
+/// `pub_constant` and `gql`: an implementation that gives one of them
+/// another value than its default is refused, as is `dispatch = false`.
 #[proc_macro_error]
 #[proc_macro_attribute]
 pub fn service(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -423,6 +482,65 @@ pub fn ui_events(attr: TokenStream, item: TokenStream) -> TokenStream {
     .into()
 }
 
+/// Declares the tables of a service: each `#[table]` of the module.
+///
+/// ```ignore
+/// #[psibase::service_tables]
+/// mod tables {
+///     #[table(name = "BalanceTable", index = 0)]
+///     #[derive(psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+///     pub struct Balance {
+///         #[primary_key]
+///         pub owner: AccountNumber,
+///         pub amount: u64,
+///     }
+/// }
+/// ```
+///
+/// # A table over a record of another crate
+///
+/// A record that an action returns is declared in the service's interface
+/// crate. The table that stores it names the record and declares the keys
+/// itself, each as a function of the record:
+///
+/// ```ignore
+/// #[table(index = 1, record = "Nft")]
+/// pub struct NftTable;
+///
+/// impl NftTable {
+///     #[primary_key]
+///     fn by_id(nft: &Nft) -> NID {
+///         nft.id
+///     }
+///
+///     #[secondary_key(1)]
+///     fn by_owner(nft: &Nft) -> (AccountNumber, NID) {
+///         (nft.owner, nft.id)
+///     }
+/// }
+/// ```
+///
+/// The table is a struct without fields and is named by it: fields, and
+/// `name` beside `record`, are each refused.
+///
+/// The rows, the keys and the schema are those of the same table declared
+/// on the record. A key function names a member of the record by the
+/// field's Rust name. A member that the record's schema names otherwise
+/// cannot be a key: the table is refused when its schema is built. The
+/// table reads and writes the record itself (`put`, `remove`,
+/// `get_index_pk`, `get_index`, and a `get_index_<key>` for each secondary
+/// key), and is opened like any other (`NftTable::read()`, `Chain::open`).
+///
+/// # Options
+///
+/// `service = "nft_interface::SERVICE"` names the account whose tables
+/// these are. It is for the tables module that an implementation
+/// (`interface = ".."`) names, in a crate of its own or beside the
+/// implementation; tables that a service module without `interface`
+/// names with its `tables` option take the account from that module.
+///
+/// `psibase_mod = "crate"` names the psibase crate where it is not
+/// `psibase`.
 #[proc_macro_error]
 #[proc_macro_attribute]
 pub fn service_tables(attr: TokenStream, item: TokenStream) -> TokenStream {

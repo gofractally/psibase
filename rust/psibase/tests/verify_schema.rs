@@ -176,7 +176,7 @@ macro_rules! verify_schema {
 
 verify_schema! {
     accounts appstore auth_any auth_delegate auth_dyn auth_none auth_sig brotli_svc common_api
-    cpu_limit db dyn_ld events http_server ipfs merkle nft packages producers r_events registry
+    cpu_limit db dyn_ld events http_server ipfs merkle packages producers r_events registry
     setcode sites staged_tx tokens transact verify_bls verify_br1 verify_k1 verify_r1 x_admin
     x_db x_http x_keys x_packages x_sites
 }

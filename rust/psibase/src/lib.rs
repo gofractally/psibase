@@ -17,7 +17,6 @@ mod actions;
 pub mod app_deploy;
 pub mod app_folder;
 pub mod app_profile;
-mod auth;
 mod block;
 mod block_id;
 #[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
@@ -66,6 +65,7 @@ mod native_tables;
 mod package;
 mod package_handle;
 mod plugin_error;
+mod record_keys;
 #[cfg(not(psibase_sdk))]
 pub mod refusal;
 #[cfg(not(target_family = "wasm"))]
@@ -104,7 +104,6 @@ mod wif;
 pub use account_number::*;
 pub use action_template::*;
 pub use actions::*;
-pub use auth::*;
 pub use block::*;
 pub use block_id::*;
 #[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
@@ -133,6 +132,7 @@ pub use native_tables::*;
 pub use package::*;
 pub use package_handle::*;
 pub use paste;
+pub use record_keys::*;
 #[cfg(not(psibase_sdk))]
 pub use refusal::{PushRefusal, PushRefusalError};
 #[cfg(not(target_family = "wasm"))]
@@ -178,3 +178,253 @@ pub use lazy_static;
 // example code until then.
 pub use ::anyhow;
 pub use anyhow::{anyhow, Error};
+
+#[cfg(doctest)]
+enum HeldToItsInterface {
+    /// ```no_run
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AsTheInterfaceDeclares,
+
+    /// ```compile_fail,E0046
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AnActionMissing,
+
+    /// ```compile_fail,E0407
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    ///
+    ///     #[action]
+    ///     fn put(owner: u64) {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AnActionTooMany,
+
+    /// ```compile_fail,E0053
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u32) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AParameterOfAnotherType,
+
+    /// ```compile_fail,E0026
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, count: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AParameterOfAnotherName,
+
+    /// ```compile_fail,E0080
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(n: u64, owner: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    ParametersInAnotherOrder,
+
+    /// ```compile_fail,E0053
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u32 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AnotherResult,
+
+    /// ```compile_fail,E0080
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     #[psio(positional)]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    APositionalActionWithParameters,
+
+    /// ```compile_fail,E0080
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept_here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AnotherName,
+
+    /// ```no_run
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service_tables(service = "crate::interface::SERVICE")]
+    /// mod tables {}
+    ///
+    /// #[psibase::service(
+    ///     name = "kept-here",
+    ///     interface = "crate::interface",
+    ///     tables = "crate::tables"
+    /// )]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    WithItsTables,
+
+    /// ```compile_fail,E0080
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service_tables(service = "psibase::services::accounts::SERVICE")]
+    /// mod tables {}
+    ///
+    /// #[psibase::service(
+    ///     name = "kept-here",
+    ///     interface = "crate::interface",
+    ///     tables = "crate::tables"
+    /// )]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    TablesOfAnotherAccount,
+}

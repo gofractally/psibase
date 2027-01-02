@@ -231,6 +231,8 @@ let
           ../rust/rust-workspace-hack
           # rust/psibase/src/lib.rs imports this module by path.
           ../packages/user/Ipfs/core/src
+          ../packages/user/Nft/interface
+          ../packages/user/Cargo.toml
         ];
       };
       locks = map (path: "${toolSrc}/${path}") ([ "${workspace}/Cargo.lock" ] ++ extraLocks);

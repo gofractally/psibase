@@ -4,7 +4,7 @@ use syn::{ItemFn, ReturnType};
 pub fn process_dispatch_body(
     psibase_mod: &proc_macro2::TokenStream,
     psio_mod: &proc_macro2::TokenStream,
-    args_mod: &proc_macro2::TokenStream,
+    args_path: &proc_macro2::TokenStream,
     f: &ItemFn,
     dispatch_body: &mut proc_macro2::TokenStream,
     invoke_struct_args: proc_macro2::TokenStream,
@@ -14,7 +14,7 @@ pub fn process_dispatch_body(
 
     // The arguments of an action come from outside the service: validated.
     let args_unpacking = if !invoke_struct_args.is_empty() {
-        quote! { let args = #psio_mod::from_pssz::<super::#args_mod::#name>(raw_data)?; }
+        quote! { let args = #psio_mod::from_pssz::<#args_path::#name>(raw_data)?; }
     } else {
         // An action that takes none is given the packed empty list, as
         // every caller sends it, and nothing else: no bytes and other
@@ -29,7 +29,7 @@ pub fn process_dispatch_body(
     } else {
         quote! {
             let val = super::#name(#invoke_struct_args);
-            #psibase_mod::set_method_retval::<super::#args_mod::#name>(&val);
+            #psibase_mod::set_method_retval::<#args_path::#name>(&val);
         }
     };
 

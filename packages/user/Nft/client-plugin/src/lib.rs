@@ -7,7 +7,7 @@
 pub use nft_client_api as api;
 
 use api::{ApiHandler, Offer};
-use psibase::services::nft::Wrapper as Service;
+use nft_interface::Wrapper as Service;
 use psibase::{AccountNumber, Memo, ServiceWrapper};
 use psibase_client_plugin::{envelope, host, Connection, Edge, Error, Page, PageInfo, Result};
 use serde::Deserialize;

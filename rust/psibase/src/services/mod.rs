@@ -17,9 +17,6 @@ pub mod events;
 pub mod http_server;
 pub mod ipfs;
 pub mod merkle;
-#[cfg(not(psibase_sdk))]
-#[allow(non_snake_case)]
-pub mod nft;
 pub mod packages;
 pub mod producers;
 pub mod r_events;

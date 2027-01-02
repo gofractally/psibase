@@ -642,6 +642,17 @@ add_test(
 # workspace twice.
 set_tests_properties(rs-reproducible-wasm PROPERTIES TIMEOUT 1800 LABELS reproducible)
 
+add_test(
+    NAME rs-psif-build
+    COMMAND cargo build -r --bin psif --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}
+)
+add_test(
+    NAME rs-psif-section
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/cargo-psibase/tests/psif-section.py ${CMAKE_SOURCE_DIR} ${PSIBASE_CARGO_PSIBASE} ${PSIBASE_TESTER_EXECUTABLE} ${CMAKE_CURRENT_BINARY_DIR}/release/psif ${CMAKE_BINARY_DIR}/psif-section
+)
+set_tests_properties(rs-psif-build PROPERTIES TIMEOUT 1800 LABELS psif FIXTURES_SETUP rs-psif-tool)
+set_tests_properties(rs-psif-section PROPERTIES TIMEOUT 1800 LABELS psif FIXTURES_REQUIRED rs-psif-tool)
+
 # The PKCS #11 signer test in the psibase crate needs a token; it uses SoftHSM
 # when that is installed and skips itself otherwise. These are the cache
 # variables the psinode tests use, so -DLIBSOFTHSM2=... applies to both.
@@ -656,7 +667,7 @@ endif()
 # test stopped compiling unseen when the checker id became 32 bytes.
 add_test(
     NAME rs-tests
-    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase_checker_list -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin -p burst-transfer
+    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase_checker_list -p psibase-cli -p cargo-psibase -p psif -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin -p burst-transfer
 )
 
 # The terminal's own tests (psicl: its driver, vault process, hand-over, views' host) and the crates the keys

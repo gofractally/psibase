@@ -21,6 +21,7 @@ members = [
     "psibase_signin",
     "psicl",
     "psibase_service",
+    "psif",
     "reserved-names",
     # must be present for `caro hakari` to find the workspace-hack
     "rust-workspace-hack",
@@ -54,6 +55,7 @@ default-members = [
     "psibase_vault",
     "psibase_signer",
     "psicl",
+    "psif",
     "reserved-names",
 ]
 

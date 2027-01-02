@@ -2598,9 +2598,10 @@ dependencies = [
 name = "nft"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "event-wire",
+ "nft-interface",
  "nft-pkg",
+ "nft-tables",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_macros",
@@ -2623,11 +2624,20 @@ name = "nft-client-plugin"
 version = "0.29.0"
 dependencies = [
  "nft-client-api",
+ "nft-interface",
  "psibase",
  "psibase_client_plugin",
  "psio",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nft-interface"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psio",
 ]
 
 [[package]]
@@ -2637,6 +2647,16 @@ dependencies = [
  "nft",
  "psibase-user-workspace-hack",
  "r-nft",
+]
+
+[[package]]
+name = "nft-tables"
+version = "0.29.0"
+dependencies = [
+ "nft-interface",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
 ]
 
 [[package]]
@@ -3545,7 +3565,8 @@ dependencies = [
 name = "r-nft"
 version = "0.29.0"
 dependencies = [
- "nft",
+ "nft-interface",
+ "nft-tables",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",

@@ -32,3 +32,6 @@ pub unsafe extern "C" fn psibase_proxy_kv_open_impl(
         db, prefix, prefix_len, mode,
     )
 }
+
+// Keep in sync with WRAPPER_SECTIONS of cargo-psibase, which writes the file.
+include!("../sections.rs");

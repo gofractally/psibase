@@ -25,3 +25,4 @@ psibase-system-workspace-hack.workspace = true
 
 [dev-dependencies]
 staged-tx-pkg = { path = "..", version = "0.29.0" }
+nft-interface = { path = "../../../user/Nft/interface", version = "0.29.0" }

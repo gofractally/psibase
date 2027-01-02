@@ -1,0 +1,15 @@
+[package]
+name = "psif"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Takes the interface of a psibase service out of its wasm module"
+license.workspace = true
+
+[dependencies]
+psibase.workspace = true
+psio.workspace = true
+psibase-rust-workspace-hack.workspace = true

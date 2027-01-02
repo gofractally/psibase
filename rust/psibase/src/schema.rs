@@ -9,9 +9,9 @@
 
 use crate::{AccountNumber, Action, DbId, MethodNumber, ServiceMethod};
 use psio::pssz::dynamic::{self, CustomHandlers, JsonContext};
-use psio::pssz::schema_ir::{AnyType, FunctionType, SchemaBuilder};
+use psio::pssz::schema_ir::{self, AnyType, FunctionType, SchemaBuilder};
 use psio::pssz::PsszError;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 /// One component of an index key.
@@ -223,6 +223,15 @@ where
     }
 }
 
+fn calls<T: ToServiceSchema + ?Sized>(
+    builder: &mut SchemaBuilder,
+) -> (ActionMap, EventMap, EventMap) {
+    let actions = T::Actions::to_schema(builder);
+    let history = T::HistoryEvents::to_schema(builder);
+    let merkle = T::MerkleEvents::to_schema(builder);
+    (actions, history, merkle)
+}
+
 pub trait ToServiceSchema {
     type HistoryEvents: ToEventsSchema;
     type MerkleEvents: ToEventsSchema;
@@ -234,9 +243,7 @@ pub trait ToServiceSchema {
     const SERVICE_NAME: &'static str = "";
     fn schema() -> ServiceSchema {
         let mut builder = SchemaBuilder::new();
-        let actions = Self::Actions::to_schema(&mut builder);
-        let history = Self::HistoryEvents::to_schema(&mut builder);
-        let merkle = Self::MerkleEvents::to_schema(&mut builder);
+        let (actions, history, merkle) = calls::<Self>(&mut builder);
         let database = Self::Database::to_schema(&mut builder);
         ServiceSchema {
             service: Self::SERVICE,
@@ -262,6 +269,12 @@ pub trait ToServiceSchema {
     /// `GET /graphql` answers. `None`: the service declares no query root
     /// (`#[psibase::service(query = "..")]`).
     fn query_sdl() -> Option<String> {
+        None
+    }
+    /// The schema of the service's packed queries, as the bytes it
+    /// publishes at `/pql-schema`. `None`: the service declares no query
+    /// root, or one that has no packed form.
+    fn query_pql() -> Option<Vec<u8>> {
         None
     }
     fn actions_schema() -> ServiceSchema {
@@ -632,49 +645,723 @@ pub fn create_schema<T: ToServiceSchema>() -> ServiceSchema {
     T::schema()
 }
 
-pub fn print_schema_impl<T: ToServiceSchema>() {
-    print!("{}", schema_with_name::<T>(psio::to_ijson(&T::schema())))
-}
-
 // Keep ServiceSchema and the on-chain PSSZ unchanged. A builder installing
 // a new service needs the original spelling, which a hash cannot supply.
-fn schema_with_name<T: ToServiceSchema>(json: String) -> String {
-    if T::SERVICE.is_hashed() {
-        let name = T::SERVICE_NAME
-            .parse::<crate::AccountName>()
-            .expect("a hash-backed service must declare its full name");
-        assert_eq!(name.number(), T::SERVICE);
+fn with_service_name(number: AccountNumber, name: &str, json: String) -> String {
+    if number.is_hashed() {
         let mut document: serde_json::Value = serde_json::from_str(&json).unwrap();
-        document["service"] = T::SERVICE_NAME.into();
+        document["service"] = name.into();
         document.to_string()
     } else {
         json
     }
 }
 
-/// Prints the schema of the service's GraphQL queries
-/// (`ToServiceSchema::query_sdl`), or nothing for a service that declares
-/// no query root. `cargo psibase` writes it beside the service's schema
-/// and packs it as `service/<account>.query.graphql`.
-pub fn print_query_schema_impl<T: ToServiceSchema>() {
-    if let Some(sdl) = T::query_sdl() {
-        print!("{sdl}")
+/// What a caller of a service needs: its account, its actions, its events,
+/// and the types those reach. No table is in it: a change to a table, or to
+/// a record that tables alone reach, leaves its bytes as they were. A record
+/// that an action or an event reaches as well (an action that returns a
+/// table's row) is one of its types, and a change to that record changes
+/// its bytes, as a change to an action, an event or a UI event does.
+///
+/// A module `cargo psibase` builds carries it in the custom section
+/// [`ServiceInterface::SECTION`], as a [`Psif`].
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+pub struct ServiceInterface {
+    /// The service's name as it declares it: the name of the account
+    /// `schema.service`, or empty where the service declares none. The
+    /// number of a long name does not give the name back, so the name of
+    /// such an account is never empty.
+    pub name: String,
+    /// The service's schema without its tables: the actions, and the
+    /// history and merkle events. Its `database` names no table: it is
+    /// empty, or `None` where the service's whole schema has none.
+    pub schema: ServiceSchema,
+    /// The UI events the service declares, when it declares any.
+    pub ui_events: Option<UiEventsSchema>,
+}
+
+/// The tables of a service, and the types they reach.
+///
+/// A module carries it in the custom section [`TablesSchema::SECTION`], as
+/// a [`Psif`], when the service has a table.
+///
+/// The types have the names the service's whole schema gives them, and
+/// that schema enters the types of the actions and events first: a type an
+/// action reaches as well is here under the name [`ServiceInterface`] has
+/// for it, and [`ServiceInterface::schema_with`] joins the two. A type
+/// with no name of its own is named by its place in that order, so a
+/// change to an action or an event can change these bytes too.
+#[derive(
+    Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::JsonText, psio::Serde,
+)]
+pub struct TablesSchema {
+    /// The Schema IR document the tables' types resolve in
+    pub types: psio::pssz::schema_ir::Schema,
+    /// "service" | "writeOnly" | "subjective" | "session"
+    pub database: DatabaseMap,
+}
+
+/// What a `.psif` file holds, and the section of its kind: the PSSZ bytes
+/// of this, in one frame (`psio::wasm_section`).
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+pub enum Psif {
+    Service(ServiceInterface),
+    Table(TablesSchema),
+}
+
+/// The schema of the packed queries a module serves.
+///
+/// A module carries it in the custom section [`QuerySchema::SECTION`], as
+/// one frame around the bytes the service publishes at `/pql-schema`
+/// (`psio::graphql::GqlSchema::to_bytes`), when the service declares a
+/// query root that has the packed form; a `.pqls` file of a schema is the
+/// section's contents. The bytes hold no description: what is said about a
+/// type or a field does not change them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuerySchema {
+    bytes: Vec<u8>,
+    schema: psio::graphql::GqlSchema,
+}
+
+/// Every part of a service's interface that its module carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleInterface {
+    pub service: ServiceInterface,
+    /// `None`: the service has no table.
+    pub table: Option<TablesSchema>,
+    /// `None`: the service declares no query root, or one that has no
+    /// packed form.
+    pub query: Option<QuerySchema>,
+}
+
+/// What the schema generator of a service prints, as PSSZ: the bytes each
+/// section of the module is to frame, as they go into it.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+pub struct GeneratedInterface {
+    /// The PSSZ bytes of the [`Psif`] of [`ServiceInterface::SECTION`].
+    pub service: Vec<u8>,
+    /// Those of the [`Psif`] of [`TablesSchema::SECTION`].
+    pub table: Option<Vec<u8>>,
+    /// The bytes of the [`QuerySchema`].
+    pub query: Option<Vec<u8>>,
+    /// The schema of the declared query root as GraphQL text with its
+    /// descriptions (`<crate>.query.graphql`). The packed form holds no
+    /// description, and a root may have no packed form, so the text is not
+    /// made from `query`.
+    pub query_text: Option<String>,
+}
+
+/// Why the contents of a section, or a file that holds them, are not the
+/// document their name says.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContentsError {
+    /// They are not one frame.
+    Frame(psio::wasm_section::FrameError),
+    /// The frame's bytes are not the document.
+    Document(String),
+}
+
+impl std::fmt::Display for ContentsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ContentsError::Frame(error) => write!(f, "is not one frame: {error}"),
+            ContentsError::Document(error) => {
+                write!(f, "does not hold what its name says: {error}")
+            }
+        }
     }
 }
 
-/// Prints the service's UI-events document (`ToServiceSchema::ui_events_schema`),
-/// or nothing for a service that declares no UI events. `cargo psibase`
-/// writes it beside the service's schema and packs it as
-/// `service/<account>.ui-events.json`.
-pub fn print_ui_events_schema_impl<T: ToServiceSchema>() {
-    if let Some(schema) = T::ui_events_schema() {
-        print!("{}", schema_with_name::<T>(psio::to_ijson(&schema)))
+impl std::error::Error for ContentsError {}
+
+/// Why the interface a module carries cannot be read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PsifError {
+    /// The bytes are not a wasm module that can be read.
+    Module(psio::wasm_section::ModuleError),
+    /// The module has no custom section of the name.
+    NoSection(&'static str),
+    /// The custom section of the name is not what it is to be.
+    Section(&'static str, ContentsError),
+    /// The interface and the tables are not parts of one schema
+    /// ([`ServiceInterface::schema_with`]).
+    Parts(String),
+}
+
+impl std::fmt::Display for PsifError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PsifError::Module(error) => write!(f, "{error}"),
+            PsifError::NoSection(name) => {
+                write!(f, "the module has no custom section named {name}")
+            }
+            PsifError::Section(name, error) => write!(f, "the custom section {name} {error}"),
+            PsifError::Parts(error) => write!(
+                f,
+                "the sections {} and {} are not parts of one schema: {error}",
+                ServiceInterface::SECTION,
+                TablesSchema::SECTION
+            ),
+        }
     }
+}
+
+impl std::error::Error for PsifError {}
+
+fn exact<T>(bytes: &[u8]) -> Result<T, ContentsError>
+where
+    T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+{
+    psio::pssz::decode_strict::<psio::pssz::Pssz, T>(bytes)
+        .map_err(|error| ContentsError::Document(error.to_string()))
+}
+
+fn wrong(section: &'static str) -> impl Fn(ContentsError) -> PsifError {
+    move |error| PsifError::Section(section, error)
+}
+
+fn unframed(contents: &[u8]) -> Result<&[u8], ContentsError> {
+    psio::wasm_section::unframed(contents).map_err(ContentsError::Frame)
+}
+
+fn table_roots(database: &DatabaseMap) -> impl Iterator<Item = &AnyType> {
+    database.values().flatten().flat_map(|table| {
+        let keys = table.indexes.iter().flatten();
+        std::iter::once(&table.r#type).chain(keys.filter_map(|key| key.r#type.as_ref()))
+    })
+}
+
+fn reached<'a>(
+    types: &'a schema_ir::Schema,
+    roots: impl IntoIterator<Item = &'a AnyType>,
+) -> (HashSet<&'a str>, Option<&'a str>) {
+    use schema_ir::AnyValue;
+    let entries: HashMap<&str, &AnyType> = types
+        .types
+        .iter()
+        .map(|entry| (entry.name.as_str(), &*entry.r#type))
+        .collect();
+    let mut reached = HashSet::new();
+    let mut nowhere = None;
+    let mut open: Vec<&AnyType> = roots.into_iter().collect();
+    while let Some(ty) = open.pop() {
+        match &ty.value {
+            AnyValue::Struct(schema_ir::Struct { members, .. })
+            | AnyValue::Object(schema_ir::Object { members, .. })
+            | AnyValue::Variant(schema_ir::Variant { members, .. }) => {
+                open.extend(members.iter().map(|member| &*member.r#type))
+            }
+            AnyValue::Tuple(tuple) => open.extend(tuple.members.iter().map(|member| &**member)),
+            AnyValue::Array(schema_ir::Array { r#type, .. })
+            | AnyValue::List(schema_ir::List { r#type })
+            | AnyValue::BoundedList(schema_ir::BoundedList { r#type, .. })
+            | AnyValue::Option(schema_ir::Optional { r#type })
+            | AnyValue::Nested(schema_ir::Nested { r#type })
+            | AnyValue::Custom(schema_ir::Custom { r#type, .. })
+            | AnyValue::Enum(schema_ir::Enum { r#type, .. }) => open.push(r#type),
+            AnyValue::Resource(resource) => {
+                for method in &resource.methods {
+                    open.extend(method.params.iter().map(|param| &*param.r#type));
+                    open.extend(method.result.as_deref());
+                }
+            }
+            AnyValue::Int(_) | AnyValue::Float(_) => {}
+            AnyValue::Type(reference) => match entries.get_key_value(reference.r#type.as_str()) {
+                Some((name, entry)) => {
+                    if reached.insert(*name) {
+                        open.push(*entry);
+                    }
+                }
+                None => nowhere = nowhere.or(Some(reference.r#type.as_str())),
+            },
+        }
+    }
+    (reached, nowhere)
+}
+
+fn tables_of(whole: &ServiceSchema, calls: usize) -> Option<TablesSchema> {
+    let database = whole
+        .database
+        .clone()
+        .filter(|database| !database.is_empty())?;
+    let (reached, _) = reached(&whole.types, table_roots(&database));
+    let mut types = whole.types.clone();
+    let mut at = 0;
+    types.types.retain(|entry| {
+        at += 1;
+        at > calls || reached.contains(entry.name.as_str())
+    });
+    Some(TablesSchema { types, database })
+}
+
+impl ServiceInterface {
+    /// The name of the custom section, and of the file.
+    pub const SECTION: &'static str = "service.psif";
+
+    fn check(&self) -> Result<(), String> {
+        let service = self.schema.service;
+        let named = self
+            .name
+            .parse::<crate::AccountName>()
+            .is_ok_and(|name| name.number() == service);
+        if service.is_hashed() && !named {
+            return Err(format!(
+                "the account {service} is the hash of a long name, and {:?} is not that name",
+                self.name
+            ));
+        }
+        if !named && !self.name.is_empty() {
+            return Err(format!(
+                "{:?} is not the name of the account {service}",
+                self.name
+            ));
+        }
+        let database = self.schema.database.as_ref();
+        if database.is_some_and(|database| !database.is_empty()) {
+            return Err("it names tables, which a service's interface does not".to_string());
+        }
+        match &self.ui_events {
+            Some(ui_events) if ui_events.service != service => Err(format!(
+                "the UI events are those of the account {}, not of {service}",
+                ui_events.service
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The interface in the bytes a frame holds.
+    pub fn from_pssz(bytes: &[u8]) -> Result<Self, ContentsError> {
+        Psif::from_pssz(bytes).and_then(Psif::service)
+    }
+
+    /// The interface in the contents of the section, or in a `.psif` file.
+    pub fn from_section(contents: &[u8]) -> Result<Self, ContentsError> {
+        Self::from_pssz(unframed(contents)?)
+    }
+
+    /// The service's whole schema, as `packages::setSchema` and the schema
+    /// files take it: the actions and events, and the tables of `tables`.
+    ///
+    /// An error says why the two are not parts of one schema: a type both
+    /// name is not the same type in each, the tables reach a type that
+    /// neither holds, or there are tables where the interface says that the
+    /// schema has no database.
+    pub fn schema_with(&self, tables: Option<&TablesSchema>) -> Result<ServiceSchema, String> {
+        let mut schema = self.schema.clone();
+        let Some(tables) = tables else {
+            return Ok(schema);
+        };
+        if schema.database.is_none() {
+            return Err(
+                "there are tables, and the service's interface says its schema has no database"
+                    .to_string(),
+            );
+        }
+        let own: HashMap<&str, &schema_ir::Member> = self
+            .schema
+            .types
+            .types
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry))
+            .collect();
+        for entry in &tables.types.types {
+            match own.get(entry.name.as_str()) {
+                None => schema.types.types.push(entry.clone()),
+                Some(held) if *held == entry => {}
+                Some(_) => {
+                    return Err(format!(
+                        "the service's interface and the tables do not agree on the type {}",
+                        entry.name
+                    ))
+                }
+            }
+        }
+        if let (_, Some(name)) = reached(&schema.types, table_roots(&tables.database)) {
+            return Err(format!(
+                "the tables reach the type {name}, which neither they nor the service's \
+                 interface hold"
+            ));
+        }
+        schema.database = Some(tables.database.clone());
+        Ok(schema)
+    }
+
+    /// The UI-events document as I-JSON (`<crate>.ui-events.json`,
+    /// `service/<account>.ui-events.json`), when the service declares UI
+    /// events.
+    pub fn ui_events_json(&self) -> Option<String> {
+        self.ui_events.as_ref().map(|ui_events| {
+            with_service_name(ui_events.service, &self.name, psio::to_ijson(ui_events))
+        })
+    }
+
+    /// The interface as one JSON object: `schema`, and `uiEvents` where the
+    /// service declares UI events.
+    pub fn to_json(&self) -> String {
+        let schema = with_service_name(
+            self.schema.service,
+            &self.name,
+            psio::to_ijson(&self.schema),
+        );
+        match self.ui_events_json() {
+            Some(ui_events) => format!("{{\"schema\":{schema},\"uiEvents\":{ui_events}}}"),
+            None => format!("{{\"schema\":{schema}}}"),
+        }
+    }
+}
+
+impl TablesSchema {
+    /// The name of the custom section, and of the file.
+    pub const SECTION: &'static str = "table.psif";
+
+    fn check(&self) -> Result<(), String> {
+        if self.database.is_empty() {
+            return Err("it names no table".to_string());
+        }
+        Ok(())
+    }
+
+    /// The tables in the bytes a frame holds.
+    pub fn from_pssz(bytes: &[u8]) -> Result<Self, ContentsError> {
+        Psif::from_pssz(bytes).and_then(Psif::table)
+    }
+
+    /// The tables in the contents of the section, or in a `.psif` file.
+    pub fn from_section(contents: &[u8]) -> Result<Self, ContentsError> {
+        Self::from_pssz(unframed(contents)?)
+    }
+
+    /// The tables as I-JSON.
+    pub fn to_json(&self) -> String {
+        psio::to_ijson(self)
+    }
+}
+
+impl Psif {
+    /// The section a module carries the document in.
+    pub fn section(&self) -> &'static str {
+        match self {
+            Psif::Service(_) => ServiceInterface::SECTION,
+            Psif::Table(_) => TablesSchema::SECTION,
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match self {
+            Psif::Service(service) => service.check(),
+            Psif::Table(table) => table.check(),
+        }
+    }
+
+    /// The bytes a frame holds.
+    pub fn to_pssz(&self) -> Vec<u8> {
+        psio::to_pssz(self)
+    }
+
+    /// The contents of the section: what a `.psif` file holds.
+    pub fn to_section(&self) -> Vec<u8> {
+        psio::wasm_section::framed(&self.to_pssz())
+    }
+
+    /// The document in the bytes a frame holds.
+    pub fn from_pssz(bytes: &[u8]) -> Result<Self, ContentsError> {
+        let psif = exact::<Psif>(bytes)?;
+        psif.check().map_err(ContentsError::Document)?;
+        Ok(psif)
+    }
+
+    /// The document in the contents of a section, or in a `.psif` file.
+    pub fn from_section(contents: &[u8]) -> Result<Self, ContentsError> {
+        Self::from_pssz(unframed(contents)?)
+    }
+
+    /// The document as JSON: [`ServiceInterface::to_json`] or
+    /// [`TablesSchema::to_json`].
+    pub fn to_json(&self) -> String {
+        match self {
+            Psif::Service(service) => service.to_json(),
+            Psif::Table(table) => table.to_json(),
+        }
+    }
+
+    fn service(self) -> Result<ServiceInterface, ContentsError> {
+        match self {
+            Psif::Service(service) => Ok(service),
+            Psif::Table(_) => Err(ContentsError::Document(
+                "it holds a service's tables".to_string(),
+            )),
+        }
+    }
+
+    fn table(self) -> Result<TablesSchema, ContentsError> {
+        match self {
+            Psif::Table(table) => Ok(table),
+            Psif::Service(_) => Err(ContentsError::Document(
+                "it holds a service's interface".to_string(),
+            )),
+        }
+    }
+}
+
+impl QuerySchema {
+    /// The name of the custom section, and of the file.
+    pub const SECTION: &'static str = "query.pqls";
+
+    /// The schema in the bytes a frame holds.
+    pub fn from_pssz(bytes: &[u8]) -> Result<Self, ContentsError> {
+        match psio::graphql::GqlSchema::from_bytes(bytes) {
+            Ok(schema) => Ok(QuerySchema {
+                bytes: bytes.to_vec(),
+                schema,
+            }),
+            Err(error) => Err(ContentsError::Document(error.to_string())),
+        }
+    }
+
+    /// The schema in the contents of a section, or in a `.pqls` file.
+    pub fn from_section(contents: &[u8]) -> Result<Self, ContentsError> {
+        Self::from_pssz(unframed(contents)?)
+    }
+
+    /// The bytes a frame holds.
+    pub fn to_pssz(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The contents of the section: what a `.pqls` file holds.
+    pub fn to_section(&self) -> Vec<u8> {
+        psio::wasm_section::framed(&self.bytes)
+    }
+
+    pub fn schema(&self) -> &psio::graphql::GqlSchema {
+        &self.schema
+    }
+
+    /// The schema as GraphQL text (SDL), with no description.
+    pub fn sdl(&self) -> String {
+        psio::graphql::to_sdl(&self.schema)
+    }
+
+    /// The schema as JSON: its GraphQL text ([`QuerySchema::sdl`]) in a
+    /// string.
+    pub fn to_json(&self) -> String {
+        serde_json::Value::from(self.sdl()).to_string()
+    }
+}
+
+impl ModuleInterface {
+    /// The names of the custom sections, in the order a module carries
+    /// them.
+    pub const SECTIONS: [&'static str; 3] = [
+        ServiceInterface::SECTION,
+        TablesSchema::SECTION,
+        QuerySchema::SECTION,
+    ];
+
+    /// The interface the service `T` declares.
+    ///
+    /// Panics when the service's account number is the hash of a long name
+    /// and the service does not declare that name, and when the parts do
+    /// not give back the service's schema.
+    pub fn of<T: ToServiceSchema>() -> Self {
+        let whole = T::schema();
+        let mut builder = SchemaBuilder::new();
+        let (actions, history, merkle) = calls::<T>(&mut builder);
+        let schema = ServiceSchema {
+            service: T::SERVICE,
+            types: builder.finish(),
+            actions,
+            history,
+            merkle,
+            database: whole.database.as_ref().map(|_| DatabaseMap::new()),
+        };
+        let table = tables_of(&whole, schema.types.types.len());
+        let query = T::query_pql().map(|packed| match QuerySchema::from_pssz(&packed) {
+            Ok(query) => query,
+            Err(error) => panic!("the schema of the queries of {} {error}", T::SERVICE),
+        });
+        let interface = ModuleInterface {
+            service: ServiceInterface {
+                name: T::SERVICE_NAME.to_string(),
+                schema,
+                ui_events: T::ui_events_schema(),
+            },
+            table,
+            query,
+        };
+        if let Err(error) = interface.check() {
+            panic!("{error}");
+        }
+        match interface.schema() {
+            Ok(joined) => assert!(
+                joined == whole,
+                "the interface and the tables of {} do not give back its schema",
+                T::SERVICE
+            ),
+            Err(error) => panic!("the schema of {}: {error}", T::SERVICE),
+        }
+        interface
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.service.check()?;
+        match &self.table {
+            Some(table) => table.check(),
+            None => Ok(()),
+        }
+    }
+
+    /// The contents of the custom section `name` of a wasm module. `None`:
+    /// the module has no section of the name.
+    pub fn section_of<'a>(
+        module: &'a [u8],
+        name: &'static str,
+    ) -> Result<Option<&'a [u8]>, PsifError> {
+        match psio::wasm_section::custom_section(module, name) {
+            Ok(section) => Ok(section.map(|section| section.contents)),
+            Err(error) => Err(PsifError::Module(error)),
+        }
+    }
+
+    /// The interface a wasm module carries. A module without the section
+    /// [`ServiceInterface::SECTION`] carries none.
+    pub fn from_module(module: &[u8]) -> Result<Self, PsifError> {
+        let part = |name| Self::section_of(module, name);
+        let [service, table, query] = Self::SECTIONS;
+        let contents = part(service)?.ok_or(PsifError::NoSection(service))?;
+        let interface = ModuleInterface {
+            service: ServiceInterface::from_section(contents).map_err(wrong(service))?,
+            table: part(table)?
+                .map(TablesSchema::from_section)
+                .transpose()
+                .map_err(wrong(table))?,
+            query: part(query)?
+                .map(QuerySchema::from_section)
+                .transpose()
+                .map_err(wrong(query))?,
+        };
+        interface.schema().map_err(PsifError::Parts)?;
+        Ok(interface)
+    }
+
+    /// The service's whole schema: [`ServiceInterface::schema_with`] the
+    /// tables.
+    pub fn schema(&self) -> Result<ServiceSchema, String> {
+        self.service.schema_with(self.table.as_ref())
+    }
+
+    /// The service's whole schema as I-JSON: the file `<crate>.schema.json`
+    /// beside a built module, and `service/<account>.json` of a package.
+    pub fn schema_json(&self) -> Result<String, String> {
+        let schema = self.schema()?;
+        Ok(with_service_name(
+            self.service.schema.service,
+            &self.service.name,
+            psio::to_ijson(&schema),
+        ))
+    }
+
+    /// Every part as one JSON object: `service`, and `table` and `query`
+    /// where the module carries them, each as the part's own `to_json`
+    /// writes it.
+    pub fn to_json(&self) -> String {
+        let mut json = format!("{{\"service\":{}", self.service.to_json());
+        if let Some(table) = &self.table {
+            json.push_str(",\"table\":");
+            json.push_str(&table.to_json());
+        }
+        if let Some(query) = &self.query {
+            json.push_str(",\"query\":");
+            json.push_str(&query.to_json());
+        }
+        json.push('}');
+        json
+    }
+}
+
+impl GeneratedInterface {
+    /// What the generator of the service `T` prints. Panics where
+    /// [`ModuleInterface::of`] does.
+    pub fn of<T: ToServiceSchema>() -> Self {
+        let interface = ModuleInterface::of::<T>();
+        GeneratedInterface {
+            service: Psif::Service(interface.service).to_pssz(),
+            table: interface.table.map(|table| Psif::Table(table).to_pssz()),
+            query: interface.query.map(|query| query.bytes),
+            query_text: T::query_sdl(),
+        }
+    }
+
+    /// The sections the module is to carry, in the order it carries them:
+    /// the name of each, and the bytes its frame holds.
+    pub fn sections(&self) -> Vec<(&'static str, &[u8])> {
+        let [service, table, query] = ModuleInterface::SECTIONS;
+        let mut sections = vec![(service, &self.service[..])];
+        sections.extend(self.table.as_deref().map(|bytes| (table, bytes)));
+        sections.extend(self.query.as_deref().map(|bytes| (query, bytes)));
+        sections
+    }
+
+    /// The interface the printed bytes are.
+    pub fn interface(&self) -> Result<ModuleInterface, PsifError> {
+        let [service, table, query] = ModuleInterface::SECTIONS;
+        let interface = ModuleInterface {
+            service: ServiceInterface::from_pssz(&self.service).map_err(wrong(service))?,
+            table: self
+                .table
+                .as_deref()
+                .map(TablesSchema::from_pssz)
+                .transpose()
+                .map_err(wrong(table))?,
+            query: self
+                .query
+                .as_deref()
+                .map(QuerySchema::from_pssz)
+                .transpose()
+                .map_err(wrong(query))?,
+        };
+        if interface.query.is_some() && self.query_text.is_none() {
+            return Err(wrong(query)(ContentsError::Document(
+                "no GraphQL text of the schema is printed with it".to_string(),
+            )));
+        }
+        interface.schema().map_err(PsifError::Parts)?;
+        Ok(interface)
+    }
+}
+
+/// Prints the PSSZ bytes of the service's [`GeneratedInterface`]. `cargo
+/// psibase` runs it once in the tester and makes the module's sections, and
+/// the documents beside the module, from what it prints.
+pub fn print_interface_impl<T: ToServiceSchema>() {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    out.write_all(&psio::to_pssz(&GeneratedInterface::of::<T>()))
+        .and_then(|()| out.flush())
+        .expect("the interface could not be written");
+}
+
+/// The position of the member `name` in the record `Record`: what the
+/// `FieldId` of an index key names.
+pub fn member_index<Record: psio::pssz::schema_ir::ToPsszSchema>(name: &str) -> u32 {
+    use psio::pssz::schema_ir::{schema_for, AnyValue};
+    let (schema, root) = schema_for::<Record>().expect("a table row has a schema");
+    let row = schema.resolve(&root).expect("a table row has a schema");
+    let members = match &row.value {
+        AnyValue::Object(record) => &record.members,
+        AnyValue::Struct(record) => &record.members,
+        _ => panic!("a table row is a record"),
+    };
+    members
+        .iter()
+        .position(|member| member.name == name)
+        .unwrap_or_else(|| panic!("the row of a table has no member {name}")) as u32
 }
 
 #[cfg(test)]
 mod named_service {
-    use super::{schema_with_name, ServiceSchema, ToServiceSchema};
+    use super::{ModuleInterface, ServiceSchema, ToServiceSchema};
 
     #[crate::service(
         name = "abcdefghijklmnopqrstuvwx",
@@ -690,7 +1377,7 @@ mod named_service {
     fn package_schema_preserves_the_service_name() {
         let schema = Wrapper::schema();
         assert!(schema.service.is_hashed());
-        let json = schema_with_name::<Wrapper>(psio::to_ijson(&schema));
+        let json = ModuleInterface::of::<Wrapper>().schema_json().unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json).unwrap()["service"],
             "abcdefghijklmnopqrstuvwx"

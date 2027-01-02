@@ -17,11 +17,12 @@ postinstall = [{ sender = "nft", service = "nft", method = "init", data = {} }]
 
 [dependencies]
 event-wire = { path = "../../EventWire", version = "0.29.0" }
+nft-interface = { path = "../interface", version = "0.29.0" }
+nft-tables = { path = "../tables", version = "0.29.0" }
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true
 psibase_macros.workspace = true
-async-graphql.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 psibase-user-workspace-hack.workspace = true

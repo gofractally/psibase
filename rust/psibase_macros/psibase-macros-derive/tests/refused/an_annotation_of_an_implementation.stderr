@@ -1,0 +1,5 @@
+error: what the chain is told of `put` is declared by the interface
+ --> tests/refused/an_annotation_of_an_implementation.rs:6:5
+  |
+6 |     #[psio(positional)]
+  |     ^^^^^^^^^^^^^^^^^^^

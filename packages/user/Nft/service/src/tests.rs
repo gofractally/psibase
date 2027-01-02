@@ -5,9 +5,9 @@
 #![allow(non_snake_case)]
 
 use crate::events::{self, Event, View};
-use crate::tables::{CreditTable, NftHolderTable, NftTable};
-use crate::Wrapper;
 use event_wire::Audience;
+use nft_interface::Wrapper;
+use nft_tables::tables::{CreditTable, NftHolderTable, NftTable};
 use psibase::*;
 
 /// What `me` would read now.
@@ -809,5 +809,46 @@ fn every_query_is_answered_as_pql_and_as_text_through_the_node(
         graphiql.status != 200 || !String::from_utf8_lossy(&graphiql.body).contains("GraphiQL"),
         "no GraphiQL page is served"
     );
+    Ok(())
+}
+
+#[psibase::test_case(packages("Nft"))]
+fn a_record_removed_from_its_table_is_gone_under_each_of_its_keys(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    chain.finish_block();
+    chain.select_chain();
+    let nfts = NftTable::with_service_mode(Wrapper::SERVICE, KvMode::ReadWrite);
+    let (issuer, owner) = (account!("alice"), account!("bob"));
+    let kept = nft_interface::Nft {
+        id: 70_001,
+        issuer,
+        owner,
+    };
+    let removed = nft_interface::Nft {
+        id: 70_002,
+        issuer,
+        owner,
+    };
+    nfts.put(&kept).unwrap();
+    nfts.put(&removed).unwrap();
+    let under_each_key = |nft: &nft_interface::Nft| {
+        [
+            nfts.get_index_pk().get(&nft.id),
+            nfts.get_index_by_owner().get(&(owner, issuer, nft.id)),
+            nfts.get_index_by_issuer().get(&(issuer, owner, nft.id)),
+        ]
+    };
+    let found_whole = |nft: &nft_interface::Nft| {
+        under_each_key(nft)
+            .iter()
+            .all(|found| found.as_ref() == Some(nft))
+    };
+    assert!(found_whole(&removed));
+
+    nfts.remove(&removed);
+
+    assert_eq!(under_each_key(&removed), [None, None, None]);
+    assert!(found_whole(&kept));
     Ok(())
 }

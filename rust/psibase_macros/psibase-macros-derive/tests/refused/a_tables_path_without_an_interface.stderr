@@ -1,0 +1,11 @@
+error: `tables` is a path from the root of a crate only beside `interface`: here it names a module beside this one
+ --> tests/refused/a_tables_path_without_an_interface.rs:4:5
+  |
+4 | mod tables_of_another_crate {}
+  |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `tables` is a path from the root of a crate only beside `interface`: here it names a module beside this one
+ --> tests/refused/a_tables_path_without_an_interface.rs:7:5
+  |
+7 | mod tables_of_this_crate {}
+  |     ^^^^^^^^^^^^^^^^^^^^

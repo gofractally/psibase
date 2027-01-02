@@ -1,6 +1,6 @@
 use crate::{
     kv_greater_equal_bytes, kv_less_than_bytes, kv_max_bytes, BlockNum, BlockTime, EventDb,
-    MethodNumber, RawKey, ServiceWrapper, TableIndex, TableRecord,
+    MethodNumber, RawKey, ServiceWrapper, TableIndex, TableRow,
 };
 use async_graphql::connection::{query_with, Connection, Edge, EmptyFields};
 use async_graphql::{ContainerType, OutputType, SimpleObject, TypeName};
@@ -32,7 +32,7 @@ use std::ops::RangeBounds;
 /// and [after](Self::after) page through the range. They conform to
 /// the Pagination Spec, except [query](Self::query) produces an
 /// error if both `first` and `last` are Some.
-pub struct TableQuery<Key: KeyPack, Record: TableRecord> {
+pub struct TableQuery<Key: KeyPack, Record: TableRow> {
     index: TableIndex<Key, Record>,
     first: Option<i32>,
     last: Option<i32>,
@@ -42,7 +42,7 @@ pub struct TableQuery<Key: KeyPack, Record: TableRecord> {
     end: Option<RawKey>,
 }
 
-impl<Key: KeyPack, Record: TableRecord> TableQuery<Key, Record> {
+impl<Key: KeyPack, Record: TableRow> TableQuery<Key, Record> {
     /// Query a table's index
     pub fn new(table_index: TableIndex<Key, Record>) -> Self {
         Self {
@@ -425,7 +425,7 @@ fn pql_page_args<Cursor>(
     Ok((after, before, first, last))
 }
 
-impl<Key: KeyPack, Record: TableRecord + OutputType> TableQuery<Key, Record> {
+impl<Key: KeyPack, Record: TableRow + OutputType> TableQuery<Key, Record> {
     pub async fn query(mut self) -> async_graphql::Result<Connection<RawKey, Record>> {
         query_with(
             take(&mut self.after),
