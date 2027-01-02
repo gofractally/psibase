@@ -62,10 +62,12 @@ SCRATCH_DIR is a folder inside the build tree (made if it is not there).
 --timeout:    the most seconds one build may take (1800 if not given); a build that takes longer
               is stopped and its row is "not built".
 
-Needs: git, cargo and rustc (started by rustup, for the compiler to be the one named), and
+Needs: git, cargo and rustc (started by rustup, for the compiler to be the one named),
 rust/target/release/cargo-psibase built from this tree (`cargo build --release -p cargo-psibase`
-in rust/). No network: cargo is told to fetch nothing (CARGO_NET_OFFLINE) and rustup to
-install nothing (RUSTUP_AUTO_INSTALL), so a build that would need a download is "not built".
+in rust/), and a tester named by CARGO_PSIBASE_PSITEST: a module carries its service's interface
+in custom sections, which the build makes by running the schema generator. No network: cargo is
+told to fetch nothing (CARGO_NET_OFFLINE) and rustup to install nothing (RUSTUP_AUTO_INSTALL), so
+a build that would need a download is "not built".
 
 Exit 0: every row that was built is the same bytes as its stored file (a row stored by --store
         is, from then on).
@@ -91,10 +93,9 @@ import time
 
 STORED = 'rust/node/psinode-native/tests/data'
 BUILDER = 'rust/target/release/cargo-psibase'
-# Where the one command leaves a module, in its target folder. The command's last step writes
-# the schema with the tester and fails where no tester is named (CARGO_PSIBASE_PSITEST); the
-# module is built before that, so the command's own result is not what says the build worked:
-# the module being there is.
+# Where the one command leaves a module, in its target folder. The command runs the service's
+# schema generator in the tester before it compiles the module, whose custom sections hold what
+# the generator printed: where no tester is named (CARGO_PSIBASE_PSITEST) no module is left.
 MADE = 'wasm32-wasip1/release'
 # The file that names a crate's compiler (rustup's name for it).
 TOOLCHAIN_FILE = 'rust-toolchain.toml'

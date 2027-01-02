@@ -61,7 +61,6 @@ sdk   crypto
 sdk   ip_text
 
 # --- keys, claims and who may act
-sdk   auth
 sdk   checkers
 sdk   claims
 sdk   verifier
