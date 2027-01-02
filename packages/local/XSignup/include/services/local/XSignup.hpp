@@ -499,9 +499,11 @@ namespace LocalService
    PSIO_REFLECT_TYPENAME(SignupHandoffCountTable)
 
    /// The body of `POST /invite`, PSSZ. `handoff`: the hand-off value as
-   /// the browser was given it (its bytes, not its base64url text).
-   /// `temporaryKey`: the key the invitation is for, one uncompressed
-   /// P-256 point (04 X Y).
+   /// the browser was given it, exactly 32 bytes (its bytes, not its
+   /// base64url text). `temporaryKey`: the key the invitation is for, 65
+   /// bytes that begin 0x04 (an uncompressed P-256 point, 04 X Y). This
+   /// service checks the first byte and no more: whether the bytes are a
+   /// point of the curve is the invite service's check.
    struct SignupInvitationRequest
    {
       std::vector<char>            handoff;
@@ -509,15 +511,24 @@ namespace LocalService
       PSIO_REFLECT(SignupInvitationRequest, handoff, temporaryKey)
    };
 
-   /// The answer of `POST /invite`, PSSZ. `statement`: the invitation
-   /// statement as the invite service built it, not read here.
-   /// `signature`: the issuer key's signature over the digest the invite
-   /// service returned with it, 64 bytes, r then s, s in the lower half.
+   /// The answer of `POST /invite`, PSSZ: three members, in this order.
+   ///
+   /// `refused` is 0 for an invitation that was signed. Any other value
+   /// is the invite service's own code for why it made none, handed on as
+   /// it came (AsksInvite::HostStatement::refused, the same type): this
+   /// service gives the codes no meaning and no words. Nothing was signed
+   /// then, and `statement` and `signature` are empty.
+   ///
+   /// `statement`: the invitation statement as the invite service built
+   /// it, not read here. `signature`: the issuer key's signature over the
+   /// digest the invite service returned with it, 64 bytes, r then s, s
+   /// in the lower half.
    struct SignupInvitation
    {
+      std::uint16_t     refused = 0;
       std::vector<char> statement;
       std::vector<char> signature;
-      PSIO_REFLECT(SignupInvitation, statement, signature)
+      PSIO_REFLECT(SignupInvitation, refused, statement, signature)
    };
 
    /// Signs the invitation a new person enters by, keeps the encrypted
@@ -672,17 +683,27 @@ namespace LocalService
    ///   is then asked for the statement of `temporaryKey` in the
    ///   operator's campaign (the campaign is the setting, never a value
    ///   of the request), and the digest it returns is signed with the
-   ///   issuer key. A refusal is an error status with ONE SENTENCE as
-   ///   `text/plain`: 403 for any other Origin or none (nothing is
-   ///   spent); 400 for a body that is not the record, or a key that is
-   ///   not an uncompressed point; 413; 404 a hand-off that is not known;
-   ///   409 one that was used; 410 one that has expired; 503 while the
-   ///   host is closed or lacks something for signing (the hand-off is
-   ///   not spent), or the vault did not sign; 502 where the invite
-   ///   service's answer is not the record asked for. Where the invite
-   ///   service refuses the call, the request fails as a failed call of
-   ///   this service does (500, the sentence in `text`), and the hand-off
-   ///   stays spent. No answer holds a second signature for one hand-off.
+   ///   issuer key. The answer is 200 with a SignupInvitation: the
+   ///   statement and the signature, or, where the invite service made no
+   ///   statement, its code in `refused` and nothing signed (the hand-off
+   ///   stays spent: the visitor starts again). Both carry the same
+   ///   headers, so the invite service's page reads its own code.
+   ///   Anything else is an error status with ONE SENTENCE as
+   ///   `text/plain`, the first of these that holds: 503 while no invite
+   ///   service is named (told whatever the Origin, which is not looked
+   ///   at before, and with no CORS header); 403 for any other Origin or
+   ///   none; 405 for a method that is not POST; 413 for a body over
+   ///   1024 bytes; 400 for a body that is not the record, a hand-off
+   ///   that is not 32 bytes, or a key that does not begin 0x04; 503
+   ///   while the host is closed or lacks something for signing; 404 a
+   ///   hand-off that is not known; 409 one that was used; 410 one that
+   ///   has expired. Up to here no hand-off is spent. Then: 502 where the
+   ///   invite service's answer is over 1024 bytes, is not the record,
+   ///   or says `refused` 0 with an empty statement; 503 where the vault
+   ///   did not sign. Where the invite service aborts the call, the
+   ///   request fails as the node fails a request of this service that
+   ///   aborts, and the hand-off stays spent. No answer holds a second
+   ///   signature for one hand-off.
    /// - `GET /arrival?invite=<address>`, from the invite service's pages
    ///   only (Origin `invite.<network>`; the answer names that origin and
    ///   allows credentials): WHAT THIS SERVICE ADDS TO THE ARRIVAL of the

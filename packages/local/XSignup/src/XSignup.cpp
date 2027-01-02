@@ -28,6 +28,7 @@
 #include <services/system/RTransact.hpp>
 #include <services/system/Transact.hpp>
 #include <services/user/Tokens.hpp>
+#include <type_traits>
 
 using namespace psibase;
 using namespace LocalService;
@@ -2122,12 +2123,16 @@ namespace
    constexpr auto        handoffSpentText =
        "This sign-up was used for an invitation already. Start again.";
    constexpr auto handoffExpiredText = "This sign-up has expired. Start again.";
-   constexpr auto serviceRefusedText =
-       "The invite service made no invitation for this sign-up. Start again.";
    constexpr auto serviceAnswerText =
        "The invite service's answer was not an invitation this host can sign. Start again.";
-   constexpr auto        notSignedText = "This host could not sign the invitation. Start again.";
-   constexpr std::size_t maxInviteBody = 1024;
+   constexpr auto          notSignedText = "This host could not sign the invitation. Start again.";
+   constexpr std::size_t   maxInviteBody = 1024;
+   constexpr std::size_t   handoffSize   = 32;
+   constexpr std::uint32_t maxStatementAnswer = 1024;
+
+   static_assert(std::is_same_v<decltype(AsksInvite::HostStatement::refused),
+                                decltype(SignupInvitation::refused)>,
+                 "the invite service's code is handed on as it came");
 
    HttpReply inviteSays(HttpStatus status, std::string_view sentence, std::string_view origin = {})
    {
@@ -2143,7 +2148,6 @@ namespace
       return reply;
    }
 
-   // POST /invite
    HttpReply serveInvite(const HttpRequest& req)
    {
       auto config = readConfig();
@@ -2170,7 +2174,7 @@ namespace
       if (!psio::validate_pssz<SignupInvitationRequest>(packed).ok())
          return inviteSays(HttpStatus::badRequest, notAnAskText, *origin);
       auto asked = psio::from_pssz<SignupInvitationRequest>(psio::trusted{packed});
-      if (asked.handoff.empty() || asked.temporaryKey[0] != 0x04)
+      if (asked.handoff.size() != handoffSize || asked.temporaryKey[0] != 0x04)
          return inviteSays(HttpStatus::badRequest, notAnAskText, *origin);
       if (!config.open)
          return inviteSays(HttpStatus::serviceUnavailable, closedWords(), *origin);
@@ -2221,11 +2225,11 @@ namespace
               issuing->campaign, issuing->key,
               std::vector<std::uint8_t>(asked.temporaryKey.begin(), asked.temporaryKey.end()));
       char first[256];
-      auto size = callInto(action.sender, action.service, action.method, action.rawData,
-                           CallFlags::none, first);
-      if (size < 0)
-         abortMessage(serviceRefusedText);
-      std::vector<char> answer(static_cast<std::size_t>(size));
+      auto size = callOrAbort(action.sender, action.service, action.method, action.rawData,
+                              CallFlags::none, first);
+      if (size > maxStatementAnswer)
+         return inviteSays(HttpStatus::badGateway, serviceAnswerText, *origin);
+      std::vector<char> answer(size);
       if (!answer.empty())
          std::memcpy(answer.data(), first, std::min(answer.size(), sizeof(first)));
       if (answer.size() > sizeof(first))
@@ -2235,10 +2239,23 @@ namespace
       if (!psio::validate_pssz<AsksInvite::HostStatement>(returned).ok())
          return inviteSays(HttpStatus::badGateway, serviceAnswerText, *origin);
       auto host = psio::from_pssz<AsksInvite::HostStatement>(psio::trusted{returned});
+      auto answered = [&](const SignupInvitation& made)
+      {
+         return HttpReply{.contentType = "application/octet-stream",
+                          .body        = psio::to_pssz(made),
+                          .headers     = {{"Cache-Control", "no-store"},
+                                          {"Access-Control-Allow-Origin", *origin},
+                                          {"Vary", "Origin"}}};
+      };
+      if (host.refused != 0)
+         return answered(SignupInvitation{.refused = host.refused});
+      if (host.statement.empty())
+         return inviteSays(HttpStatus::badGateway, serviceAnswerText, *origin);
 
-      // SAFETY: THE ONE USE OF THE ISSUER KEY. What is signed is the digest
-      // the invite service returned, as it returned it: no byte of the
-      // request, and nothing this service computed.
+      // SAFETY: WHAT THE ISSUER KEY SIGNS HERE is the digest the invite
+      // service returned, as it returned it: no byte of the request, and
+      // nothing this service computed. Nothing is signed for an answer
+      // that says `refused`.
       std::string notSigned;
       auto        signature = NodeVault::sign(
           issuerKeyName,
@@ -2247,12 +2264,8 @@ namespace
           notSigned);
       if (!signature || signature->size() != 64)
          return inviteSays(HttpStatus::serviceUnavailable, notSignedText, *origin);
-      return HttpReply{
-          .contentType = "application/octet-stream",
-          .body = psio::to_pssz(SignupInvitation{std::move(host.statement), std::move(*signature)}),
-          .headers = {{"Cache-Control", "no-store"},
-                      {"Access-Control-Allow-Origin", *origin},
-                      {"Vary", "Origin"}}};
+      return answered(SignupInvitation{.statement = std::move(host.statement),
+                                       .signature = std::move(*signature)});
    }
 
    HttpReply seeOther(std::string location)
@@ -2585,7 +2598,7 @@ namespace
 
       // SAFETY: THE HAND-OFF VALUE IS KEPT NOWHERE. It leaves in the
       // address below and only its hash is stored.
-      char value[32];
+      char value[handoffSize];
       raw::getRandom(value, sizeof(value));
       SignupHandoff made{.hash     = sha256(value, sizeof(value)),
                          .provider = row.provider,

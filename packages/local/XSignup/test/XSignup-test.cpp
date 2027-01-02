@@ -1324,7 +1324,8 @@ TEST_CASE("x-signup: a host that signs invitations is closed, and says why, whil
               "invite, is not on this network.");
 
    f.nextBlock();
-   f.t.addService(stub, "InviteStub.wasm");
+   f.t.addService<TestService::InviteStub>("InviteStub.wasm");
+   f.nextBlock();
    f.configure(HostSettings{}.members());
    {
       auto told = opening();
@@ -1485,7 +1486,8 @@ namespace
       explicit HostFixture(const HostSettings& settings = {})
       {
          nextBlock();
-         t.addService(stub, "InviteStub.wasm");
+         t.addService<TestService::InviteStub>("InviteStub.wasm");
+         nextBlock();
          configure(settings.members());
       }
 
@@ -1500,12 +1502,13 @@ namespace
          return reply;
       }
 
-      static std::optional<std::string> handoffOf(const HttpReply& reply)
+      static std::optional<std::string> handoffOf(const HttpReply&   reply,
+                                                  const std::string& at = handoffAt)
       {
          auto location = headerOf(reply, "location");
-         if (reply.status != HttpStatus::seeOther || !location.starts_with(handoffAt))
+         if (reply.status != HttpStatus::seeOther || !location.starts_with(at))
             return std::nullopt;
-         return tryFromBase64Url(location.substr(handoffAt.size()));
+         return tryFromBase64Url(location.substr(at.size()));
       }
 
       std::string handedOff(const std::string& ticket)
@@ -1515,6 +1518,8 @@ namespace
          REQUIRE(value->size() == 32);
          return *value;
       }
+
+      std::string newHandoff() { return handedOff(begun("dev").ticket); }
 
       static bool goesBack(const HttpReply& reply, const std::string& problem)
       {
@@ -1619,6 +1624,21 @@ namespace
          for (const auto& row : handoffs())
             spent += row.spent ? 1 : 0;
          return spent;
+      }
+
+      std::uint32_t stubCalls()
+      {
+         std::uint32_t made = 0;
+         subjective(
+             [&]
+             {
+                made = TestService::InviteStub{}
+                           .open<TestService::InviteStubCallsTable>()
+                           .get({})
+                           .value_or(TestService::InviteStubCalls{})
+                           .made;
+             });
+         return made;
       }
 
       HttpReply ask(const std::string&                  handoff,
@@ -1855,7 +1875,8 @@ TEST_CASE("x-signup: /status names the invite service the host is set to use, an
    CHECK(named() == "\"elsewhere\"");
 
    f.nextBlock();
-   f.t.addService(stub, "InviteStub.wasm");
+   f.t.addService<TestService::InviteStub>("InviteStub.wasm");
+   f.nextBlock();
    f.configure(HostSettings{}.members());
    CHECK(f.status().open);
    CHECK(named() == "\"invite\"");
@@ -1903,7 +1924,7 @@ TEST_CASE("x-signup: /invite signs one invitation for one hand-off, for the invi
    }
 
    for (const auto& body :
-        {std::vector<char>{}, std::vector<char>(3, '\xff'), std::vector<char>(68, '\0'),
+        {std::vector<char>{}, std::vector<char>(3, '\xff'),
          std::vector<char>{'{', '"', 't', 'i', 'c', 'k', 'e', 't', '"', ':', '"', 'x', '"', '}'}})
    {
       INFO(body.size());
@@ -1911,20 +1932,36 @@ TEST_CASE("x-signup: /invite signs one invitation for one hand-off, for the invi
       CHECK(reply.status == HttpStatus::badRequest);
       CHECK(textOf(reply) == "That is not a request for an invitation.");
    }
+   for (const std::size_t size : {0u, 31u, 33u, 64u})
+   {
+      INFO(size);
+      auto reply = f.ask(std::string(size, 'z'), key);
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(textOf(reply) == "That is not a request for an invitation.");
+   }
    {
       auto compressed = key;
       compressed[0]   = 0x02;
       CHECK(f.ask(handoff, compressed).status == HttpStatus::badRequest);
-      CHECK(f.ask("", key).status == HttpStatus::badRequest);
       CHECK(f.askRaw(std::vector<char>(2000, '\0')).status == HttpStatus::contentTooLarge);
+      for (const std::string method : {"GET", "PUT", "DELETE"})
+      {
+         INFO(method);
+         HttpRequestBuilder builder{XSignup::service};
+         builder.header("Origin", inviteOrigin);
+         CHECK(f.t.http(builder.request(method, "/invite")).status ==
+               HttpStatus::methodNotAllowed);
+      }
    }
    CHECK(f.spentHandoffs() == 0);
+   CHECK(f.stubCalls() == 0);
 
    auto reply = f.ask(handoff, key);
    CHECK(headerOf(reply, "access-control-allow-origin") == inviteOrigin);
    CHECK(headerOf(reply, "cache-control") == "no-store");
    auto made = HostFixture::invitationOf(reply);
    REQUIRE(made.has_value());
+   CHECK(made->refused == 0);
    auto sent = HostFixture::sentTo(*made);
    REQUIRE(sent.has_value());
    CHECK(sent->child == AccountNumber{"campaign1"});
@@ -1935,6 +1972,7 @@ TEST_CASE("x-signup: /invite signs one invitation for one hand-off, for the invi
    CHECK(!f.verifies(asker, sha256(made->statement.data(), made->statement.size()), issuerPoint,
                      made->signature));
    CHECK(f.spentHandoffs() == 1);
+   CHECK(f.stubCalls() == 1);
 
    for (const auto& again : {key, temporaryKey(0x33)})
    {
@@ -1944,6 +1982,7 @@ TEST_CASE("x-signup: /invite signs one invitation for one hand-off, for the invi
       CHECK(textOf(second) == "This sign-up was used for an invitation already. Start again.");
       CHECK(headerOf(second, "access-control-allow-origin") == inviteOrigin);
    }
+   CHECK(f.stubCalls() == 1);
 
    {
       auto unknown = f.ask(std::string(32, 'z'), key);
@@ -1952,7 +1991,7 @@ TEST_CASE("x-signup: /invite signs one invitation for one hand-off, for the invi
    }
 
    {
-      auto late = f.handedOff(begun.ticket);
+      auto late = f.newHandoff();
       f.expireHandoff(late);
       auto expired = f.ask(late, key);
       CHECK(expired.status == HttpStatus::gone);
@@ -1962,45 +2001,71 @@ TEST_CASE("x-signup: /invite signs one invitation for one hand-off, for the invi
    }
 }
 
-TEST_CASE("x-signup: what the invite service is sent is the host's own, and a failed call "
-          "signs nothing")
+TEST_CASE("x-signup: what the invite service is sent is the host's own, and what it refuses is "
+          "told as its own code, with nothing signed")
 {
-   HostFixture f{HostSettings{.perIdentity = std::pair{20u, 3600u}}};
+   HostFixture f;
    f.nextBlock();
    const auto asker  = f.t.addAccount("hostasker");
    auto       issuer = f.t.http(XSignup::service).get<IssuerInfo>("/issuer");
    REQUIRE(issuer.key.size() == 65);
    const std::vector<std::uint8_t> issuerPoint(issuer.key.begin(), issuer.key.end());
-   auto                            begun = f.begun("dev");
    using TestService::InviteStub;
+   const std::string notAnInvitation =
+       "The invite service's answer was not an invitation this host can sign. Start again.";
+
+   std::uint32_t asked    = 0;
+   std::size_t   spent    = 0;
+   auto          onceMore = [&](const std::string& handoff)
+   {
+      ++asked;
+      ++spent;
+      CHECK(f.stubCalls() == asked);
+      CHECK(f.spentHandoffs() == spent);
+      CHECK(f.ask(handoff, temporaryKey()).status == HttpStatus::conflict);
+      CHECK(f.stubCalls() == asked);
+   };
 
    {
-      auto handoff = f.handedOff(begun.ticket);
+      auto handoff = f.newHandoff();
       auto failed  = f.ask(handoff, temporaryKey(InviteStub::aborts));
       CHECK(failed.status == HttpStatus::internalServerError);
-      CHECK(textOf(failed).find(
-                "The invite service made no invitation for this sign-up. Start again.") !=
-            std::string::npos);
-      CHECK(!HostFixture::invitationOf(failed).has_value());
-      CHECK(f.spentHandoffs() == 1);
-      CHECK(f.ask(handoff, temporaryKey()).status == HttpStatus::conflict);
+      onceMore(handoff);
    }
 
+   for (const auto marker : {InviteStub::refuses, InviteStub::refusesFilled})
    {
-      auto handoff = f.handedOff(begun.ticket);
-      auto refused = f.ask(handoff, temporaryKey(InviteStub::noRecord));
+      INFO(static_cast<int>(marker));
+      auto handoff = f.newHandoff();
+      auto reply   = f.ask(handoff, temporaryKey(marker));
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(headerOf(reply, "access-control-allow-origin") == inviteOrigin);
+      CHECK(headerOf(reply, "cache-control") == "no-store");
+      auto told = HostFixture::invitationOf(reply);
+      REQUIRE(told.has_value());
+      CHECK(told->refused == InviteStub::refusedAs);
+      CHECK(told->statement.empty());
+      CHECK(told->signature.empty());
+      onceMore(handoff);
+   }
+
+   for (const auto marker : {InviteStub::tooLong, InviteStub::isEmpty})
+   {
+      INFO(static_cast<int>(marker));
+      auto handoff = f.newHandoff();
+      auto refused = f.ask(handoff, temporaryKey(marker));
       CHECK(refused.status == HttpStatus::badGateway);
-      CHECK(textOf(refused) ==
-            "The invite service's answer was not an invitation this host can sign. Start again.");
-      CHECK(f.spentHandoffs() == 2);
-      CHECK(f.ask(handoff, temporaryKey()).status == HttpStatus::conflict);
+      CHECK(textOf(refused) == notAnInvitation);
+      CHECK(headerOf(refused, "access-control-allow-origin") == inviteOrigin);
+      onceMore(handoff);
    }
 
    {
-      auto handoff = f.handedOff(begun.ticket);
+      auto handoff = f.newHandoff();
       auto key     = temporaryKey(InviteStub::isLong);
       auto made    = HostFixture::invitationOf(f.ask(handoff, key));
       REQUIRE(made.has_value());
+      CHECK(made->refused == 0);
       CHECK(made->statement.size() > InviteStub::longBy);
       auto sent = HostFixture::sentTo(*made);
       REQUIRE(sent.has_value());
@@ -2009,18 +2074,52 @@ TEST_CASE("x-signup: what the invite service is sent is the host's own, and a fa
       CHECK((sent->temporaryKey == std::vector<std::uint8_t>(key.begin(), key.end())));
       REQUIRE(made->signature.size() == 64);
       CHECK(f.verifies(asker, stubDigest(made->statement), issuerPoint, made->signature));
+      onceMore(handoff);
    }
 
-   f.configure(
-       HostSettings{.campaign = "campaign2", .perIdentity = std::pair{20u, 3600u}}.members());
+   f.configure(HostSettings{.campaign = "campaign2"}.members());
    {
-      auto made = HostFixture::invitationOf(f.ask(f.handedOff(begun.ticket), temporaryKey(0x44)));
+      auto made = HostFixture::invitationOf(f.ask(f.newHandoff(), temporaryKey(0x44)));
       REQUIRE(made.has_value());
       auto sent = HostFixture::sentTo(*made);
       REQUIRE(sent.has_value());
       CHECK(sent->child == AccountNumber{"campaign2"});
       CHECK((sent->issuerKey == issuerPoint));
    }
+}
+
+TEST_CASE("x-signup: the hand-off address and the page that may ask are the setting's, and an "
+          "answer that is no record is not signed")
+{
+   HostFixture f;
+   f.nextBlock();
+   f.t.addService(TestService::InviteStubRaw::service, "InviteStubRaw.wasm");
+   f.nextBlock();
+   const std::string raw       = TestService::InviteStubRaw::service.str();
+   const std::string rawOrigin = "https://" + raw + ".psibase.io";
+   const std::string rawAt     = "https://home.psibase.io/@" + raw + "/i/new#host=";
+   f.configure(HostSettings{.service = raw}.members());
+
+   auto reply = f.ready(f.begun("dev").ticket);
+   CHECK(!HostFixture::handoffOf(reply).has_value());
+   auto value = HostFixture::handoffOf(reply, rawAt);
+   REQUIRE(value.has_value());
+   REQUIRE(value->size() == 32);
+
+   auto key = temporaryKey();
+   CHECK(f.ask(*value, key, inviteOrigin).status == HttpStatus::forbidden);
+   CHECK(f.preflight(inviteOrigin).status == HttpStatus::forbidden);
+   CHECK(headerOf(f.preflight(rawOrigin), "access-control-allow-origin") == rawOrigin);
+   CHECK(f.spentHandoffs() == 0);
+
+   auto refused = f.ask(*value, key, rawOrigin);
+   CHECK(refused.status == HttpStatus::badGateway);
+   CHECK(textOf(refused) ==
+         "The invite service's answer was not an invitation this host can sign. Start again.");
+   CHECK(headerOf(refused, "access-control-allow-origin") == rawOrigin);
+   CHECK(f.spentHandoffs() == 1);
+   CHECK(f.stubCalls() == 0);
+   CHECK(f.ask(*value, key, rawOrigin).status == HttpStatus::conflict);
 }
 
 TEST_CASE("x-signup: /invite signs nothing while the host is closed, and a closed host spends "
@@ -2037,7 +2136,7 @@ TEST_CASE("x-signup: /invite signs nothing while the host is closed, and a close
       CHECK(reply.status == HttpStatus::serviceUnavailable);
       CHECK(reply.contentType == "text/plain");
       CHECK(textOf(reply) == sentence);
-      CHECK(!HostFixture::invitationOf(reply).has_value());
+      CHECK(f.stubCalls() == 0);
    };
 
    f.configure(HostSettings{.open = false}.members());
