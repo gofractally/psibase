@@ -75,6 +75,10 @@ namespace LocalService
       /// THE INVITE SERVICE THIS HOST SIGNS INVITATIONS FOR: its account on
       /// the network. Left out (the default): the host is closed, and says
       /// that it names none. See XSignup, "A HOST THAT SIGNS INVITATIONS".
+      ///
+      /// A HAND-OFF BELONGS TO THE SETTINGS IT WAS MADE UNDER: a `PUT
+      /// /config` that changes `invite_service` or `campaign` removes every
+      /// hand-off made before it, and none of them is redeemed.
       std::optional<psibase::AccountNumber> invite_service;
       /// The campaign account the invitations are issued for. It is this
       /// setting and never a request's. What a campaign gives, for how long
@@ -82,11 +86,14 @@ namespace LocalService
       /// see it and has no setting for it.
       std::optional<psibase::AccountNumber> campaign;
       /// The most hand-offs one provider identity is given in
-      /// `identity_window_seconds`, and that time. Both or neither.
+      /// `identity_window_seconds`, and that time. Both or neither, each 1
+      /// or more.
       std::optional<std::uint32_t> max_per_identity;
       std::optional<std::uint32_t> identity_window_seconds;
       /// The most hand-offs given in all in `all_window_seconds`, whoever
-      /// asks, and that time. Both or neither.
+      /// asks, and that time. Both or neither, each 1 or more. While it is
+      /// reached the host is closed for now: `/status` says so and `/begin`
+      /// begins no sign-up.
       std::optional<std::uint32_t> max_in_all;
       std::optional<std::uint32_t> all_window_seconds;
       PSIO_REFLECT(SignupConfig,
@@ -306,6 +313,9 @@ namespace LocalService
    /// (SignupAuthRequest::ticket) and is given its identity when the
    /// browser comes back.
    ///
+   /// ONE TICKET, ONE HAND-OFF: the first `/ready` that makes the ticket's
+   /// hand-off marks it `handedOff`, and no later one makes another.
+   ///
    /// `expires` is 60 minutes after the last step; each step moves it.
    struct SignupTicket
    {
@@ -313,6 +323,8 @@ namespace LocalService
       static constexpr std::uint8_t started = 0;
       /// The provider step is complete
       static constexpr std::uint8_t verified = 1;
+      /// The ticket's hand-off was made
+      static constexpr std::uint8_t handedOff = 2;
 
       std::string            ticket;
       std::string            provider;
@@ -375,9 +387,10 @@ namespace LocalService
    /// once, in the fragment of an address. THE VALUE IS NOT KEPT: `hash`
    /// is its SHA-256. It belongs to one provider identity (a SignupLink,
    /// by `provider` and `subject`) and is good until `expires`, ten
-   /// minutes after it was made. A row past its time is removed when the
-   /// next hand-off is made; one that was not spent, also when it is shown
-   /// at `/invite`.
+   /// minutes after it was made. Rows past their time, spent or not, are
+   /// removed by the next request that makes or redeems a hand-off on an
+   /// open host, and by the next `PUT /config`. A `PUT /config` that
+   /// changes the invite service or the campaign removes every row.
    struct SignupHandoff
    {
       psibase::Checksum256   hash;
@@ -462,16 +475,20 @@ namespace LocalService
    /// `x-signup.issuer` in the node's vault, a P-256 key the vault makes
    /// at its first use. The key signs invitation digests and nothing else.
    /// While one of them is missing, or the vault is locked, sign-up is
-   /// closed, and `/status` (`why`), `/invite` and `/issuer` say which in
-   /// one sentence (`/begin` too, once a service is named).
+   /// closed, and `/status` (`why`), `/begin`, `/invite` and `/issuer` say
+   /// which in one sentence.
    ///
-   /// The provider round trip ends in a HAND-OFF: `GET /ready?ticket=`,
-   /// from the browser the ticket was issued to, counts one against both
-   /// limits, makes a hand-off value for the ticket's identity
-   /// (SignupHandoff) and redirects (303) to Home with the invite
-   /// service's app open, `home.<network>/@<invite_service>/i/new#host=<the
-   /// value, base64url without padding>`. The value is in the fragment
-   /// only, and nothing of the provider identity is in the address.
+   /// The provider round trip ends in a HAND-OFF: the first `GET
+   /// /ready?ticket=` from the browser the ticket was issued to counts
+   /// one against both limits, makes a hand-off value for the ticket's
+   /// identity (SignupHandoff), marks the ticket and redirects (303) to
+   /// Home with the invite service's app open,
+   /// `home.<network>/@<invite_service>/i/new#host=<the value, base64url
+   /// without padding>`. The value is in the fragment only, and nothing of
+   /// the provider identity is in the address. ONE TICKET MAKES ONE
+   /// HAND-OFF: a later load of the same ticket makes nothing and counts
+   /// nothing (`used`). The limits count provider-vouched sign-ups that
+   /// reached the hand-off, redeemed or not.
    ///
    /// That app makes a temporary key and brings both to `POST /invite`.
    /// This service spends the hand-off, asks the invite service for the
@@ -494,10 +511,12 @@ namespace LocalService
    ///   `{open, why, providers: [{name, label}], guest, recovery: {account,
    ///   valid_seconds} | null, inviter, host, invite_service}`. `open`:
    ///   the host is set to let people in and has all that signing an
-   ///   invitation needs. `why`: while it is set so and is not open, the
-   ///   sentence for what is missing (no invite service named; that
-   ///   service not on this network; no campaign; no limits; the vault
-   ///   locked or giving no P-256 key); empty otherwise.
+   ///   invitation needs, and its limit on all is not reached. `why`:
+   ///   while it is set so and is not open, the sentence for what is
+   ///   missing (no invite service named; that service not on this
+   ///   network; no campaign; no limits; the vault locked or giving no
+   ///   P-256 key), or the sentence that it is closed for now (`max_in_all`
+   ///   is reached in its window); empty otherwise.
    ///   `invite_service`: the account of the invite service the operator
    ///   named (SignupConfig::invite_service), or null while none is
    ///   named. It is the setting as stored, whether or not sign-up is
@@ -542,12 +561,13 @@ namespace LocalService
    ///   that does not show the ticket's cookie, it redirects (303) to
    ///   `/?provider_error=other-browser`. From the browser that holds the
    ///   ticket's cookie it is the hand-off (above), or a redirect (303) to
-   ///   `/?provider_error=closed` (the host is not set to let people in,
-   ///   or lacks something for signing), `limit-identity` or `limit-all`
-   ///   (a limit of the operator's is reached; nothing is made),
-   ///   `has-account` (the identity's record names an account), `timeout`
-   ///   (the ticket has expired) or `unknown` (its provider step is not
-   ///   complete).
+   ///   `/?provider_error=used` (the ticket's hand-off was made already;
+   ///   said before anything else of the ticket), `closed` (the host is
+   ///   not set to let people in, or lacks something for signing),
+   ///   `limit-identity` or `limit-all` (a limit of the operator's is
+   ///   reached; nothing is made), `has-account` (the identity's record
+   ///   names an account), `timeout` (the ticket has expired) or `unknown`
+   ///   (its provider step is not complete).
    /// - `POST /begin {provider}`, from this host's own page only (Origin),
    ///   with no session: the first request of a sign-up. `{ticket, url}`:
    ///   a new ticket, and the provider's page to send the browser to, or
@@ -566,16 +586,18 @@ namespace LocalService
    ///   was asked for; `timeout`: it could not be reached or did not answer
    ///   in time).
    ///   Another browser gets `other-browser` and changes nothing.
-   ///   On a host that names an invite service and lacks something for
-   ///   signing, no sign-up is begun: 503 with the sentence that says what
-   ///   is missing.
+   ///   No sign-up is begun, and no ticket is made, on a host that is not
+   ///   set to let people in (403), nor on one that lacks something for
+   ///   signing or has reached `max_in_all` in its window: 503 with the
+   ///   sentence `/status` says as `why`.
    /// - `POST /ticket/info {ticket}`, from this host's own page only:
-   ///   `{state: "started"|"verified", handle, provider (its label)}`; 404
-   ///   for a ticket that is not known, 410 for one that has expired (its
-   ///   cookie is cleared), and 403 `{"error": text, "code":
-   ///   "other-browser"}` for one whose cookie the request does not show.
-   ///   An answer about the ticket sets its cookie again for the time the
-   ///   ticket has left.
+   ///   `{state: "started"|"verified"|"used", handle, provider (its
+   ///   label)}` (`used`: the ticket's hand-off was made); 404 for a
+   ///   ticket that is not known, 410 for one that has expired (its cookie
+   ///   is cleared), and 403 `{"error": text, "code": "other-browser"}`
+   ///   for one whose cookie the request does not show. An answer about
+   ///   the ticket sets its cookie again for the time the ticket has
+   ///   left.
    /// - `POST /invite`, from the pages of the configured invite service
    ///   only (Origin `<invite_service>.<network>`, exactly; the answer
    ///   names that origin): SIGNS ONE INVITATION FOR ONE HAND-OFF. The
@@ -600,13 +622,13 @@ namespace LocalService
    ///   that is not 32 bytes, or a key that does not begin 0x04; 503
    ///   while the host is closed or lacks something for signing; 404 a
    ///   hand-off that is not known; 409 one that was used; 410 one that
-   ///   has expired. Up to here no hand-off is spent. Then: 502 where the
-   ///   invite service's answer is over 1024 bytes, is not the record,
-   ///   or says `refused` 0 with an empty statement; 503 where the vault
-   ///   did not sign. Where the invite service aborts the call, the
-   ///   request fails as the node fails a request of this service that
-   ///   aborts, and the hand-off stays spent. No answer holds a second
-   ///   signature for one hand-off.
+   ///   has expired (one that was used and has expired says 409). Up to
+   ///   here no hand-off is spent. Then: 502 where the invite service's
+   ///   answer is over 1024 bytes, is not the record, or says `refused` 0
+   ///   with an empty statement; 503 where the vault did not sign. Where
+   ///   the invite service aborts the call, the request fails as the node
+   ///   fails a request of this service that aborts, and the hand-off
+   ///   stays spent. No answer holds a second signature for one hand-off.
    /// - `GET|PUT /config`, `GET /inviter`, `POST /inviter/accept`,
    ///   `GET /issuer`: node administrators only.
    ///   `/config` is a SignupConfig: `{open, inviter, dev_provider,
@@ -614,8 +636,10 @@ namespace LocalService
    ///   identity_window_seconds, max_in_all, all_window_seconds}`; a PUT
    ///   may leave out any member, which then has its default (the six of
    ///   a host that signs invitations: none; a limit without its window,
-   ///   a window without its limit and a window of 0 seconds are
-   ///   refused). The GET also says `oauth_callback`: the address a
+   ///   a window without its limit, and a limit or a window of 0 are
+   ///   refused, 400 with a sentence that names the member). A PUT that
+   ///   changes `invite_service` or `campaign` removes every hand-off
+   ///   made before it. The GET also says `oauth_callback`: the address a
    ///   sign-in provider is to be given as this service's (what an
    ///   operator registers at the provider), as this service sends it.
    ///   `/inviter`: `{account, key, unavailable, exists, account_key,

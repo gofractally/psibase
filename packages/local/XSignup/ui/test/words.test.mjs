@@ -15,6 +15,7 @@ test("each way the provider can send the visitor back has its words; an unknown 
     assert.match(providerErrorWords("timeout"), /too long/);
     // The provider answered and said no: not a time-out, and not the visitor's doing.
     assert.equal(providerErrorWords("refused"), "The sign-in provider refused this request. The operator's provider settings may be wrong.");
+    assert.equal(providerErrorWords("used"), "This sign-up link was used already; start again here.");
     assert.equal(providerErrorWords("closed"), "This host is not giving invitations right now.");
     assert.equal(providerErrorWords("limit-identity"), "You have been given as many invitations as one sign-in gets for now. Come back later.");
     assert.equal(providerErrorWords("limit-all"), "This host has given out all the invitations it gives for now. Come back later.");

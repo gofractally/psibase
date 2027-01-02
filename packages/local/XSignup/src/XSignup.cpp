@@ -448,6 +448,9 @@ namespace
    constexpr auto issuerKeyFormText =
        "Sign-up by invitation is closed: the key this host signs invitations with is not a "
        "P-256 key.";
+   constexpr auto limitReachedText =
+       "Sign-up by invitation is closed for now: this host has given all the invitations its "
+       "limit allows. Come back later.";
 
    // SAFETY: ONLY THE PUBLIC POINT OF THE ISSUER KEY IS ASKED OF THE VAULT
    // HERE. Nothing is signed.
@@ -522,6 +525,17 @@ namespace
                      .identityWindow = std::chrono::seconds{*config.identity_window_seconds},
                      .maxInAll       = *config.max_in_all,
                      .allWindow      = std::chrono::seconds{*config.all_window_seconds}};
+   }
+
+   bool limitReachedNow(const Issuing& issuing)
+   {
+      std::optional<SignupHandoffCount> count;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         count = XSignup{}.open<SignupHandoffCountTable>().get({});
+      }
+      return count && count->window + issuing.allWindow > wallNow() &&
+             count->in_window >= issuing.maxInAll;
    }
 
    // ----------------------------------------------------- recovery grants
@@ -739,7 +753,11 @@ namespace
       if (chainIsBooted())
       {
          std::string why;
-         status.open = config.open && issuingNow(config, why).has_value();
+         auto        issuing = config.open ? issuingNow(config, why) : std::nullopt;
+         bool        full    = issuing && limitReachedNow(*issuing);
+         if (full)
+            why = limitReachedText;
+         status.open = issuing.has_value() && !full;
          if (config.open && !status.open)
             status.why = std::move(why);
       }
@@ -1513,6 +1531,20 @@ namespace
                                 decltype(SignupInvitation::refused)>,
                  "the invite service's code is handed on as it came");
 
+   void removeHandoffs(TimePointUSec now, bool every = false)
+   {
+      auto                       table = XSignup{}.open<SignupHandoffTable>();
+      std::vector<SignupHandoff> gone;
+      for (auto row : table.getIndex<1>())
+      {
+         if (!every && row.expires > now)
+            break;
+         gone.push_back(std::move(row));
+      }
+      for (const auto& row : gone)
+         table.remove(row);
+   }
+
    HttpReply inviteSays(HttpStatus status, std::string_view sentence, std::string_view origin = {})
    {
       HttpReply reply{.status      = status,
@@ -1579,15 +1611,13 @@ namespace
          else if (row->spent)
             refusedAs = HttpStatus::conflict;
          else if (row->expires <= now)
-         {
-            table.remove(*row);
             refusedAs = HttpStatus::gone;
-         }
          else
          {
             row->spent = true;
             table.put(*row);
          }
+         removeHandoffs(now);
       }
       if (refusedAs == HttpStatus::notFound)
          return inviteSays(refusedAs, handoffUnknownText, *origin);
@@ -1752,12 +1782,12 @@ namespace
          return ownError(HttpStatus::forbidden, closedText);
       if (!NodeVault::unlocked())
          return ownError(HttpStatus::serviceUnavailable, lockedText);
-      if (config.invite_service)
-      {
-         std::string why;
-         if (!issuingNow(config, why))
-            return ownError(HttpStatus::serviceUnavailable, why);
-      }
+      std::string why;
+      auto        issuing = issuingNow(config, why);
+      if (!issuing)
+         return ownError(HttpStatus::serviceUnavailable, why);
+      if (limitReachedNow(*issuing))
+         return ownError(HttpStatus::serviceUnavailable, limitReachedText);
       if (body.provider == devProvider)
       {
          if (!config.dev_provider)
@@ -1885,7 +1915,7 @@ namespace
 
    struct TicketInfo
    {
-      // "started" or "verified"
+      // "started", "verified" or "used"
       std::string state;
       // Who the provider said the visitor is, and what the provider is called
       std::string handle;
@@ -1923,7 +1953,9 @@ namespace
       }
       touchTicket(*row);
 
-      TicketInfo info{.state = row->state == SignupTicket::started ? "started" : "verified"};
+      TicketInfo info{.state = row->state == SignupTicket::started    ? "started"
+                               : row->state == SignupTicket::verified ? "verified"
+                                                                      : "used"};
       if (!row->provider.empty())
       {
          info.provider = providerLabel(readConfig(), row->provider);
@@ -1948,6 +1980,8 @@ namespace
                      const SignupTicket&         row)
    {
       auto now = wallNow();
+      if (row.state == SignupTicket::handedOff)
+         return toHow("used");
       if (row.expires <= now)
       {
          auto reply = toHow("timeout");
@@ -1973,19 +2007,25 @@ namespace
       PSIBASE_SUBJECTIVE_TX
       {
          refused.clear();
-         auto                       handoffs = XSignup{}.open<SignupHandoffTable>();
-         std::vector<SignupHandoff> gone;
-         for (auto old : handoffs.getIndex<1>())
+         removeHandoffs(now);
+         auto tickets = XSignup{}.open<SignupTicketTable>();
+         auto links   = XSignup{}.open<SignupLinkTable>();
+         auto counts  = XSignup{}.open<SignupHandoffCountTable>();
+         // SAFETY: ONE TICKET, ONE HAND-OFF. The ticket is read again and
+         // marked in the step that makes the hand-off and counts it: two
+         // loads at once make one.
+         auto ticket = tickets.get(row.ticket);
+         if (!ticket)
          {
-            if (old.expires > now)
-               break;
-            gone.push_back(std::move(old));
+            refused = "timeout";
+            continue;
          }
-         for (const auto& old : gone)
-            handoffs.remove(old);
-         auto links  = XSignup{}.open<SignupLinkTable>();
-         auto counts = XSignup{}.open<SignupHandoffCountTable>();
-         auto held   = links.get(std::tuple{row.provider, row.subject});
+         if (ticket->state == SignupTicket::handedOff)
+         {
+            refused = "used";
+            continue;
+         }
+         auto held = links.get(std::tuple{row.provider, row.subject});
          if (!held)
          {
             refused = "unknown";
@@ -2017,7 +2057,9 @@ namespace
          counts.put(count);
          ++held->made;
          links.put(*held);
-         handoffs.put(made);
+         ticket->state = SignupTicket::handedOff;
+         tickets.put(*ticket);
+         XSignup{}.open<SignupHandoffTable>().put(made);
       }
       if (!refused.empty())
          return toHow(refused);
@@ -2449,7 +2491,7 @@ namespace
       for (std::string_view name : {"max_per_identity", "identity_window_seconds", "max_in_all",
                                     "all_window_seconds"})
          if (const auto* value = given(name); value && !whole(*value))
-            return "`" + std::string{name} + "` is a whole number, 0 or more.";
+            return "`" + std::string{name} + "` is a whole number, 1 or more.";
       if (const auto* value = given("providers"))
       {
          const auto* list = value->as_array();
@@ -2503,8 +2545,12 @@ namespace
       else if (config.max_in_all.has_value() != config.all_window_seconds.has_value())
          why = "`max_in_all` and `all_window_seconds` are set together: the most invitations "
                "given in all, and the seconds that is counted over.";
+      else if (config.max_per_identity && *config.max_per_identity == 0)
+         why = "`max_per_identity` is 1 or more.";
       else if (config.identity_window_seconds && *config.identity_window_seconds == 0)
          why = "`identity_window_seconds` is 1 or more.";
+      else if (config.max_in_all && *config.max_in_all == 0)
+         why = "`max_in_all` is 1 or more.";
       else if (config.all_window_seconds && *config.all_window_seconds == 0)
          why = "`all_window_seconds` is 1 or more.";
       if (!why.empty())
@@ -2670,9 +2716,17 @@ namespace
             return reply;
          }
          auto config = std::move(*parsed);
+         auto now    = wallNow();
+         // SAFETY: NO HAND-OFF OUTLIVES THE SETTINGS IT WAS MADE UNDER. One
+         // made for another invite service or campaign is removed with the
+         // change, in the same step, and is redeemed by nobody.
          PSIBASE_SUBJECTIVE_TX
          {
-            XSignup{}.open<SignupConfigTable>().put(config);
+            auto table  = XSignup{}.open<SignupConfigTable>();
+            auto stored = table.get({}).value_or(SignupConfig{});
+            removeHandoffs(now, stored.invite_service != config.invite_service ||
+                                    stored.campaign != config.campaign);
+            table.put(config);
          }
          return HttpReply{.headers = std::move(headers)};
       }
