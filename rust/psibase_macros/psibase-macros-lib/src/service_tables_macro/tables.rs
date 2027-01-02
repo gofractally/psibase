@@ -158,6 +158,9 @@ pub fn process_service_tables(
             Item::Struct(s) => {
                 process_table_attrs(s, &mut table_options)?;
                 let record = table_options.as_ref().and_then(|opts| opts.record.as_ref());
+                let named = table_options
+                    .as_ref()
+                    .is_some_and(|opts| !opts.name.is_empty());
                 if let Some(record) = record {
                     match syn::parse_str::<syn::Type>(record) {
                         Ok(record) => preset_table_record = Some(record),
@@ -165,6 +168,20 @@ pub fn process_service_tables(
                             emit_error!(s.ident, "`record` names the type of the table's rows");
                             return Err(());
                         }
+                    }
+                    if !s.fields.is_empty() {
+                        emit_error!(
+                            s.ident,
+                            "a table over a record has no fields: its rows are the record's"
+                        );
+                        return Err(());
+                    }
+                    if named {
+                        emit_error!(
+                            s.ident,
+                            "a table over a record is named by its struct: `name` does not go beside `record`"
+                        );
+                        return Err(());
                     }
                     let fields_named: syn::FieldsNamed = parse_quote! {{
                         db: #psibase_mod::KvHandle,

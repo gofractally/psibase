@@ -520,6 +520,9 @@ pub fn ui_events(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
+/// The table is a struct without fields and is named by it: fields, and
+/// `name` beside `record`, are each refused.
+///
 /// The rows, the keys and the schema are those of the same table declared
 /// on the record. The table reads and writes the record itself (`put`,
 /// `remove`, `get_index_pk`, `get_index`, and a `get_index_<key>` for each

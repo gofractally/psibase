@@ -1,0 +1,11 @@
+error: a table over a record has no fields: its rows are the record's
+ --> tests/refused/a_table_over_a_record_with_more.rs:6:16
+  |
+6 |     pub struct WithFields {
+  |                ^^^^^^^^^^
+
+error: a table over a record is named by its struct: `name` does not go beside `record`
+  --> tests/refused/a_table_over_a_record_with_more.rs:11:16
+   |
+11 |     pub struct WithAName;
+   |                ^^^^^^^^^
