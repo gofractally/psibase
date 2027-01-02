@@ -44,7 +44,7 @@ pub mod tables {
         pub accountNum: AccountNumber,
         pub authService: AccountNumber,
         pub authSequence: u64,
-        pub txSequence: u32,
+        pub txSequence: u64,
         // A primary account's name as it was registered. A sub-account's
         // own name (its label), packed the same way; 0 while it has none.
         pub fullName: u128,
@@ -1081,7 +1081,7 @@ pub mod service {
     }
 
     #[action]
-    fn useTxSeq(account: AccountNumber, sequence: u32) -> AccountNumber {
+    fn useTxSeq(account: AccountNumber, sequence: u64) -> AccountNumber {
         check(
             get_sender() == TRANSACT,
             "only transact may use a transaction sequence",

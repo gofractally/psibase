@@ -28,14 +28,18 @@
 // the whole test without the variable: that run is the judge.
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/fileUtil.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/schema.hpp>
+#include <psibase/storedCode.hpp>
 #include <psio/graphql/pql_client.hpp>
 #include <psio/json.hpp>
 #include <psio/json_value.hpp>
 #include <services/system/Accounts.hpp>
+#include <services/system/AuthAny.hpp>
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/RAccounts.hpp>
+#include <services/system/SetCode.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -295,7 +299,23 @@ namespace
       return out;
    }
 
-   const char* const accountFields = "accountNum authService authSequence txSequence";
+   const char* const accountFields = "accountNum authService authSequence txSequence hasCode";
+
+   struct CodeAnswer
+   {
+      Checksum256 codeHash;
+   };
+   PSIO_REFLECT(CodeAnswer, codeHash)
+   struct CodeData
+   {
+      std::optional<CodeAnswer> code;
+   };
+   PSIO_REFLECT(CodeData, code)
+   struct CodeReply
+   {
+      CodeData data;
+   };
+   PSIO_REFLECT(CodeReply, data)
 
    struct Asked
    {
@@ -467,6 +487,57 @@ namespace
          REQUIRE(pushed.succeeded());
       }
 
+      AccountNumber sub(AccountNumber primary, std::uint8_t number)
+      {
+         const AccountNumber child{primary, number};
+         REQUIRE(t.from(primary)
+                     .to<Accounts>()
+                     .newAccount(child, AuthAny::service, NewAccountMode::requireNew)
+                     .succeeded());
+         return child;
+      }
+
+      void giveCode(AccountNumber account)
+      {
+         const auto stated = notCompressed(readWholeFile("Nop.wasm"));
+         REQUIRE(t.from(account)
+                     .to<SetCode>()
+                     .setCode(account, 0, 0, stated.inflatedSize, stated.code)
+                     .succeeded());
+      }
+
+      void removeCode(AccountNumber account)
+      {
+         REQUIRE(t.from(account)
+                     .to<SetCode>()
+                     .setCode(account, 0, 0, 0, std::vector<char>{})
+                     .succeeded());
+      }
+
+      std::optional<CodeRow> codeRow(AccountNumber account)
+      {
+         return t.kvGet<CodeRow>(CodeRow::db, codeKey(account));
+      }
+
+      std::optional<Checksum256> hashAtSetcode(AccountNumber account)
+      {
+         auto reply = t.post(SetCode::service, "/graphql",
+                             GraphQLBody{"query { code(account: \"" + account.str() +
+                                         "\") { codeHash } }"});
+         auto body  = std::string(reply.body.begin(), reply.body.end());
+         INFO(account.str() << " at setcode: " << body);
+         REQUIRE(reply.status == HttpStatus::ok);
+         auto code = psio::from_ijson<CodeReply>(body).data.code;
+         return code ? std::optional{code->codeHash} : std::nullopt;
+      }
+
+      std::string hasCode(const pql::published_schema& schema, std::string_view name)
+      {
+         auto asked = same(schema, "query { getAccount(accountName: \"" + std::string{name} +
+                                       "\") { hasCode } }");
+         return psio::to_ijson(at(asked.packed, {"data", "getAccount", "hasCode"}));
+      }
+
       // The two pairs of `c`, a case of the vector file, asked of the chain
       // as it is. The first: the case's own query, compiled against the
       // published schema and POSTed; its answer has data (status 0) and is
@@ -576,7 +647,7 @@ TEST_CASE("accounts publishes every GraphQL field in its pql schema")
           std::ranges::find_if(schema.objects, [&](const auto& o) { return o.name == name; });
       return found == schema.objects.end() ? std::string{"<no such type>"} : fieldsOf(*found);
    };
-   CHECK(object("AccountView") == "accountNum authService authSequence txSequence");
+   CHECK(object("AccountView") == "accountNum authService authSequence txSequence hasCode");
    CHECK(object("FrozenView") == "account authService");
    // PageInfo is psio's own type, not this service's. Its members are held as
    // a set: psio's C++ declares hasNextPage first and psio's Rust writes
@@ -690,6 +761,84 @@ TEST_CASE("accounts answers a compiled query as it answers the text")
       auto errors = errorsOf(asked.packed);
       REQUIRE(errors.size() == 1);
       CHECK(errors[0].find("cannot both be given") != std::string::npos);
+   }
+}
+
+TEST_CASE("accounts answers whether an account has code, by the account's own code row")
+{
+   Fixture f;
+   auto    schema = f.schema();
+
+   SECTION("no code row, code set, code removed")
+   {
+      REQUIRE(!f.codeRow(f.alice).has_value());
+      CHECK(f.hasCode(schema, "alice") == "false");
+
+      f.giveCode(f.alice);
+      auto row = f.codeRow(f.alice);
+      REQUIRE(row.has_value());
+      REQUIRE(row->codeHash != Checksum256{});
+      CHECK(f.hasCode(schema, "alice") == "true");
+      auto atSetcode = f.hashAtSetcode(f.alice);
+      REQUIRE(atSetcode.has_value());
+      CHECK(*atSetcode == row->codeHash);
+
+      f.removeCode(f.alice);
+      CHECK(!f.codeRow(f.alice).has_value());
+      CHECK(!f.hashAtSetcode(f.alice).has_value());
+      CHECK(f.hasCode(schema, "alice") == "false");
+   }
+   SECTION("a code row with flags and no code")
+   {
+      REQUIRE(f.t.from(SetCode::service)
+                  .to<SetCode>()
+                  .setFlags(f.alice, CodeRow::allowSubjectiveMode)
+                  .succeeded());
+      auto row = f.codeRow(f.alice);
+      REQUIRE(row.has_value());
+      REQUIRE(row->flags == CodeRow::allowSubjectiveMode);
+      REQUIRE(row->codeHash == Checksum256{});
+      CHECK(f.hasCode(schema, "alice") == "false");
+
+      f.giveCode(f.alice);
+      CHECK(f.hasCode(schema, "alice") == "true");
+      f.removeCode(f.alice);
+      row = f.codeRow(f.alice);
+      REQUIRE(row.has_value());
+      CHECK(row->codeHash == Checksum256{});
+      auto atSetcode = f.hashAtSetcode(f.alice);
+      REQUIRE(atSetcode.has_value());
+      CHECK(*atSetcode == Checksum256{});
+      CHECK(f.hasCode(schema, "alice") == "false");
+   }
+   SECTION("a sub-account's own row, not its primary's")
+   {
+      auto alfreds = f.sub(f.alfred, 2);
+      auto alicias = f.sub(f.alicia, 3);
+      f.giveCode(alfreds);
+      f.giveCode(f.alicia);
+      REQUIRE(!f.codeRow(f.alfred).has_value());
+      REQUIRE(!f.codeRow(alicias).has_value());
+      CHECK(f.hasCode(schema, "alfred+2") == "true");
+      CHECK(f.hasCode(schema, "alfred") == "false");
+      CHECK(f.hasCode(schema, "alicia+3") == "false");
+      CHECK(f.hasCode(schema, "alicia") == "true");
+   }
+   SECTION("a list and a page, each account its own")
+   {
+      f.giveCode(f.alfred);
+      auto list =
+          f.same(schema, "query { getAccounts(accountNames: [\"alice\", \"nobody\", \"alfred\"]) "
+                         "{ accountNum hasCode } }");
+      CHECK(psio::to_ijson(at(list.packed, {"data", "getAccounts"})) ==
+            "[{\"accountNum\":\"alice\",\"hasCode\":false},null,"
+            "{\"accountNum\":\"alfred\",\"hasCode\":true}]");
+      auto page = f.same(schema, "query { accountsByPre(prefix: \"al\", first: 3) { edges { node "
+                                 "{ accountNum hasCode } } } }");
+      CHECK(psio::to_ijson(at(page.packed, {"data", "accountsByPre", "edges"})) ==
+            "[{\"node\":{\"accountNum\":\"alfred\",\"hasCode\":true}},"
+            "{\"node\":{\"accountNum\":\"alice\",\"hasCode\":false}},"
+            "{\"node\":{\"accountNum\":\"alicia\",\"hasCode\":false}}]");
    }
 }
 
