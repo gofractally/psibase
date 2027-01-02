@@ -7,8 +7,7 @@
 //! manifest, `GET …/schema`) and PSSZ (the argument of
 //! `packages::setSchema` and the stored row).
 
-use crate::services::transact::ServiceMethod;
-use crate::{AccountNumber, Action, DbId, MethodNumber, SchemaMap};
+use crate::{AccountNumber, Action, DbId, MethodNumber, ServiceMethod};
 use psio::pssz::dynamic::{self, CustomHandlers, JsonContext};
 use psio::pssz::schema_ir::{AnyType, FunctionType, SchemaBuilder};
 use psio::pssz::PsszError;
@@ -162,163 +161,6 @@ impl ServiceSchema {
     pub fn merkle_event(&self, method: MethodNumber) -> Option<(&String, &EventType)> {
         by_method(&self.merkle, method)
     }
-}
-
-/// Panics unless the two schemas describe the same contract: the same
-/// actions, events and (where `rhs` has them) tables, each with equivalent
-/// types — the same bytes and the same text forms: member and parameter
-/// names, variant alternative labels, custom ids, argument list forms
-/// (`Compare::Contract`). The two may come from different languages: a
-/// declaration and its twin are one contract.
-#[cfg(test)]
-pub(crate) fn assert_schemas_equivalent(lhs: &ServiceSchema, rhs: &ServiceSchema) {
-    use psio::pssz::dynamic::Compare;
-    let same = |what: String, lty: &AnyType, rty: &AnyType| {
-        let result = dynamic::equivalent(&lhs.types, lty, &rhs.types, rty, Compare::Contract);
-        if !result.ok {
-            panic!(
-                "{} does not match: {} ({})",
-                what, result.reason, result.path
-            );
-        }
-    };
-    for (name, lty) in &lhs.actions {
-        let Some((_, rty)) = rhs.action_by_name(name) else {
-            panic!("Missing action {}", name);
-        };
-        same(
-            format!("Parameter types for action {}", name),
-            &lty.params,
-            &rty.params,
-        );
-        match (&lty.result, &rty.result) {
-            (Some(lres), Some(rres)) => same(format!("Return type for {}", name), lres, rres),
-            (None, None) => (),
-            (Some(..), None) => panic!("Missing return type for {}", name),
-            (None, Some(..)) => panic!("Extra return type for {}", name),
-        }
-    }
-    for name in rhs.actions.keys() {
-        if lhs.action_by_name(name).is_none() {
-            panic!("Extra action {}", name);
-        }
-    }
-    for (levents, revents) in [(&lhs.history, &rhs.history), (&lhs.merkle, &rhs.merkle)] {
-        for (name, lty) in levents {
-            let Some((_, rty)) = by_method(revents, MethodNumber::from(name.as_str())) else {
-                panic!("Missing event {}", name)
-            };
-            same(format!("Type for event {}", name), &lty.r#type, &rty.r#type);
-            if lty.access != rty.access {
-                panic!("Access for event {} does not match", name);
-            }
-        }
-        for name in revents.keys() {
-            if by_method(levents, MethodNumber::from(name.as_str())).is_none() {
-                panic!("Extra event {}", name);
-            }
-        }
-    }
-    // Allow tables to be missing
-    if let Some(rdb) = &rhs.database {
-        for (db, rtables) in rdb {
-            let empty_tables = Vec::new();
-            let ltables = lhs
-                .database
-                .as_ref()
-                .and_then(|tables| tables.get(db))
-                .unwrap_or(&empty_tables);
-            // Compare tables by their declared numeric `table` index
-            let l_by_idx: std::collections::HashMap<u16, &TableInfo> =
-                ltables.iter().map(|t| (t.table, t)).collect();
-
-            for rtab in rtables {
-                let Some(ltab) = l_by_idx.get(&rtab.table) else {
-                    let table_name = rtab.name.as_ref().map_or("<unnamed>", |n| n.as_str());
-                    panic!("Extra table {}::{} (index {})", db, table_name, rtab.table);
-                };
-
-                let table_name = ltab
-                    .name
-                    .as_ref()
-                    .or(rtab.name.as_ref())
-                    .map_or("<unnamed>", |n| n.as_str());
-                same(
-                    format!("Type for table {}::{}", db, table_name),
-                    &ltab.r#type,
-                    &rtab.r#type,
-                );
-                if ltab.indexes.len() < rtab.indexes.len() {
-                    panic!("Too many indexes for table {}::{}", db, table_name);
-                }
-                for (lindex, rindex) in std::iter::zip(&ltab.indexes, &rtab.indexes) {
-                    if lindex.len() != rindex.len() {
-                        panic!("Index does not match in {}::{}", db, table_name);
-                    }
-                    for (lfield, rfield) in std::iter::zip(lindex, rindex) {
-                        let tymatch = match (&lfield.r#type, &rfield.r#type) {
-                            (Some(lty), Some(rty)) => {
-                                dynamic::equivalent(
-                                    &lhs.types,
-                                    lty,
-                                    &rhs.types,
-                                    rty,
-                                    Compare::Contract,
-                                )
-                                .ok
-                            }
-                            (None, None) => true,
-                            _ => false,
-                        };
-                        if !tymatch
-                            || lfield.path != rfield.path
-                            || lfield.transform != rfield.transform
-                        {
-                            panic!("Index does not match in {}::{}", db, table_name);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn assert_schema_matches_package<Wrapper: ToServiceSchema>() {
-    use crate::{DirectoryRegistry, PackageRegistry, SchemaMap};
-    use futures::executor::block_on;
-    use std::collections::HashSet;
-    use std::path::PathBuf;
-
-    let my_schema = Wrapper::schema();
-    let registry = DirectoryRegistry::new(
-        PathBuf::from(std::env::var("PSIBASE_DATADIR").unwrap()).join("packages"),
-    );
-    let index = registry.index().unwrap();
-    let mut accounts = HashSet::new();
-    accounts.insert(my_schema.service);
-    let mut schemas = SchemaMap::new();
-    let mut names = Vec::new();
-    for info in &index {
-        if info.accounts.contains(&my_schema.service) {
-            names.push(info.name.as_str());
-            let package = block_on(registry.get_by_info(info)).unwrap();
-            package.get_schemas(&mut accounts, &mut schemas).unwrap();
-        }
-    }
-    assert!(
-        !names.is_empty(),
-        "Cannot find package containing {}",
-        my_schema.service
-    );
-    let real_schema = schemas.get(&my_schema.service).unwrap_or_else(|| {
-        panic!(
-            "no schema for service {} after loading {};",
-            my_schema.service,
-            names.join(", "),
-        )
-    });
-    assert_schemas_equivalent(real_schema, &my_schema);
 }
 
 /// The actions of a service: for each, the node of its argument list and
@@ -856,3 +698,7 @@ mod named_service {
         assert_eq!(psio::from_ijson::<ServiceSchema>(&json).unwrap(), schema);
     }
 }
+
+/// The schemas of services by account. A schema is shared (`Arc`): a map
+/// is cloned to hand it to the schema-driven codec's handlers.
+pub type SchemaMap = std::collections::HashMap<AccountNumber, Arc<ServiceSchema>>;

@@ -80,3 +80,12 @@ impl std::fmt::Display for AccountName {
         Ok(())
     }
 }
+
+/// The account a code file is for.
+pub fn code_account(account: AccountNumber, sub: u8) -> AccountNumber {
+    if sub == 0 {
+        account
+    } else {
+        account.with_subaccount(Subaccount(sub))
+    }
+}

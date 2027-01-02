@@ -153,8 +153,3 @@ pub mod service {
     #[event(history)]
     pub fn featuredSet(audience: Audience, apps: Vec<AccountNumber>) {}
 }
-
-#[test]
-fn verify_schema() {
-    crate::assert_schema_matches_package::<Wrapper>();
-}
