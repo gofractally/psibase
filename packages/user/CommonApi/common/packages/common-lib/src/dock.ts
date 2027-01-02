@@ -170,10 +170,11 @@ export type DockEnrollCause = (typeof ENROLL_CAUSES)[number];
 /**
  * WHAT BECAME OF A NEW ACCOUNT'S ROUND (`dock.enrollment`). `none`: no round of this app is open in this tab.
  * `made`: a passkey, a vault and the keys exist for `name`, and the chain's record of the name does not hold the
- * keys yet. `active`: it holds them. `cancelled`: no vault was made; `cause` names why, for the app, and `words`
- * say it, for the person; said once, and `none` after it. `request`: the bytes this app gave `dock.enroll`.
- * `owner`, `active`: the new account's two PUBLIC keys, each as the chain holds a key (`SubjectPublicKeyInfo`
- * bytes). No other key reaches the app.
+ * keys yet. `active`: it holds them. `cancelled`: this round ended and gives the app no account to finish. In nearly
+ * every end no vault was made; the ends where one was are in DOCK-APPS.md, section 16; `cause` names why, for the
+ * app, and `words` say it, for the person; said once, and `none` after it. `request`: the bytes this app gave
+ * `dock.enroll`. `owner`, `active`: the new account's two PUBLIC keys, each as the chain holds a key
+ * (`SubjectPublicKeyInfo` bytes). No other key reaches the app.
  */
 export type DockEnrollment =
     | { state: "none" }
