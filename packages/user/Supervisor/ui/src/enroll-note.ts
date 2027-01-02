@@ -17,9 +17,10 @@
 //   the note     written by the frame, asked to begin (`leaveNote`); read and removed by the sign-in page, whatever
 //                lies there (`takeNote`); read by the frame when it is asked what became of a round that has no
 //                outcome, and removed by it where the note is still that round's (`noteUntaken`).
-//   the outcome  written by the sign-in page (`keepOutcome`; and `keepWords`, only on one that is kept); read by the
-//                frame (`outcomeOf`) and, only for whether one that says a vault was made is kept, by the sign-in
-//                page (`madeKept`); removed by the frame (`endOutcome`).
+//   the outcome  written by the sign-in page (`keepOutcome`; and `keepWords`, only on one that is kept) and, only to
+//                take the words off one it says them from, by the frame (`keepWords`); read by the frame (`outcomeOf`)
+//                and by the sign-in page (`outcomeOf`, at the step of a new account's first transaction; `madeKept`,
+//                only for whether one that says a vault was made is kept); removed by the frame (`endOutcome`).
 // ONE OF EACH IS KEPT: what a later round writes takes the place of an earlier round's, whichever tab began it.
 //
 // A BROWSER KEEPS A FRAMED ORIGIN'S STORAGE IN ONE OF THREE WAYS (signed-mark.ts). What becomes of a round in each:
@@ -40,8 +41,9 @@
 // Its outcome is the round's, under the round's word. THAT STEP WRITES NO KEY AND NO APP: on the outcome that is kept
 // as `made` for the round it sets `words` where the transaction was not applied and takes them off where it goes on
 // to the entry (`keepWords`, which writes nothing where no such outcome is kept); and it ends the round as
-// `cancelled` with one cause of its own (`other-keys`), which carries neither. A digest is no secret either, and the
-// words are the node's or this page's own of what failed.
+// `cancelled` with one cause of its own (`other-keys`), which carries neither. The frame says the words to the dock
+// once, and takes them off with that answer (host/enroll.ts). A digest is no secret either, and the words are the
+// node's or this page's own of what failed.
 import { hexToBytes } from "@noble/hashes/utils";
 
 import { KEY_LENGTHS, bytesExactly } from "../../../Vault/ui/src/keystore-wire";
@@ -208,11 +210,12 @@ const madeIn = (found: Record<string, unknown> | undefined): { app: string; owne
 };
 
 /**
- * THE WORDS' WRITER (the sign-in page, at the step of a new account's first transaction): `words` are set on the
- * outcome kept for this very word and name WHERE IT SAYS A VAULT WAS MADE, or taken off it where none are given. ITS
- * APP AND ITS TWO KEYS ARE WRITTEN BACK AS THE TEXT THAT LIES THERE: this writer is handed no key and no app, and
- * has none of its own to write. NOTHING IS WRITTEN WHERE NO SUCH OUTCOME IS KEPT: none at all, another round's,
- * another name's, one that says no vault was made, or one that is not whole (`madeIn`).
+ * THE WORDS' WRITER (the sign-in page, at the step of a new account's first transaction; and the frame, which gives
+ * none: it takes them off as it says them): `words` are set on the outcome kept for this very word and name WHERE IT
+ * SAYS A VAULT WAS MADE, or taken off it where none are given. ITS APP AND ITS TWO KEYS ARE WRITTEN BACK AS THE TEXT
+ * THAT LIES THERE: this writer is handed no key and no app, and has none of its own to write. NOTHING IS WRITTEN WHERE
+ * NO SUCH OUTCOME IS KEPT: none at all, another round's, another name's, one that says no vault was made, or one that
+ * is not whole (`madeIn`).
  */
 export const keepWords = (kept: Kept, word: string, name: string, words: string | undefined): void => {
     const found = read(kept, OUTCOME_KEY);
@@ -224,7 +227,7 @@ export const keepWords = (kept: Kept, word: string, name: string, words: string 
     }
 };
 
-/** THE OUTCOME'S READER (the frame, asked what became of a round): the outcome kept for this very word and name, or nothing. It stays. */
+/** THE OUTCOME'S READER (the frame, asked what became of a round or to begin a new account's first transaction; the sign-in page, at that transaction's step): the outcome kept for this very word and name, or nothing. It stays. */
 export const outcomeOf = (kept: Kept, word: string, name: string): EnrollOutcome<Uint8Array, string> | undefined => {
     const found = read(kept, OUTCOME_KEY);
     if (!found || found.word !== word || found.name !== name) return undefined;

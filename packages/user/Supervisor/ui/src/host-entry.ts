@@ -317,7 +317,7 @@ window.addEventListener("message", (event) => {
 });
 
 /**
- * One of the dock's three questions of an enrollment, answered with this frame's own hands (host/enroll.ts says what
+ * One of the dock's four questions of an enrollment, answered with this frame's own hands (host/enroll.ts says what
  * each is, and what it answers): this origin's storage, as this frame sees it; the sign-up service's `/status`, asked
  * with no token; and the auth service's record of the new name, asked as this browser's guest where it has a guest
  * session (guest-session.ts `guestBearerFor`: the session the sign-in page made for the new passkey). THE VAULT'S
@@ -352,11 +352,11 @@ const enrollAnswer = async (ask: unknown) => {
     });
 };
 
-// THE DOCK'S THREE QUESTIONS OF AN ENROLLMENT (host/enroll.ts), each with one port for its answer. Taken under the
+// THE DOCK'S FOUR QUESTIONS OF AN ENROLLMENT (host/enroll.ts), each with one port for its answer. Taken under the
 // conditions of the listener above, and from nobody else: this frame's parent, which is the top window, at the dock's
 // own origin on this network. Each is answered once on its port, and the port is closed: what could not be answered
 // is answered with nothing in it, which its asker reads as "could not be asked".
-const ENROLL_ASKS: ReadonlySet<unknown> = new Set(["dock/sign-up-app", "dock/enroll-begin", "dock/enrollment"]);
+const ENROLL_ASKS: ReadonlySet<unknown> = new Set(["dock/sign-up-app", "dock/enroll-begin", "dock/activate-begin", "dock/enrollment"]);
 window.addEventListener("message", (event) => {
     if (!ENROLL_ASKS.has(event.data?.type) || window.parent !== window.top || !accepted(event) || event.origin !== originOfApp(DOCK_APP) || event.ports.length !== 1) return;
     const [port] = event.ports;

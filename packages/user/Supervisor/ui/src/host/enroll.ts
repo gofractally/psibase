@@ -1,4 +1,4 @@
-// THE DOCK'S THREE QUESTIONS OF AN ENROLLMENT, answered by this origin's frame under the dock's page.
+// THE DOCK'S FOUR QUESTIONS OF AN ENROLLMENT, answered by this origin's frame under the dock's page.
 //
 // (../enroll-note.ts says what an enrollment is, and what crosses between this frame and this origin's sign-in
 // page.) The dock's top page is the only one that asks (../host-entry.ts: the conditions under which the frame
@@ -17,14 +17,33 @@
 //                                             of a vault that was made; it is in no answer to the dock, which has its
 //                                             own record of it.
 //                      -> { ok }                   whether it was left. Nothing else is done, and nothing is asked.
-//   dock/enrollment    { word, name }         WHAT BECAME OF THE ROUND, now:
-//                      -> { is: "made" | "active", owner, active }   a vault was made for the name; the new account's
-//                                                  two public keys, as bytes, from the outcome the sign-in page kept.
-//                                                  `active`: the chain's record of the name holds those two keys.
-//                      -> { is: "cancelled", cause }   no vault was made, and why. Said once where the sign-in page
-//                                                  kept an outcome: the outcome is ended with the answer.
+//   dock/activate-begin  { word, name, path, app, method, data }
+//                                             THE NEW ACCOUNT'S FIRST TRANSACTION BEGINS (../sign-in/activate-round.ts):
+//                                             a note is left for the sign-in page, with THE DIGEST OF WHAT THE APP
+//                                             ASKED TO HAVE SENT (../activation-digest.ts): `app`, the app's own
+//                                             service; `method`, its action; `data`, that action's packed arguments,
+//                                             as bytes. ONLY WHERE THE OUTCOME KEPT FOR THE WORD AND THE NAME SAYS A
+//                                             VAULT WAS MADE FOR THAT VERY APP: the sign-in page has a transaction
+//                                             signed only for a note it takes, so a note is left for no other app
+//                                             than the one the round was begun for, and for no round that made no
+//                                             vault.
+//                      -> { ok }                   whether it was left. Nothing else is done, and nothing is asked.
+//   dock/enrollment    { word, name, begun? } WHAT BECAME OF THE ROUND, now. `begun`: the dock's word that the first
+//                                             transaction was begun for the round (`true`; anything else: it was not).
+//                      -> { is: "made", owner, active }   a vault was made for the name; the new account's two public
+//                                                  keys, as bytes, from the outcome the sign-in page kept. THE CHAIN
+//                                                  IS NOT READ for a round whose first transaction was not begun.
+//                      -> { is: "made", owner, active, words }   and its first transaction was not applied: `words`
+//                                                  is what that was said in (the sign-in page set them on the
+//                                                  outcome). SAID ONCE: they are taken off it with the answer.
+//                      -> { is: "sent" | "active", owner, active }   the first transaction was begun, and the chain's
+//                                                  record of the name was read, now. `active`: it holds those two
+//                                                  keys, each the first of its kind. `sent`: it does not.
+//                      -> { is: "cancelled", cause }   no vault was made, and why; or the sign-in page ended the round
+//                                                  (`other-keys`). Said once where the sign-in page kept an outcome:
+//                                                  the outcome is ended with the answer.
 //                      -> { is: "not-read" }       the chain could not be asked (or the question names no round). A
-//                                                  read that failed is never "made".
+//                                                  read that failed is never "sent", and never "active".
 // THE VAULT'S FRAME IS ASKED NOTHING FOR ANY OF THEM: what this frame says of a round it says from this origin's
 // storage and from the chain's record of the name.
 //
@@ -46,7 +65,8 @@
 // note, shows the same two.
 import { appNamePattern, isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import type { AuthRecord, RecordKey } from "../../../../Vault/ui/src/auth-record";
-import { type EnrollCause, type Kept, endOutcome, isWord, leaveNote, noteUntaken, outcomeOf } from "../enroll-note";
+import { activationDigest } from "../activation-digest";
+import { type EnrollCause, type Kept, endOutcome, isWord, keepWords, leaveNote, noteUntaken, outcomeOf } from "../enroll-note";
 import type { StatusAnswer } from "../sign-in/new-here";
 
 /** What the frame answers with: this origin's storage as this frame sees it, its clock, and the two it asks. */
@@ -70,7 +90,8 @@ export type BeginSaid = { ok: boolean };
 export type EnrollmentSaid =
     | { is: "not-read" }
     | { is: "cancelled"; cause: EnrollCause | "kept-apart" }
-    | { is: "made" | "active"; owner: Uint8Array; active: Uint8Array };
+    | { is: "made"; owner: Uint8Array; active: Uint8Array; words?: string }
+    | { is: "sent" | "active"; owner: Uint8Array; active: Uint8Array };
 
 /** The longest path of the dock a round goes back to. */
 const MOST_PATH = 1024;
@@ -104,6 +125,23 @@ const begin = (doors: EnrollDoors, said: { word?: unknown; name?: unknown; path?
     return { ok: leaveNote(doors.kept, { word, name, path, app }, doors.now()) };
 };
 
+/**
+ * THE NEW ACCOUNT'S FIRST TRANSACTION BEGINS: the note, with the digest of the app's service, its action and that
+ * action's arguments, for a word, a name, a path and an app that are each what they are to be, an action that is text
+ * and arguments that are bytes. (Whether the text names an action is the sender's to say, by the format library's
+ * rule: ../sign-in/activation-tx.ts.) THE NOTE IS LEFT ONLY WHERE THE OUTCOME KEPT FOR THE WORD AND THE NAME SAYS A
+ * VAULT WAS MADE FOR THIS VERY APP (../enroll-note.ts `outcomeOf`: the app the enrollment's round was begun for).
+ * With no outcome, another round's, another name's, another app's, or one that says no vault was made: nothing is
+ * left, and the answer is that of a begin that left nothing.
+ */
+const activateBegin = (doors: EnrollDoors, said: { word?: unknown; name?: unknown; path?: unknown; app?: unknown; method?: unknown; data?: unknown }): BeginSaid => {
+    const { word, name, path, app, method, data } = said;
+    if (!isWord(word) || !isName(name) || !isPath(path) || !isAppName(app) || typeof method !== "string" || !(data instanceof Uint8Array)) return { ok: false };
+    const outcome = outcomeOf(doors.kept, word, name);
+    if (outcome?.is !== "made" || outcome.app !== app) return { ok: false };
+    return { ok: leaveNote(doors.kept, { word, name, path, app, digest: activationDigest({ app, method, data }) }, doors.now()) };
+};
+
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
 /** Whether the record holds `key` as the first of its kind: the key a new account is made with. */
 const holds = (held: RecordKey, key: Uint8Array): boolean => held.seq === 0n && same(held.key, key);
@@ -111,11 +149,15 @@ const holds = (held: RecordKey, key: Uint8Array): boolean => held.seq === 0n && 
 /**
  * WHAT BECAME OF THE ROUND. WHERE A VAULT WAS MADE, THE NEW ACCOUNT'S TWO PUBLIC KEYS ARE THE OUTCOME'S OWN: the
  * sign-in page kept them with it, as the vault's frame in that page described them, and the reader hands them on
- * only as two whole keys (../enroll-note.ts `outcomeOf`). Nothing else gives this frame a key. The chain is asked
- * for the name's record each time; an outcome that says a vault was made is ended by nothing here, and is answered
- * as often as it is asked.
+ * only as two whole keys (../enroll-note.ts `outcomeOf`). Nothing else gives this frame a key. An outcome that says a
+ * vault was made is ended by nothing here, and is answered as often as it is asked.
+ *
+ * THE CHAIN IS ASKED FOR THE NAME'S RECORD ONLY FOR A ROUND WHOSE FIRST TRANSACTION WAS BEGUN (`begun`, the dock's
+ * word), and then each time it is asked. Before that the answer is `made`, from the outcome alone, and the chain is
+ * asked nothing. AND NOT WHERE THE OUTCOME CARRIES WORDS: the sign-in page set them because the transaction was not
+ * applied. They are answered with `made`, and taken off the outcome with the answer, so that they are said once.
  */
-const enrollment = async (doors: EnrollDoors, said: { word?: unknown; name?: unknown }): Promise<EnrollmentSaid> => {
+const enrollment = async (doors: EnrollDoors, said: { word?: unknown; name?: unknown; begun?: unknown }): Promise<EnrollmentSaid> => {
     const { word, name } = said;
     if (!isWord(word) || !isName(name)) return { is: "not-read" };
     const outcome = outcomeOf(doors.kept, word, name);
@@ -130,19 +172,26 @@ const enrollment = async (doors: EnrollDoors, said: { word?: unknown; name?: unk
         endOutcome(doors.kept, word);
         return { is: "cancelled", cause: outcome.cause };
     }
+    const keys = { owner: outcome.owner, active: outcome.active };
+    if (outcome.words !== undefined) {
+        keepWords(doors.kept, word, name, undefined);
+        return { is: "made", ...keys, words: outcome.words };
+    }
+    if (said.begun !== true) return { is: "made", ...keys };
     try {
         const record = await doors.record(name);
-        return { is: record !== null && holds(record.owner, outcome.owner) && holds(record.active, outcome.active) ? "active" : "made", owner: outcome.owner, active: outcome.active };
+        return { is: record !== null && holds(record.owner, outcome.owner) && holds(record.active, outcome.active) ? "active" : "sent", ...keys };
     } catch {
         return { is: "not-read" };
     }
 };
 
-/** One of the dock's three questions, answered. (What is none of the three is answered nothing.) */
+/** One of the dock's four questions, answered. (What is none of the four is answered nothing.) */
 export const answerEnroll = async (ask: unknown, doors: EnrollDoors): Promise<SignUpAppSaid | BeginSaid | EnrollmentSaid | undefined> => {
-    const asked = (typeof ask === "object" && ask !== null ? ask : {}) as { type?: unknown; word?: unknown; name?: unknown; path?: unknown; app?: unknown };
+    const asked = (typeof ask === "object" && ask !== null ? ask : {}) as { type?: unknown; word?: unknown; name?: unknown; path?: unknown; app?: unknown; method?: unknown; data?: unknown; begun?: unknown };
     if (asked.type === "dock/sign-up-app") return signUpAppOf(await doors.status());
     if (asked.type === "dock/enroll-begin") return begin(doors, asked);
+    if (asked.type === "dock/activate-begin") return activateBegin(doors, asked);
     if (asked.type === "dock/enrollment") return enrollment(doors, asked);
     return undefined;
 };

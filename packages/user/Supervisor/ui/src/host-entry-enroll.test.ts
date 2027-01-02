@@ -1,4 +1,4 @@
-// THE HOST-ONLY FRAME HEARS THE DOCK'S THREE QUESTIONS OF AN ENROLLMENT (host-entry.ts), FROM THE REAL FILE: who is
+// THE HOST-ONLY FRAME HEARS THE DOCK'S FOUR QUESTIONS OF AN ENROLLMENT (host-entry.ts), FROM THE REAL FILE: who is
 // answered at all (the dock's top page, with one port, and nobody else), and what the frame asks with its own hands
 // for an answer: the sign-up service's `/status` with no token, and the auth service's record as this browser's
 // guest. THE VAULT'S FRAME IS ASKED NOTHING, which is held here by the stand-in for it: every request to it is
@@ -10,7 +10,8 @@ import { resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { recordRequest } from "../../../Vault/ui/src/auth-record";
-import { type EnrollOutcome, keepOutcome, outcomeOf, takeNote } from "./enroll-note";
+import { activationDigest } from "./activation-digest";
+import { type EnrollOutcome, keepOutcome, outcomeOf, takeActivationNote, takeNote } from "./enroll-note";
 import { enrollStep } from "./sign-in/enroll-round";
 import type { Unlocked } from "./sign-in/passkey";
 
@@ -139,6 +140,17 @@ describe("what the frame asks with its own hands", () => {
         expect(window.localStorage.length).toBe(0);
     });
 
+    it("dock/activate-begin, for a round whose outcome in this origin's storage says a vault was made for the app: the note is left in that storage, where the sign-in page's step of a first transaction takes it, with the digest of the app, the action and its arguments as they crossed the port; the node and the vault are asked nothing", async () => {
+        const data = new Uint8Array(16).fill(0x5a);
+        keepOutcome(window.localStorage, MADE);
+        expect(await answered({ type: "dock/activate-begin", word: WORD, name: "alice", path: "/@shop/new", app: "shop", method: "confirm", data })).toEqual({ ok: true });
+        expect([takeActivationNote(window.localStorage, Date.now()), asked, stood.request.mock.calls]).toEqual([
+            { word: WORD, name: "alice", path: "/@shop/new", app: "shop", digest: activationDigest({ app: "shop", method: "confirm", data }) },
+            [],
+            [],
+        ]);
+    });
+
     it("dock/enrollment, the sign-in page kept an outcome that says no vault was made: handed out with its cause, ONCE; the vault's frame and the chain are asked nothing", async () => {
         keepOutcome(window.localStorage, { word: WORD, name: "alice", is: "cancelled", cause: "held" });
         expect(await answered({ type: "dock/enrollment", word: WORD, name: "alice" })).toEqual({ is: "cancelled", cause: "held" });
@@ -162,11 +174,20 @@ describe("what the frame asks with its own hands", () => {
         ]);
     });
 
-    it("dock/enrollment, a vault was made: the two keys are the outcome's own and cross the port as bytes, AND NOTHING ELSE OF THE OUTCOME CROSSES (the app it names is not said to the dock); the auth service is asked for the name's record AS THIS BROWSER'S GUEST, now; AND THE VAULT'S FRAME IS ASKED NOTHING", async () => {
+    it("dock/enrollment, a vault was made, and the dock does not say that the first transaction was begun: the two keys are the outcome's own and cross the port as bytes, AND NOTHING ELSE OF THE OUTCOME CROSSES (the app it names is not said to the dock); THE NODE AND THE VAULT'S FRAME ARE ASKED NOTHING, also where this browser holds a guest session", async () => {
         guestHere();
         keepOutcome(window.localStorage, MADE);
         const said = (await answered({ type: "dock/enrollment", word: WORD, name: "alice" })) as { is: string; owner: unknown; active: unknown };
         expect({ is: said.is, owner: said.owner instanceof Uint8Array && hexOf(said.owner), active: said.active instanceof Uint8Array && hexOf(said.active) }).toEqual({ is: "made", owner: hexOf(OWNER), active: hexOf(ACTIVE) });
+        expect(Object.keys(said).sort()).toEqual(["active", "is", "owner"]);
+        expect([stood.request.mock.calls, asked]).toEqual([[], []]);
+    });
+
+    it("dock/enrollment, a vault was made, and the dock says that the first transaction was begun: the auth service is asked for the name's record AS THIS BROWSER'S GUEST, now, and it holds none: sent, with the two keys as bytes and nothing else; AND THE VAULT'S FRAME IS ASKED NOTHING", async () => {
+        guestHere();
+        keepOutcome(window.localStorage, MADE);
+        const said = (await answered({ type: "dock/enrollment", word: WORD, name: "alice", begun: true })) as { is: string; owner: unknown; active: unknown };
+        expect({ is: said.is, owner: said.owner instanceof Uint8Array && hexOf(said.owner), active: said.active instanceof Uint8Array && hexOf(said.active) }).toEqual({ is: "sent", owner: hexOf(OWNER), active: hexOf(ACTIVE) });
         expect(Object.keys(said).sort()).toEqual(["active", "is", "owner"]);
         expect(stood.request.mock.calls).toEqual([]);
         expect(asked).toEqual([["auth-sig /pql", "POST", { "Content-Type": "application/x-pql", Authorization: "Bearer a-token" }, hexOf(recordRequest("alice")), "no-store"]]);
@@ -188,21 +209,21 @@ describe("what the frame asks with its own hands", () => {
         expect(stood.request.mock.calls).toEqual([]);
     });
 
-    it("dock/enrollment, a vault was made, and this browser holds no guest session: the record is asked with no token (a node that asks who reads refuses it, which is \"not read\")", async () => {
+    it("dock/enrollment, a vault was made, the first transaction was begun, and this browser holds no guest session: the record is asked with no token (a node that asks who reads refuses it, which is \"not read\")", async () => {
         keepOutcome(window.localStorage, MADE);
         recordSaid = { status: 401, body: new TextEncoder().encode("sign-in required") };
-        expect(await answered({ type: "dock/enrollment", word: WORD, name: "alice" })).toEqual({ is: "not-read" });
+        expect(await answered({ type: "dock/enrollment", word: WORD, name: "alice", begun: true })).toEqual({ is: "not-read" });
         expect(asked).toEqual([["auth-sig /pql", "POST", { "Content-Type": "application/x-pql" }, hexOf(recordRequest("alice")), "no-store"]]);
     });
 
     it.each([
-        ["the chain holds another record of the name (the service's own answer for an account with keys)", () => ({ status: 200, body: answerFor("alice") }), "made"],
+        ["the chain holds another record of the name (the service's own answer for an account with keys)", () => ({ status: 200, body: answerFor("alice") }), "sent"],
         ["the service's answer is cut short", () => ({ status: 200, body: answerFor("alice").subarray(0, 40) }), "not-read"],
         ["the node fails", () => ({ status: 503, body: answerFor("nobody") }), "not-read"],
-    ])("dock/enrollment, a vault was made, and %s: read by the pages' one reader of the record, a failed read is never \"made\"", async (_what, says, is) => {
+    ])("dock/enrollment, a vault was made, the first transaction was begun, and %s: read by the pages' one reader of the record, a failed read is never \"sent\"", async (_what, says, is) => {
         keepOutcome(window.localStorage, MADE);
         recordSaid = says();
-        expect(((await answered({ type: "dock/enrollment", word: WORD, name: "alice" })) as { is: string }).is).toBe(is);
+        expect(((await answered({ type: "dock/enrollment", word: WORD, name: "alice", begun: true })) as { is: string }).is).toBe(is);
     });
 
     it("WHAT THE FRAME COULD NOT ANSWER (its asking of the node throws where it is made): answered with nothing in it, and the port is closed", async () => {
