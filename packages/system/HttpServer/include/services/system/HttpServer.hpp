@@ -288,7 +288,8 @@ namespace SystemService
       /// app's page in a frame. The subdomain of an app that says it
       /// does is served to a tab as it is to a frame. A client that does
       /// not say it loads a tab's document (`Sec-Fetch-Dest: document`)
-      /// is served at the app's own address either way.
+      /// is served at the app's own address either way. The whole rule:
+      /// [HTTP requests](../specifications/app-architecture/http-requests.md#own-address-redirect).
       ///
       /// An app says it for itself, in a row of its own: whether the app
       /// is public (`setPublic`) is another question. A sub-account,

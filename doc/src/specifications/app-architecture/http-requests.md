@@ -5,6 +5,7 @@ flowchart TD
    200[200 OK]
    404[404 Not Found]
    307[307 Temporary Redirect, not cached]
+   303[303 See Other, not cached]
 
    A[HTTP Request]
    B[psinode]
@@ -22,7 +23,9 @@ flowchart TD
    SR -->|yes| sibRedir[redirect to sibling subdomain] --> 307
    SR -->|no| G{{target begins with '/common/'?}}
    G -->|yes| common['common-api' service's serveSys action] --> serveSys
-   G -->|no| J{{Has registered server?}}
+   G -->|no| OA{{a browser tab's document, at an app that declared no page at its own address?}}
+   OA -->|yes| dockRedir["redirect to the same place in the front page app"] --> 303
+   OA -->|no| J{{Has registered server?}}
    J -->|yes| L[registered server's serveSys action] --> serveSys
    J -->|no| sites
    serveSys -->|yes| 200
@@ -40,6 +43,48 @@ Each subdomain can have a query service which provides a `serveSys` action. The 
 ## Redirects
 
 The root host (no subdomain) redirects to the network's front page: the dock, at the `home` subdomain, unless the network chose another app with [SystemService::HttpServer::setFrontPage]. (The base system has no other front page.) If a subdomain owner configured [SystemService::HttpServer::setRedirect], all requests to that subdomain, `/common/` paths included, are redirected to the destination subdomain (path and query preserved). Both redirects are temporary (307) and sent with `Cache-Control: no-store`: either can be changed, and the next request sees the change.
+
+## Own-address redirect
+
+An app's page is shown inside the front page app: the dock, `home`, unless the network chose another app with [SystemService::HttpServer::setFrontPage]. The dock shows each app's page in a frame, and its address for a place in an app is `/@<app>/<path>`. So a person who opens an app's own address in a browser tab (a typed address, a bookmark, a link from another site) is sent to the same place in the dock: a request for `<app>.<root>/<path>` is answered with a redirect to `<front page app>.<root>/@<app>/<path>`, with the path and the query as they came. The redirect is `303 See Other`, sent with `Cache-Control: no-store`.
+
+What is redirected is exactly this: a `GET` whose `Sec-Fetch-Dest` header is `document`, which is what a browser sends for the page at the top of a tab. Every other request is served at the app's own address as before: the document of a frame (`Sec-Fetch-Dest: iframe`, which is how the dock loads the app's page), a script's `fetch`, a picture, a `POST`, a `HEAD`, and any client that sends no `Sec-Fetch-Dest` header at all, such as a command-line client or a fetcher that reads a link's page to show a preview of it.
+
+Never redirected:
+
+- the front page app's own host, so a tab that was sent there stays there;
+- the supervisor's host and the vault's host, whose pages are shown at the top of a tab;
+- a host whose label begins with `x-`: a node's own services, `x-admin` for one;
+- a target under `/common/`: the platform's routes on every host, among them the entering page of a sign-in (`/common/enter`), which is a tab's document on the app's own host;
+- a target under `/proxy/`, which stays refused to a tab;
+- an app that declared that it offers a page at its own address.
+
+An app declares by sending [SystemService::HttpServer::setOwnAddress] with `true` from its own account, and takes the declaration back with `false`. [SystemService::HttpServer::hasOwnAddress] reads it. A package says it in its install step (`postinstall.json`), as the documentation site does:
+
+```json
+[
+    {
+        "sender": "docs",
+        "service": "http",
+        "method": "setOwnAddress",
+        "data": { "ownAddress": true }
+    }
+]
+```
+
+The declaration is a row of its own. It is not [SystemService::HttpServer::setPublic], which says that an app answers whoever comes and pays for it: a public app that did not declare is still sent into the dock.
+
+The rule stands after the refusal of a frozen account, after a subdomain's own redirect (`setRedirect`) and after the refusals under `/proxy/`, and before the sign-in check. On a node where visitors must sign in, a signed-out tab at an app's own address is therefore sent into the dock first. The last step of a sign-in on an app's host loads the page the visitor came for on that host, and that load is redirected into the dock once.
+
+What else holds:
+
+- The redirect's host is the front page app's subdomain of the request's own root host, and nothing else. The only part of the address that comes from the request is its target, and a target that is not a plain local path (it begins with one `/`, holds no backslash and no control character, and is at most 2048 characters long) is refused with `400` and never redirected. A request whose `Host` header names a port that is not a number is not redirected either: it is served as before.
+- An address whose label names no account is redirected like any other, and the dock says that there is no such app. (A long name that is nobody's account is taken for the bare root host, as before, and goes to the front page.)
+- Every answer to a `GET` at a host and target that the rule can redirect carries `Vary: Sec-Fetch-Dest`, the `200` too. Without it a browser could show a document it kept for the dock's frame at the top of a tab, with no request. An answer that a service sends by itself instead of returning it (`sendReply`, at once or after it put the answer off) is not given the header.
+- The dock can draw an app's page only where the page's own policy lets the dock's host frame it (`frame-ancestors`). The policy a site has by default names the site's own host alone. An app, or an account's site, that keeps that policy and is to be read in a tab declares a page at its own address.
+- A host that a node's operator put behind `x-proxy` is answered by the server behind the proxy and does not reach this service: such an app is not redirected.
+
+**The redirect is for people. It is no safety boundary.** A client that leaves `Sec-Fetch-Dest` out, or sends another value, is given the app's page at its own address, and the page runs there. What a page at an app's own address cannot do is send a transaction, and that is held by another rule, which the http service applies to every request wherever its page was loaded: [browser transaction submission](client-plugins/browser-status.md#browser-transaction-submission).
 
 ## Common
 

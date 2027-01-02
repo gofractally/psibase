@@ -47,6 +47,13 @@ console, which can bootstrap the dock. Native clients with no browser
 context can submit directly. The origin check is a browser policy.
 Transact still checks authority and proofs for every client.
 
+A browser tab that opens an app's own address is sent into the dock
+([own-address redirect](../http-requests.md#own-address-redirect)). That
+redirect is for people and is no part of this boundary: a client that
+does not say it loads a tab's document is served the app's page at its
+own address, and an app can declare a page there. The rule above is what
+holds for a page at an app's own address, however it was loaded.
+
 Run `python3 -I tools/check-browser-submissions.py` with optional standalone
 Git checkout paths to flag literal routes and use of the old RPC helper.
 Review any hits in native tools and test observers. For an isolated node

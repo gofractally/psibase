@@ -32,7 +32,9 @@ a page, on purpose (FORMAT.md, "What a file is served as"). The chain above was 
 again, in that order), and `demo` made its site public (`setPublic(true)` on
 the `http` service), so its website opens for a visitor who is not signed
 in. Another account's site is seen by signed-in visitors only, until it does
-the same.
+the same. A browser tab that opens the website address is sent into the dock
+unless the account also said that it offers a page at its own address
+(`setOwnAddress(true)` on the `http` service; SITES.md, "Where a tab lands").
 
 ## Fuel
 
