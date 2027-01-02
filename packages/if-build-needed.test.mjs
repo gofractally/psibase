@@ -629,7 +629,9 @@ test('the admin page\'s build line builds its crate from the lock file in the tr
     // Each step of the line that starts cargo, with the folder it is started in (the line moves by `cd`).
     let folder = page;
     const cargo = [];
-    for (const step of (command ?? '').split('&&').map((part) => part.trim())) {
+    const throughTheWrapper = /^\S*\/tools\/without-machine-paths\.sh \S+ /;
+    for (const part of (command ?? '').split('&&').map((part) => part.trim())) {
+        const step = part.replace(throughTheWrapper, '');
         if (step.startsWith('cd ')) folder = path.resolve(folder, step.slice(3).trim());
         else if (/^cargo\b/.test(step)) cargo.push({ step, folder });
     }
