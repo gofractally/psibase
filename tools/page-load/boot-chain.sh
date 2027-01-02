@@ -28,6 +28,13 @@
 # A set without AuthAny (ProdDefault, PrivDefault) needs it: without a key
 # the boot puts `prod` on auth-any.
 #
+# BOOT_SIGNUP says whether this script opens sign-up itself. `open` (the
+# default): as said above. `closed`: tools/signup/open-signup.sh is not run, so
+# the sign-up service stays as the set installed it, with no configuration, no
+# account made for it and nothing paid to it. That is for a chain whose own
+# set-up opens sign-up in its own way. Any other value is refused before
+# anything is written.
+#
 # A chain with BOOT_KEY ALWAYS HAS A BLOCK-SIGNING KEY TOO, and there is no
 # way to ask for one without: a key of its own is made for the run in
 # <chain-dir>/block.key (readable by its owner only; it goes when the chain
@@ -71,6 +78,11 @@ HOST=${PSIBASE_HOST:-psibase.localhost}
 # There is no flag to go on regardless: every booted chain gets a new name,
 # and removing an old directory is the caller's own act.
 refuse() { echo "boot-chain.sh: $1" >&2; exit 3; }
+SIGNUP=${BOOT_SIGNUP:-open}
+case "$SIGNUP" in
+    open|closed) ;;
+    *) refuse "BOOT_SIGNUP is \`open\` (the default) or \`closed\`, not \`$SIGNUP\`" ;;
+esac
 if [ -e "$DIR" ] && { [ ! -d "$DIR" ] || [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; }; then
     refuse "chain directory $DIR exists: choose a new name (every booted chain gets a new one) or remove it yourself"
 fi
@@ -238,9 +250,13 @@ R="--resolve x-signup.$HOST:$PORT:127.0.0.1"
 # does not open sign-up: signup-open.log says so in the script's words.
 # THE DEVELOPMENT PROVIDER IS ASKED FOR HERE, in so many words: the script
 # that opens sign-up switches it on for no other reason.)
-bash "$HERE/../signup/open-signup.sh" --from prod --dev-provider \
-    "$DIR/socket" "$HOST" "$PWD/rust/release/psibase" -a "http://$HOST/" --proxy "unix:$DIR/socket" ${SIGN[@]+"${SIGN[@]}"} \
-    > "$DIR/signup-open.log" 2>&1 || { echo "opening sign-up failed; see $DIR/signup-open.log" >&2; }
+if [ "$SIGNUP" = open ]; then
+    bash "$HERE/../signup/open-signup.sh" --from prod --dev-provider \
+        "$DIR/socket" "$HOST" "$PWD/rust/release/psibase" -a "http://$HOST/" --proxy "unix:$DIR/socket" ${SIGN[@]+"${SIGN[@]}"} \
+        > "$DIR/signup-open.log" 2>&1 || { echo "opening sign-up failed; see $DIR/signup-open.log" >&2; }
+else
+    echo "sign-up: left closed (BOOT_SIGNUP=closed): tools/signup/open-signup.sh was not run"
+fi
 A -X PUT "http://x-http.$HOST/identity_gate" -H "Content-Type: application/json" \
     -d '{"required":true}' -o /dev/null -w "identity gate: %{http_code}\n"
 # (Anyone may ask this one: it is asked as a visitor would, through the port.)
