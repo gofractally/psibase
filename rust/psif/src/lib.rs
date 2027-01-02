@@ -93,10 +93,13 @@ impl Command {
 pub enum Output {
     /// Bytes for the file named.
     File { name: String, bytes: Vec<u8> },
-    /// Files for the directory named, each by its name in it.
+    /// Files for the directory named, each by its name in it; and the
+    /// names of the parts the module does not carry, of which the directory
+    /// is to hold no file.
     Directory {
         directory: String,
         files: Vec<(&'static str, Vec<u8>)>,
+        absent: Vec<&'static str>,
     },
     /// Text for standard output.
     Text(String),
@@ -251,14 +254,17 @@ pub fn run(command: &Command, input: &[u8]) -> Result<Output, String> {
         Command::ExtractAll { directory, .. } => {
             ModuleInterface::from_module(input).map_err(in_module(file))?;
             let mut files = Vec::new();
+            let mut absent = Vec::new();
             for section in ModuleInterface::SECTIONS {
-                let contents =
-                    ModuleInterface::section_of(input, section).map_err(in_module(file))?;
-                files.extend(contents.map(|contents| (section, contents.to_vec())));
+                match ModuleInterface::section_of(input, section).map_err(in_module(file))? {
+                    Some(contents) => files.push((section, contents.to_vec())),
+                    None => absent.push(section),
+                }
             }
             Ok(Output::Directory {
                 directory: directory.clone(),
                 files,
+                absent,
             })
         }
         Command::Show { .. } => Ok(Output::Text(line(if is_module(input) {

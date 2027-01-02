@@ -126,18 +126,28 @@ fn extract(module: &[u8], part: Part, out: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-fn extract_all(module: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+type Files = Vec<(&'static str, Vec<u8>)>;
+
+fn extract_all_and_absent(module: &[u8]) -> Result<(Files, Vec<&'static str>), String> {
     let command = Command::ExtractAll {
         module: "m.wasm".to_string(),
         directory: "parts/".to_string(),
     };
     match run(&command, module)? {
-        Output::Directory { directory, files } => {
+        Output::Directory {
+            directory,
+            files,
+            absent,
+        } => {
             assert_eq!(directory, "parts/");
-            Ok(files)
+            Ok((files, absent))
         }
         other => panic!("{other:?} where a directory was asked for"),
     }
+}
+
+fn extract_all(module: &[u8]) -> Result<Files, String> {
+    extract_all_and_absent(module).map(|(files, _)| files)
 }
 
 fn show(name: &str, file: &[u8]) -> Result<String, String> {
@@ -199,7 +209,111 @@ fn a_directory_takes_every_part_the_module_has() {
     ]);
     assert_eq!(
         extract_all(&two).unwrap(),
-        [("service.psif", parts.service), ("query.pqls", parts.query)]
+        [
+            ("service.psif", parts.service.clone()),
+            ("query.pqls", parts.query)
+        ]
+    );
+
+    let absent = |module: &[u8]| extract_all_and_absent(module).unwrap().1;
+    assert_eq!(absent(&whole_module()), [""; 0]);
+    assert_eq!(absent(&two), ["table.psif"]);
+    assert_eq!(
+        absent(&module(&[custom("service.psif", &parts.service)])),
+        ["table.psif", "query.pqls"]
+    );
+}
+
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    const FILES: [&'static str; 6] = [
+        "whole.wasm",
+        "service-alone.wasm",
+        "parts/service.psif",
+        "parts/table.psif",
+        "parts/query.pqls",
+        "parts/of-another-tool",
+    ];
+
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("psif-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        Scratch(dir)
+    }
+
+    fn file(&self, name: &str) -> String {
+        assert!(Self::FILES.contains(&name));
+        self.0.join(name).to_str().unwrap().to_string()
+    }
+
+    fn parts(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.0.join("parts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for name in Self::FILES {
+            let _ = std::fs::remove_file(self.0.join(name));
+        }
+        let _ = std::fs::remove_dir(self.0.join("parts"));
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+#[test]
+fn a_directory_is_left_with_the_parts_of_the_module_last_taken_alone() {
+    let scratch = Scratch::new();
+    let parts = sections();
+    let alone = Psif::Service(service(false)).to_section();
+    std::fs::write(scratch.file("whole.wasm"), whole_module()).unwrap();
+    std::fs::write(
+        scratch.file("service-alone.wasm"),
+        module(&[custom("service.psif", &alone)]),
+    )
+    .unwrap();
+    let directory = format!("{}/", scratch.0.join("parts").to_str().unwrap());
+    let extract = |module: &str| {
+        let ended = std::process::Command::new(env!("CARGO_BIN_EXE_psif"))
+            .args(["extract", &scratch.file(module), "-o", &directory])
+            .output()
+            .unwrap();
+        assert!(ended.status.success(), "{ended:?}");
+    };
+
+    extract("whole.wasm");
+    assert_eq!(
+        scratch.parts(),
+        ["query.pqls", "service.psif", "table.psif"]
+    );
+    assert_eq!(
+        std::fs::read(scratch.file("parts/service.psif")).unwrap(),
+        parts.service
+    );
+    std::fs::write(scratch.file("parts/of-another-tool"), b"kept").unwrap();
+
+    extract("service-alone.wasm");
+    assert_eq!(scratch.parts(), ["of-another-tool", "service.psif"]);
+    assert_eq!(
+        std::fs::read(scratch.file("parts/service.psif")).unwrap(),
+        alone
+    );
+
+    extract("whole.wasm");
+    assert_eq!(
+        scratch.parts(),
+        [
+            "of-another-tool",
+            "query.pqls",
+            "service.psif",
+            "table.psif"
+        ]
     );
 }
 

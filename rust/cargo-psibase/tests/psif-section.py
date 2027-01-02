@@ -18,8 +18,9 @@ library has not changed, and this run is to read what this CARGO_PSIBASE makes.
     segment's zeros out, so a copy in memory is not one run of bytes in the
     file);
   - `PSIF extract` gives each section's contents (-o x.psif, --table -o
-    x.psif, --query -o x.pqls, and all of them with -o directory/), and says
-    of a part the module does not have that it carries none;
+    x.psif, --query -o x.pqls, and all of them with -o directory/, which it
+    leaves with no file of a part the module does not have), and says of a
+    part the module does not have that it carries none;
   - `PSIF extract -o x.json` of a part and `PSIF show` of the part's file
     give the same text, and `PSIF show` of the module is the one object of
     those texts;
@@ -37,6 +38,10 @@ CARGO_PSIBASE that placed none left it, beside everything else its build left:
 the next build must make it again, the same bytes as before. And once more,
 for a build whose tester is not there: it must fail and leave neither the
 module nor any of the files a build writes beside it.
+
+Where the rows accounts and cpu-limit are both built, the first, which has
+tables, and then the second, which has none, are taken into one directory
+with `PSIF extract -o directory/`: it must hold the second's parts alone.
 
 Then one line for each module (its size, each section's size) and the count
 of modules that carry their interface.
@@ -197,12 +202,9 @@ def through_the_tool(psif, module, parts, out, cwd):
     texts = {}
     os.makedirs(out, exist_ok=True)
     every = os.path.join(out, 'every') + os.sep
-    for name in SECTIONS:
-        if os.path.isfile(every + name):
-            os.remove(every + name)
     tool(psif, ['extract', module, '-o', every], cwd)
     if sorted(os.listdir(every)) != sorted(parts):
-        raise Wrong('`psif extract -o directory/` wrote %s for the parts %s'
+        raise Wrong('`psif extract -o directory/` left %s for the parts %s'
                     % (sorted(os.listdir(every)), sorted(parts)))
     for name in SECTIONS:
         ending = name[name.index('.'):]
@@ -323,6 +325,7 @@ def main(arguments):
 
     failed = 0
     lines = []
+    carry = {}
     rows = [row for row in TABLE if not only or row[0] in only]
     for name, what, manifest, package, made in rows:
         path = os.path.join(target, MADE, made)
@@ -365,6 +368,7 @@ def main(arguments):
             failed += 1
             say('%s: FAILED\n    %s' % (name, error))
             continue
+        carry[name] = (path, parts)
         sizes = ', '.join('%s %d' % (section, len(parts[section])) for section in SECTIONS
                           if section in parts)
         lines.append('%-13s %-22s module %7d bytes; %s; beside it: %s%s'
@@ -372,6 +376,25 @@ def main(arguments):
                         ' (GraphQL text %d bytes, %d descriptions)' % (query_text, words)
                         if query_text else ''))
     say()
+    two = ('accounts', 'cpu-limit')
+    if all(name in carry for name in two):
+        one = os.path.join(work, 'one-directory') + os.sep
+        try:
+            for name in two:
+                path, parts = carry[name]
+                tool(psif, ['extract', path, '-o', one], started)
+                if sorted(os.listdir(one)) != sorted(parts):
+                    raise Wrong('after %s, `psif extract -o directory/` left %s for the parts %s'
+                                % (name, sorted(os.listdir(one)), sorted(parts)))
+                if any(read(one + part) != parts[part] for part in parts):
+                    raise Wrong('the parts of %s are not its sections\' contents' % name)
+            say('one directory for %s, then %s: it holds the parts of %s alone'
+                % (two[0], two[1], two[1]))
+        except Wrong as error:
+            failed += 1
+            say('one directory for two modules: FAILED\n    %s' % error)
+    else:
+        say('one directory for two modules: NOT LOOKED AT (it takes the rows %s and %s)' % two)
     for line in lines:
         say(line)
     say('%d of %d modules carry their interface' % (len(lines), len(rows)))
