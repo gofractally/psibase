@@ -46,15 +46,18 @@ pub const PART_GAP: usize = 2;
 /// | 0 | `native` state | `Native` |
 /// | 1 | `service` state | `Service` |
 /// | 2 | `events0` | `WriteOnly` |
-/// | 3, 4, 5 | `events1`, `events2`, `events3` | none: this node has no such database |
+/// | 3, 4, 5 | `events1`, `events2`, `events3` | `Events1` to `Events3` |
+/// | 6 | merkle rows | `MerkleRows` |
 ///
 /// The database records of a delta are in ascending order of these
 /// numbers: `native` comes before `service`.
 pub const NATIVE: u32 = 0;
 pub const SERVICE: u32 = 1;
 pub const EVENTS0: u32 = 2;
-/// The last number a reader accepts (`events3`).
-pub const LAST_DATABASE: u32 = 5;
+/// A path to its value's hash: 20 bytes and 20 bytes.
+pub const MERKLE_ROWS: u32 = 6;
+/// The last number a reader accepts.
+pub const LAST_DATABASE: u32 = MERKLE_ROWS;
 
 /// The canonical number of a database of the node. `None`: it is in no delta.
 pub fn number_of(db: DbId) -> Option<u32> {
@@ -65,6 +68,7 @@ pub fn number_of(db: DbId) -> Option<u32> {
         DbId::Events1 => Some(EVENTS0 + 1),
         DbId::Events2 => Some(EVENTS0 + 2),
         DbId::Events3 => Some(EVENTS0 + 3),
+        DbId::MerkleRows => Some(MERKLE_ROWS),
         _ => None,
     }
 }
@@ -79,24 +83,31 @@ pub fn database_of(number: u32) -> Option<DbId> {
         3 => Some(DbId::Events1),
         4 => Some(DbId::Events2),
         5 => Some(DbId::Events3),
+        MERKLE_ROWS => Some(DbId::MerkleRows),
         _ => None,
     }
 }
 
-/// Whether the form defines this number: 0 to 5. A reader refuses a
+/// Whether the form defines this number: 0 to 6. A reader refuses a
 /// delta with any other.
 pub fn is_defined(number: u32) -> bool {
     number <= LAST_DATABASE
 }
 
-/// The databases whose writes a block's delta holds: `native`, `service`
+/// The databases whose writes a block's delta holds: `native`, `service`,
+/// the merkle rows
 /// and the index threads' `events1` to `events3`, which are state like
 /// any other (doc/consensus/state-deltas.md, section 14). `events0` here
 /// is the history index, each node's own, and is in no delta.
 pub fn is_covered(db: DbId) -> bool {
     matches!(
         db,
-        DbId::Service | DbId::Native | DbId::Events1 | DbId::Events2 | DbId::Events3
+        DbId::Service
+            | DbId::Native
+            | DbId::Events1
+            | DbId::Events2
+            | DbId::Events3
+            | DbId::MerkleRows
     )
 }
 
@@ -859,7 +870,7 @@ mod tests {
             "a database record with no row"
         );
         assert!(
-            read_all(&with(&[1, 6, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(),
+            read_all(&with(&[1, 7, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(),
             "a database number that is not defined"
         );
         assert_eq!(
@@ -915,10 +926,10 @@ mod tests {
             "the node's own database"
         );
         for n in 0..8 {
-            assert_eq!(is_defined(n), n <= 5);
-            assert_eq!(database_of(n).and_then(number_of), (n <= 5).then_some(n));
+            assert_eq!(is_defined(n), n <= 6);
+            assert_eq!(database_of(n).and_then(number_of), (n <= 6).then_some(n));
             // `events0` (2) is defined and in no block's delta
-            assert_eq!(database_of(n).is_some_and(is_covered), n <= 5 && n != 2);
+            assert_eq!(database_of(n).is_some_and(is_covered), n <= 6 && n != 2);
         }
         assert_eq!(read_all(&with(&[1, 2, 0, 0, 0, 2, 1, b'a', 0, 0])), Ok(1));
         let mut other = with(&[0]);
@@ -1182,7 +1193,7 @@ mod tests {
         out.push_str("  \"definition\": \"doc/consensus/state-deltas.md\",\n");
         out.push_str(&format!("  \"magic\": \"{}\",\n", hex(&MAGIC)));
         out.push_str(&format!("  \"version\": {VERSION},\n"));
-        out.push_str("  \"note\": \"bytes are lower-case hex; database is the number in the delta: 0 native, 1 service, 2 to 5 events0 to events3; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta. refusedWhenApplied: deltas whose form is right (a reader reads them to the end; a merge takes them as any other) and that a node refuses to apply to its state, at the first record of database 2: events0 is each node's own history index and no part of the chain's state (section 14)\",\n");
+        out.push_str("  \"note\": \"bytes are lower-case hex; database is the number in the delta: 0 native, 1 service, 2 to 5 events0 to events3, 6 the merkle rows; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta. refusedWhenApplied: deltas whose form is right (a reader reads them to the end; a merge takes them as any other) and that a node refuses to apply to its state, at the first record of database 2: events0 is each node's own history index and no part of the chain's state (section 14)\",\n");
         out.push_str("  \"vectors\": [\n");
         let opt = |v: &Option<Vec<u8>>| {
             v.as_ref()

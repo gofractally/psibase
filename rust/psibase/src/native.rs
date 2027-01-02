@@ -722,6 +722,38 @@ pub fn kv_get_storage_usage() -> crate::StorageUsage {
     psio::from_pssz(&packed).unwrap() // 32 bytes, always
 }
 
+/// Commits to `value` under `key` (`None`: takes the key out), so that a
+/// proof against the next block's header shows it, or that the key has
+/// none. Only the hashes are kept: the service stores key and value itself,
+/// if its queries are to prove them. The key is the calling service's own.
+pub fn merkle_set(key: &[u8], value: Option<&[u8]>) {
+    let (data, len) = value.map_or((std::ptr::null(), u32::MAX), |value| {
+        (value.as_ptr(), value.len() as u32)
+    });
+    unsafe { native_raw::merkleSet(key.as_ptr(), key.len() as u32, data, len) }
+}
+
+/// Appends a merkle event of `emitter` to the block's and returns its place
+/// among them. Another service than the calling one: privileged services
+/// only.
+pub fn merkle_event(emitter: crate::AccountNumber, key: &[u8], value: &[u8]) -> u32 {
+    unsafe {
+        native_raw::merkleEvent(
+            emitter.value,
+            key.as_ptr(),
+            key.len() as u32,
+            value.as_ptr(),
+            value.len() as u32,
+        )
+    }
+}
+
+/// How many times this transaction called [merkle_set] so far: what the
+/// work on the state tree is billed by.
+pub fn merkle_count() -> u32 {
+    unsafe { native_raw::merkleCount() }
+}
+
 /// Sets the CPU timer to expire after the current transaction/query/callback
 /// context has run for a given time. When the timer
 /// expires, the current context will be terminated. Setting the timeout

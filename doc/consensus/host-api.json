@@ -340,6 +340,47 @@
   },
   {
    "module": "env",
+   "name": "merkleSet",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused",
+   "arguments": "(key, keyLen, value, valueLen)"
+  },
+  {
+   "module": "env",
+   "name": "merkleEvent",
+   "params": [
+    "i64",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused",
+   "arguments": "(emitter, key, keyLen, value, valueLen)"
+  },
+  {
+   "module": "env",
+   "name": "merkleCount",
+   "params": [],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
    "name": "checkoutSubjective",
    "params": [],
    "results": [],

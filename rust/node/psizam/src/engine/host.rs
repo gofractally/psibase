@@ -305,6 +305,13 @@ host_functions! {
     chain fn kv_scan = "kvScan" (handle: u32, lower: Span, upper: Span, flags: u32, dest: u32, dest_size: i32, max_rows: u32, max_value: u32) -> i64;
     /// The storage use of the execution, by the destination rule.
     chain fn kv_get_storage_usage = "kvGetStorageUsage" (dest: u32, dest_size: i32) -> i64;
+    /// Commits to `key` and the value, which the node hashes; a `value_len`
+    /// of `u32::MAX` takes the key out, and `value` is not read.
+    chain fn merkle_set = "merkleSet" (key: Span, value: u32, value_len: u32) -> ();
+    /// Appends a merkle event of `emitter`; returns its place in the block.
+    chain fn merkle_event = "merkleEvent" (emitter: u64, key: Span, value: Span) -> u32;
+    /// How many times this transaction called `merkleSet`.
+    chain fn merkle_count = "merkleCount" () -> u32;
     chain fn checkout_subjective = "checkoutSubjective" () -> ();
     chain fn commit_subjective = "commitSubjective" () -> bool;
     chain fn abort_subjective = "abortSubjective" () -> ();

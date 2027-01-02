@@ -1,6 +1,6 @@
 {
   "definition": "doc/consensus/state-deltas.md, section 10",
-  "note": "bytes are lower-case hex; a database number is 0 native, 1 service, 2 to 5 events0 to events3; inputs are deltas (doc/consensus/vectors/state-deltas.json), oldest first; toBase: the output is the base; a refused merge has output, size and id null; reason is the Rust node's text and is not part of the rule",
+  "note": "bytes are lower-case hex; a database number is 0 native, 1 service, 2 to 5 events0 to events3, 6 the merkle rows; inputs are deltas (doc/consensus/vectors/state-deltas.json), oldest first; toBase: the output is the base; a refused merge has output, size and id null; reason is the Rust node's text and is not part of the rule",
   "vectors": [
     {
       "name": "hidden: put, part, remove, put",
@@ -503,11 +503,10 @@
         "50535344010a0000000a00000001060000000201610000",
         "50535344010b0000000b00000000"
       ],
-      "refused": true,
-      "reason": "input 0 is not a state delta: a database number this version does not define",
-      "output": null,
-      "size": null,
-      "id": null
+      "refused": false,
+      "output": "50535344010a0000000b00000001060000000201610000",
+      "size": 23,
+      "id": "16b9fa44487aab2ae74cfd52eac00d068d1f9b6b82a66f5c5b26a5c43807a5aa"
     },
     {
       "name": "refused: an input with a database number that is not defined (16), after one that is",

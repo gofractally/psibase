@@ -14,7 +14,8 @@
 //! * a block whose record is not valid is refused;
 //! * a block that is given up leaves nothing, and two blocks on one parent
 //!   each have their own `events` databases;
-//! * the header's root is the chain's root service's.
+//! * the chain's root service ends every block, and the node has the last
+//!   root it reported.
 
 mod common;
 use common::index_services::*;
@@ -1716,6 +1717,12 @@ impl Node {
     }
 }
 
+/// The last root the chain's root service reported in the node's last block,
+/// or zero.
+fn reported(node: &Node) -> [u8; 32] {
+    node.last_root.map_or([0; 32], Into::into)
+}
+
 /// What an index service was given: the arguments of `index`.
 type Given = (
     AccountNumber,
@@ -1785,10 +1792,6 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
             failed,
             (0..PER_BLOCK).map(|t| 4 * t + 2).collect::<Vec<_>>()
         );
-        // The header's event root is not the index threads' unless a node
-        // is told so
-        assert_eq!(block.header.eventMerkleRoot, [0u8; 32]);
-
         assert_eq!(follower.apply(&block).unwrap(), id);
         assert_eq!(follower_inline.apply(&block).unwrap(), id);
         // A node without index threads still checks the record and
@@ -1850,7 +1853,7 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
             );
         }
         // This chain names no root service: what `idxroot` reports is
-        // not kept, and the header's root is not the index threads'
+        // not kept
         for node in [&threads, &inline, &follower, &follower_inline] {
             assert_eq!(node.revision.block_id(), Some(&id));
             assert_eq!(node.last_root, None);
@@ -1864,7 +1867,7 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
 
 /// The chain's root service (`IndexConfigRow::eventRootService`): at the end of
 /// every block, with or without an event for it, the node calls its
-/// `endBlock` on thread 1, and the header's event root is the last root
+/// `endBlock` on thread 1, and the node has the last root
 /// the service reported in the block. The same on a node that produces
 /// with threads or on the chain thread, on nodes that follow, and on a
 /// node that applies the whole chain afterwards. Naming
@@ -1894,7 +1897,7 @@ fn a_block_dropped_open_and_last_of_all_does_not_wait_for_its_index_threads() {
 }
 
 #[test]
-fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
+fn the_root_service_ends_every_block() {
     let mut threads = Node::new("tree", Mode::Threads);
     let mut inline = Node::new("tree-inline", Mode::Inline);
     let mut follower = Node::new("tree-follower", Mode::Threads);
@@ -1924,7 +1927,6 @@ fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
     // The block that names the service is not ended by it, and its root
     // is not the service's (which reports one at each of its 2 events)
     let (block, id) = threads.produce_setting(&row, 2);
-    assert_eq!(block.header.eventMerkleRoot, [0u8; 32]);
     assert_eq!((threads.last_root, ends(&threads)), (None, None));
     assert_eq!(inline.produce_setting(&row, 2).1, id);
     assert_eq!(
@@ -1942,11 +1944,6 @@ fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
     // From the next block on: 3 events, none, 1 event
     for (transactions, count, ended) in [(3, 5, 1), (0, 5, 2), (1, 6, 3)] {
         let (block, id) = threads.produce(transactions);
-        assert_eq!(
-            block.header.eventMerkleRoot,
-            root_of(count, ended),
-            "{transactions} transactions"
-        );
         assert_eq!(
             threads.last_root,
             Some(root_of(count, ended)).map(Into::into)
@@ -2038,7 +2035,7 @@ fn measure_the_end_of_a_block() {
 }
 
 /// `endBlock` fails (here a trap when the service has counted 4 events):
-/// what it wrote is undone, and the header's root is the last one the
+/// what it wrote is undone, and the root is the last one the
 /// service reported in the block before it, or zero if it reported none.
 /// On every node alike.
 #[test]
@@ -2077,10 +2074,7 @@ fn an_end_of_block_that_fails_leaves_the_root_as_it_was() {
         (1, root_of(5, 2), 2),
     ] {
         let (block, id) = node.produce(transactions);
-        assert_eq!(
-            block.header.eventMerkleRoot, root,
-            "{transactions} transactions"
-        );
+        assert_eq!(reported(&node), root, "{transactions} transactions");
         let ends = scoped(&node.rows(DbId::Events1))
             .get(&b"b"[..])
             .map(|b| u32::from_le_bytes(b[..].try_into().unwrap()));
@@ -2102,7 +2096,7 @@ fn an_end_of_block_that_fails_leaves_the_root_as_it_was() {
 /// is in the `service` database. No service on an index thread opens a
 /// database by its number, with the privileged flag or without.
 /// What a failed event reported is taken back with what it wrote: the
-/// header's root is the last one the root service reported in an event of
+/// root is the last one the root service reported in an event of
 /// the block that did not fail, and zero if there is none. (The root
 /// service is on the thread of the services that cannot fail; when one of
 /// its events fails anyway, nothing is marked and the block goes on.) The
@@ -2115,7 +2109,7 @@ fn a_failed_event_leaves_the_root_as_it_was() {
         root
     };
     // (how many-th event of an instance fails; for each block its
-    // transactions, the root in its header and the count stored after it)
+    // transactions, the root it reported and the count stored after it)
     for (fails_at, blocks) in [
         // The second event of every instance fails
         (
@@ -2156,7 +2150,8 @@ fn a_failed_event_leaves_the_root_as_it_was() {
         for (transactions, root, stored) in blocks {
             let (block, id) = node.produce(transactions);
             assert_eq!(
-                block.header.eventMerkleRoot, root,
+                reported(&node),
+                root,
                 "{fails_at}: {transactions} transactions"
             );
             // Nothing is marked for a service that cannot fail, and it
@@ -2321,10 +2316,10 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     inline.produce_genesis(Load::Standard);
     let checksum =
         |node: &Node| build_state_checksum(&node.system_context, &node.revision).unwrap();
-    // Nothing was indexed: the checksum is the two roots, as before
+    // Nothing was indexed: the checksum is the three roots
     let before = checksum(&node);
     assert_eq!(before.eventsRoots, None);
-    assert_eq!(psio::to_pssz(&before).len(), 65);
+    assert_eq!(psio::to_pssz(&before).len(), 85);
 
     // (at a time that has two hours before it: a block's time is a whole
     // number of seconds from 0, and the chain's first blocks are at its
@@ -2396,14 +2391,14 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
         root(&node, DbId::Events3)
     );
 
-    // What is sent to a node that joins: `service`, `native`, then the
-    // three, every row
+    // What is sent to a node that joins: `service`, `native`, the merkle
+    // rows, then the three, every row
     let mut sender = SnapshotSender::new(&node.system_context, node.revision.clone());
     let mut sent: std::collections::BTreeMap<u32, Map> = Default::default();
     while let Some(part) = sender.next().unwrap() {
         sent.entry(part.db as u32).or_default().extend(part.rows);
     }
-    assert_eq!(sent.keys().copied().collect::<Vec<_>>(), [0, 2, 17, 18, 19]);
+    assert_eq!(sent.keys().copied().collect::<Vec<_>>(), [0, 2, 6, 17, 18, 19]);
     for db in [DbId::Events1, DbId::Events2, DbId::Events3] {
         assert_eq!(sent[&(db as u32)], node.rows(db));
     }
@@ -3750,7 +3745,7 @@ fn recorded_lines(node: &Node, block: &Block, id: &Checksum256) -> Vec<String> {
             block.header.time.ticks(),
             hex(block.header.previous.as_ref()),
             hex(block.header.trxHash.as_ref()),
-            hex(block.header.eventMerkleRoot.as_ref()),
+            hex(block.header.merkleRoot.as_ref()),
         ),
     ];
     lines.push(match record_of(block) {
@@ -3867,8 +3862,7 @@ fn recorded_blocks_vectors() {
 # Lines, fields separated by a tab (\"-\": no bytes), in the order of the blocks:
 #   block     number, the block's id, the block (psibase::Block, packed) in hexadecimal. A node that starts
 #             empty and applies the blocks in order holds what the lines after each say.
-#   header    number, time in seconds, previous, trxHash, eventMerkleRoot (the root the chain's
-#             root service reported; zeros while the chain names none)
+#   header    number, time in seconds, previous, trxHash, merkleRoot
 #   record    number, the count of index requests of the block, the numbers of the events that failed
 #             (\"none\": the block has no record: it made no index request)
 #   row       number, database (17, 18, 19), key, value: every row of the three events databases after
@@ -3883,7 +3877,7 @@ fn recorded_blocks_vectors() {
 # (thread 3; it fails by a trap) and idxtree (thread 1, a service that cannot fail; no gas). A transaction
 # with an action also writes the row of the configuration that names idxtree as the root service.
 #   block 3  three transactions; the first names the root service (it is the root service from block 4)
-#   block 4  two transactions; the header has idxtree's root
+#   block 4  two transactions; idxtree ends the block
 #   block 5  no transaction: the root service still ends the block
 #   block 6  61 minutes after block 5, one transaction: the five rows of failed events of blocks 3 and 4
 #            are erased and the block removes them; it adds its own
@@ -3974,13 +3968,11 @@ fn recorded_blocks_vectors() {
     assert_eq!(of("record", 5)[0], "record\t5\tnone\t-");
     assert_eq!(of("record", 6)[0], "record\t6\t4\t2");
     assert_eq!([3, 4, 5, 6].map(failed_rows), [3, 5, 5, 1]);
-    let zeros = psio::hex::to_hex_lower(&[0u8; 32]);
+    // The state tree has the code of the first block's services from that
+    // block on, and no block writes more
     let root = |num: u32| field(&of("header", num)[0], 5);
-    assert_eq!(root(3), zeros);
-    // (idxtree's root: its count of events, then of the blocks it ended)
-    assert!(root(4).starts_with("0500000001000000"), "{}", root(4));
-    assert!(root(5).starts_with("0500000002000000"), "{}", root(5));
-    assert!(root(6).starts_with("0600000003000000"), "{}", root(6));
+    assert_ne!(root(2), root(3));
+    assert_eq!([4, 5, 6].map(root), [root(3); 3]);
 
     // The file's bytes, on two nodes that never saw the producer
     for mode in [Mode::Threads, Mode::Inline] {

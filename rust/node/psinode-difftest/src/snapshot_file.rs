@@ -197,6 +197,7 @@ mod tests {
                     value: psio::to_pssz(&StateChecksum {
                         serviceRoot: [1; 32].into(),
                         nativeRoot: [2; 32].into(),
+                        stateRoot: [0; 20],
                         eventsRoots: None,
                         headDelta: None,
                     }),

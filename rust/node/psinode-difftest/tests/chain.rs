@@ -108,7 +108,7 @@ fn read_chain(name: &str, file: &SnapshotFile) -> Chain {
 // Waits for the stored fixtures to be captured again by a Rust node whose packages name
 // code by its whole hash: a snapshot's footer holds its signers' claims in the form before that (gofractally/psibase#3275).
 // Take this mark out in the commit that lands the capture: a pass is red.
-#[should_panic(expected = "footer StateSignature: pssz: header cuts a known field")]
+#[should_panic(expected = "footer StateChecksum: pssz: header cuts a known field")]
 fn snapshot_files_round_trip() {
     for path in files() {
         let raw = maybe_gunzip(std::fs::read(&path).unwrap()).unwrap();
@@ -465,9 +465,16 @@ fn state_root_matches_the_signed_checksum() {
         let root = |db: DbId| {
             kv_merkle_root(file.db(db).map(|r| (r.key.as_slice(), r.value.as_slice()))).unwrap()
         };
+        let rows = file.db(DbId::MerkleRows).map(|r| {
+            (
+                r.key[..].try_into().unwrap(),
+                r.value[..].try_into().unwrap(),
+            )
+        });
         let actual = StateChecksum {
             serviceRoot: root(DbId::Service),
             nativeRoot: root(DbId::Native),
+            stateRoot: psibase::provable::root(&rows.collect()),
             eventsRoots: None,
             // (Not of the rows: what names the state delta of the
             // file's block is the footer's word.)

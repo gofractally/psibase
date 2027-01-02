@@ -172,6 +172,7 @@ fn damage_and_meet(node: &mut Node) -> (Checksum256, String) {
     let checksum = StateChecksum {
         serviceRoot: [0x51; 32].into(),
         nativeRoot: [0x52; 32].into(),
+        stateRoot: [0; 20],
         eventsRoots: None,
         headDelta: None,
     };

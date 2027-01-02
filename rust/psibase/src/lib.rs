@@ -133,6 +133,9 @@ pub use native_tables::*;
 pub use package::*;
 pub use package_handle::*;
 pub use paste;
+/// What services and the node commit to in a block's `merkleRoot`: the hash
+/// rules and the checks of a proof.
+pub use psibase_provable as provable;
 #[cfg(not(psibase_sdk))]
 pub use refusal::{PushRefusal, PushRefusalError};
 #[cfg(not(target_family = "wasm"))]

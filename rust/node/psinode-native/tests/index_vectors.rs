@@ -358,16 +358,16 @@ fn index_bytes_vectors() {
             .with_head_delta(head_delta);
             assert!(checksum.is_canonical());
             let packed = psio::to_pssz(&checksum);
-            // The fixed part: its size, the two roots, then a place of
+            // The fixed part: its size, the three roots, then a place of
             // one byte for eventsRoots when a member follows it or it is
             // there, and one for headDelta when it is there.
             assert_eq!(
                 packed.len(),
                 match (counts == [0; 3], head_delta.is_some()) {
-                    (true, false) => 65,
-                    (false, false) => 162,
-                    (true, true) => 107,
-                    (false, true) => 203,
+                    (true, false) => 85,
+                    (false, false) => 182,
+                    (true, true) => 127,
+                    (false, true) => 223,
                 }
             );
             assert_eq!(
@@ -518,10 +518,10 @@ fn index_bytes_vectors() {
         assert_eq!(
             forms.into_iter().collect::<Vec<_>>(),
             vec![
-                (false, false, 65),
-                (false, true, 107),
-                (true, false, 162),
-                (true, true, 203)
+                (false, false, 85),
+                (false, true, 127),
+                (true, false, 182),
+                (true, true, 223)
             ]
         );
         for case in file["refused"].as_array().unwrap() {

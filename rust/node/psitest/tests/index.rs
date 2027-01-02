@@ -14,8 +14,7 @@ mod index_services;
 use index_services::*;
 use psibase::{
     AccountNumber, Action, Block, CodeRow, DbId, FailedIndexEventRow, GenesisActionData,
-    GenesisService, IndexConfigRow, SignedTransaction, StatusRow, Tapos, Transaction,
-    TransactionTrace,
+    GenesisService, IndexConfigRow, SignedTransaction, Tapos, Transaction, TransactionTrace,
 };
 use psinode_native::index_threads::unpack_record;
 use std::collections::BTreeMap;
@@ -417,14 +416,6 @@ fn failed(rows: &Map) -> Vec<FailedIndexEventRow> {
         .collect()
 }
 
-/// The root `idxtree` reports: its count of events, then of blocks ended.
-fn root_of(events: u32, ended: u32) -> [u8; 32] {
-    let mut root = [0u8; 32];
-    root[..4].copy_from_slice(&events.to_le_bytes());
-    root[4..8].copy_from_slice(&ended.to_le_bytes());
-    root
-}
-
 /// A test chain indexes: the events of a finished block are in the
 /// databases of the threads their requests named, under each service's
 /// account; a test reads those databases by their numbers; a service in a
@@ -535,10 +526,6 @@ fn a_block_of_a_test_chain_is_indexed() {
         ],
         "the block that boots the chain, then the two"
     );
-    // Without a root service the header's root is not the index's
-    assert!(blocks
-        .iter()
-        .all(|block| block.header.eventMerkleRoot == [0u8; 32]));
 }
 
 /// The host function `sha256` on a test chain: the chain's `transact`
@@ -580,7 +567,7 @@ fn a_test_chain_has_the_sha256_host_function() {
 
 /// The chain names a root service (`IndexConfigRow`): from the next block
 /// the tester ends every block for it (`endBlock`), also one without a
-/// transaction, and the header has the root it reported. The row's limits
+/// transaction. The row's limits
 /// hold on a test chain too.
 #[test]
 fn a_test_chain_has_a_root_service_and_the_limits() {
@@ -601,7 +588,6 @@ fn a_test_chain_has_a_root_service_and_the_limits() {
     let named = script.block(3..5);
     let empty = script.block(0..0);
     let more = script.block(5..6);
-    let status = script.get(DbId::Native, &psio::to_key(&psibase::status_key()));
     let events1 = script.dump(DbId::Events1);
     // At most one request a transaction to the services that cannot
     // fail, and none at all: the second refuses every transaction here
@@ -622,30 +608,13 @@ fn a_test_chain_has_a_root_service_and_the_limits() {
         assert_eq!(said[*step].error(), None);
     }
     let blocks = blocks(said[log].rows());
-    let roots: Vec<_> = blocks
-        .iter()
-        .map(|block| (block.header.blockNum, *block.header.eventMerkleRoot))
-        .collect();
     assert_eq!(
-        roots,
-        [
-            (2, [0u8; 32]),
-            // (two events; no root service yet)
-            (3, [0u8; 32]),
-            // (the block that began with the row: four events, one block ended)
-            (4, root_of(4, 1)),
-            // (no transaction, and ended)
-            (5, root_of(4, 2)),
-            (6, root_of(5, 3)),
-            // (its one transaction was refused: ended all the same)
-            (7, root_of(5, 4)),
-        ]
+        blocks.iter().map(|b| b.header.blockNum).collect::<Vec<_>>(),
+        [2, 3, 4, 5, 6, 7]
     );
     let events1 = said[events1].rows();
     assert_eq!(count(events1.get(&key_of("idxtree", b"n"))), 5);
     assert_eq!(count(events1.get(&key_of("idxtree", b"b"))), 3);
-    let status: StatusRow = psio::from_pssz(said[status].row().unwrap()).unwrap();
-    assert_eq!(status.current.eventMerkleRoot, root_of(5, 3));
     let error = said[refused[0]].error().expect("refused");
     assert!(
         error.contains("transaction exceeds maxCannotFailEventsPerTransaction (0)"),

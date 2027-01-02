@@ -302,13 +302,8 @@ namespace SystemService
       //   called. A transaction has exactly two calls of its billing
       //   service: nothing is read and nobody is called when the end has
       //   returned. So what the end itself stored (a row a settlement
-      //   made) is here, and what the save of the event tree's root
-      //   stored: the root is saved last, after everything of the billing
-      //   service has run, so that a billing service can emit an event of
-      //   the proven kind while it settles (the tree's row grows in a
-      //   transaction that emitted such an event, and a block's start
-      //   empties it again). Both are told with the next end, as the
-      //   system's, and once: that end takes the row away.
+      //   made) is here. It is told with the next end, as the system's,
+      //   and once: that end takes the row away.
       //
       // An ordinary transaction stores nothing net after its last
       // reading, and writes no row for it.
@@ -1603,32 +1598,6 @@ namespace SystemService
       }
    }
 
-   // Asks the event indexer for the merkle root of the events and writes it
-   // into the status row. On its own and not inlined, for the same reason as
-   // announceApplied: the status row is large (it holds up to four consensus
-   // records), a copy of it and the optional it comes in are two of them, and
-   // in processTransactionImpl's frame they would be on the stack under
-   // everything that function calls, the check of authority among it.
-   //
-   // THE SYSTEM'S OWN WRITE, and the last thing of a transaction: nothing
-   // of a billing service runs after it, so no code of one can emit an
-   // event the saved root does not cover. The indexer stores the block's
-   // merkle tree, which has grown by the transaction's merkle events, and
-   // this runs after the transaction was ended with the billing service
-   // (`endTransaction`), so nobody is charged for it
-   // (gofractally/psibase#2437: the user's storage is what was counted up
-   // to the return of its last action; see `keepUntold`). The tree is the
-   // block's and is emptied at the next block's start; what a merkle
-   // event should cost its sender is gofractally/psibase#2405's to say.
-   [[gnu::noinline]] static void saveEventMerkleRoot(AccountNumber indexer)
-   {
-      auto mroot       = to<EventIndexerInterface>(indexer).saveMerkle();
-      auto statusTable = Native::tables().open<StatusTable>();
-      auto status      = statusTable.get({}).value();
-      status.current.eventMerkleRoot = mroot;
-      statusTable.put(status);
-   }
-
    // THE GAS A TRANSACTION STATES FOR THE CHECKS OF ITS CLAIMS, in the
    // units a run is counted in: what its sender is billed for them,
    // whatever the checks used (doc/consensus/claims-build.md, 4.7). It is
@@ -1884,16 +1853,8 @@ namespace SystemService
          told = reading;
       }
 
-      // THE ROOT OF THE EVENT TREE IS SAVED LAST: after the end, so that an
-      // event of the proven kind a billing service emitted while it
-      // settled is under the root, and after everything of the billing
-      // service, so that none of its code can run into the refusal of an
-      // event emitted after the save.
-      if (auto eventIndexer = tables.open<EventIndexerTable>().get({}))
-         saveEventMerkleRoot(eventIndexer->service);
-
       // What was stored after the last reading the billing service was
-      // told (what its end stored, and the save): kept for the next end,
+      // told (what its end stored): kept for the next end,
       // which hands it on in `systemStored`. And all of the node's own
       // transaction at a block's start, which told no billing service
       // anything.

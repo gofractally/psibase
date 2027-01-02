@@ -13,8 +13,8 @@ use crate::db::Database;
 use crate::error::{check, Error, Result};
 use psibase as nt;
 use psibase::{
-    AccountNumber, BlockHeader, BlockHeaderAuthAccount, BlockHeaderCode, BlockHeaderWasmConfig,
-    Checksum256, CodeByHashRow, CodeRow, Consensus, ConsensusData, Producer, WasmConfigRow,
+    AccountNumber, BlockHeaderAuthAccount, BlockHeaderCode, BlockHeaderWasmConfig, CodeByHashRow,
+    CodeRow, Consensus, ConsensusData, Producer, WasmConfigRow,
 };
 
 /// A change of consensus that changes both sides (header-v2.md, L5): a
@@ -57,15 +57,13 @@ pub const STATUS_ROW_NOT_REMOVED: &str = "a service does not remove the status r
 pub const NO_STATUS_ROW: &str =
     "the state has no status row: the node writes one before any service runs";
 /// A service's put of the status row differs from the row before it in a
-/// member that is the node's. Of the row a service writes two things: the
-/// change it asks for (`consensus.next`) and the root of events of the
-/// header being built (`current.eventMerkleRoot`). Every other member is
-/// the node's, which wrote it before any service of the block ran and
+/// member that is the node's. Of the row a service writes one thing: the
+/// change it asks for (`consensus.next`). Every other member is the node's, which wrote it before any service of the block ran and
 /// forms the block's own header from it where the block ends
 /// (doc/consensus/claims-build.md, 4.3, "The status row is not a way
 /// in").
 pub const REST_NOT_WRITTEN: &str =
-    "a service writes only the pending change and the root of events of the status row: the rest is the node's";
+    "a service writes only the pending change of the status row: the rest is the node's";
 /// A service's put of the status row asks for a change whose number
 /// (`consensus.next.blockNum`) is not that of the block the put is in.
 /// The block's end announces a change that has the block's number, and a
@@ -75,35 +73,6 @@ pub const CHANGE_OF_ANOTHER_BLOCK: &str =
     "a change of consensus is numbered for the block it is asked in";
 /// A verify service that a claim names is taken away (header-v2.md, L5: what keeps a change of the services inside the rule).
 pub const SERVICE_OF_A_CLAIM: &str = "a producer's claim names this verify service";
-
-/// A header without the root of the deployment tree
-/// (doc/consensus/deployment-directory.md).
-pub const NO_DEPLOYMENT_ROOT: &str = "the header has no deploymentRoot";
-
-/// THE ONE RULE OF THE MEMBER `deploymentRoot`: every header of every
-/// chain has it, the first block's too. No chain is without the
-/// deployment tree, and no setting of a node makes one. The root of the
-/// header, or the refusal.
-///
-/// It is asked at every place a header is taken: where a block's header
-/// is read, before the block has a state (`BlockHeaderState::next`), and
-/// where the block is executed (`BlockContext::start_block`); where a light
-/// record's header is read (`read_light_header`); where a header comes
-/// before a snapshot (`ForkDb::push_light_header`) and from a snapshot's
-/// file (psinode `load_snapshot.rs`); where a state is taken as the state
-/// of its head (`check_deployment_head` for a snapshot, from a peer or
-/// from a file; `check_own_deployment_head` for a store that is opened
-/// and for a stored state that is signed, where a failure is this node's
-/// own damage); and where a state delta or a set of them makes a head and
-/// is named by the header of the block after (`state_deltas.rs`). What
-/// the root must BE is another rule: the block that is executed has the
-/// root its own end computes, and a state that is taken has the root row
-/// its head names.
-pub fn deployment_root(header: &BlockHeader) -> Result<Checksum256> {
-    header
-        .deploymentRoot
-        .ok_or_else(|| Error::msg(NO_DEPLOYMENT_ROOT))
-}
 
 fn producers_of(data: &ConsensusData) -> &[Producer] {
     match data {
@@ -518,6 +487,7 @@ mod tests {
 #[cfg(test)]
 mod consensus_change_tests {
     use super::*;
+    use psibase::Checksum256;
     use psibase::{CftConsensus, Claim};
 
     fn service(name: &str, code: u8) -> BlockHeaderAuthAccount {

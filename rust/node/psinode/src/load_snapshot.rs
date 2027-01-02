@@ -665,10 +665,6 @@ fn verify_links(database: &Database, blocks: &[BlockNum], status: &StatusRow) ->
         let Some(info) = header_of(num)? else {
             return refuse(format!("Missing block {num}"));
         };
-        // Every header has the root of the deployment tree.
-        native(psinode_native::header_validation::deployment_root(
-            &info.header,
-        ))?;
         if let Some(before) = num.checked_sub(1).map(header_of).transpose()?.flatten() {
             if before.blockId != info.header.previous {
                 return refuse(format!("{HEADER_DOES_NOT_LINK}{}", num - 1));
@@ -706,6 +702,7 @@ fn read_rows(
     // Rust only so far: the bytes of the file store's replicated chunks
     const WRITE_ONLY: u32 = DbId::WriteOnly as u32;
     const NATIVE: u32 = DbId::Native as u32;
+    const MERKLE_ROWS: u32 = DbId::MerkleRows as u32;
     const BLOCK_LOG: u32 = DbId::BlockLog as u32;
     const BLOCK_PROOF: u32 = DbId::BlockProof as u32;
     const NATIVE_SUBJECTIVE: u32 = DbId::NativeSubjective as u32;
@@ -725,8 +722,8 @@ fn read_rows(
     let mut log_ids: std::collections::BTreeSet<Checksum256> = std::collections::BTreeSet::new();
     while let Some(db) = stream.try_u32() {
         match db {
-            SERVICE | WRITE_ONLY | NATIVE | BLOCK_LOG | BLOCK_PROOF | NATIVE_SUBJECTIVE
-            | SNAPSHOT_FOOTER_ID => {}
+            SERVICE | WRITE_ONLY | NATIVE | BLOCK_LOG | BLOCK_PROOF | MERKLE_ROWS
+            | NATIVE_SUBJECTIVE | SNAPSHOT_FOOTER_ID => {}
             db if EVENTS.contains(&db) => {}
             _ => return refuse(format!("Unexpected database id: {db}")),
         }
@@ -748,6 +745,12 @@ fn read_rows(
         let value = stream.take(value_size)?;
         match db {
             SNAPSHOT_FOOTER_ID => read_footer_row(footer, key, value)?,
+            // (held by `stateRoot`, which is made of the rows once all are
+            // there: a row that is no path and hash has no such root)
+            MERKLE_ROWS => {
+                native(database.kv_put_raw(DbId::MerkleRows, key, value))?;
+                *rows.entry(db).or_default() += 1;
+            }
             BLOCK_LOG => {
                 check(key.len() == 4, "wrong key size in blockLog")?;
                 blocks.push(BlockNum::from_be_bytes(key.try_into().expect("four bytes")));
@@ -859,6 +862,7 @@ fn read_rows(
         [events1.root(), events2.root(), events3.root()],
         events_rows,
     );
+    hash.stateRoot = native(psinode_native::state_tree::advance(database))?.root;
     Ok(())
 }
 
@@ -933,9 +937,7 @@ fn verify_state(database: &Database, status: &StatusRow) -> Result<()> {
         consensus_state_hash(&status.consensus) == head.header.consensusState,
         "Consensus state does not match block header",
     )?;
-    native(psinode_native::fork_db::check_deployment_head(
-        database, head,
-    ))?;
+    native(psinode_native::fork_db::check_head_id(head))?;
     let auth_services = get_auth_services(database)?;
     let expected = match &status.consensus.next {
         Some(next) => &next.consensus.services,
@@ -1216,12 +1218,16 @@ pub fn load_snapshot(
     for db in psinode_native::fork_db::SNAPSHOT_EVENTS_DBS {
         clear_db(&database, db)?;
     }
+    // (without a tree it is made from the rows)
+    clear_db(&database, DbId::MerkleRows)?;
+    clear_db(&database, DbId::MerkleTree)?;
     let mut footer = SnapshotFooter::default();
     // (C++: not initialized; a root that is never computed is whatever was
     // on the stack. Zero here.)
     let mut hash = StateChecksum {
         serviceRoot: Checksum256::default(),
         nativeRoot: Checksum256::default(),
+        stateRoot: [0; 20],
         eventsRoots: None,
         headDelta: None,
     };
@@ -1499,6 +1505,7 @@ mod tests {
             hash: Some(psibase::StateChecksum {
                 serviceRoot: [1; 32].into(),
                 nativeRoot: [2; 32].into(),
+                stateRoot: [0; 20],
                 eventsRoots: None,
                 headDelta: None,
             }),

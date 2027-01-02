@@ -59,6 +59,7 @@ psio = { workspace = true, features = ["chrono", "async-graphql"] }
 psibase_names = { workspace = true, features = ["async-graphql"] }
 psibase_code.workspace = true
 psibase_checker_list.workspace = true
+psibase_provable.workspace = true
 rand_core = { version = "0.6", features = ["getrandom"] }
 regex.workspace = true
 ripemd = "0.1"

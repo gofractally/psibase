@@ -316,6 +316,9 @@ impl Host for Double {
         kv_remove_range = "kvRemoveRange" (handle: u32, lower: Span, upper: Span, flags: u32, max_rows: u32) -> i64;
         kv_scan = "kvScan" (handle: u32, lower: Span, upper: Span, flags: u32, dest: u32, dest_size: i32, max_rows: u32, max_value: u32) -> i64;
         kv_get_storage_usage = "kvGetStorageUsage" (dest: u32, dest_size: i32) -> i64;
+        merkle_set = "merkleSet" (key: Span, value: u32, value_len: u32) -> ();
+        merkle_event = "merkleEvent" (emitter: u64, key: Span, value: Span) -> u32;
+        merkle_count = "merkleCount" () -> u32;
         checkout_subjective = "checkoutSubjective" () -> ();
         commit_subjective = "commitSubjective" () -> bool;
         abort_subjective = "abortSubjective" () -> ();

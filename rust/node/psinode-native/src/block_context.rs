@@ -375,11 +375,6 @@ pub struct BlockContext {
     pub is_producing: Cell<bool>,
     pub is_read_only: bool,
     pub is_genesis_block: Cell<bool>,
-    /// The root of the deployment tree in the header of the block before
-    /// this one (`start`): what the tree's root row names when the end of
-    /// this block reads it. For a chain's first block, the root of the
-    /// tree with no leaf.
-    deployment_previous: Cell<Checksum256>,
     /// In the genesis block: the debug status of the genesis record, once
     /// a genesis action has run.
     pub genesis_debug: Cell<Option<bool>>,
@@ -645,7 +640,6 @@ impl BlockContext {
             is_producing: Cell::new(is_producing),
             is_read_only,
             is_genesis_block: Cell::new(false),
-            deployment_previous: Cell::new(psibase::deployments::empty()),
             genesis_debug: Cell::new(None),
             need_genesis_action: Cell::new(false),
             started: Cell::new(false),
@@ -918,22 +912,6 @@ impl BlockContext {
                 blockNum: current.header.blockNum,
             });
         }
-        // The deployment tree this block's end starts from: the one the
-        // head's header names, and for a chain's first block the tree with
-        // no leaf. Every chain has the tree from its first block; nothing
-        // of this node's settings is asked. A head without a root is in no
-        // state this node made or took: a store that is opened is asked
-        // (`ForkDb::new`, `fork_db::check_own_deployment_head`) and so is
-        // a snapshot (`fork_db::check_deployment_head`). So it is this
-        // node's state that is wrong, and no block's.
-        self.deployment_previous.set(match &status.head {
-            Some(head) => head.header.deploymentRoot.ok_or_else(|| {
-                Error::Storage(
-                    "deployment tree: the head of this node's state has no deploymentRoot".into(),
-                )
-            })?,
-            None => psibase::deployments::empty(),
-        });
         status.current = current.header.clone();
         if !self.is_read_only {
             self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
@@ -1006,11 +984,6 @@ impl BlockContext {
 
     /// C++ `start(Block&&)`: a received block.
     pub fn start_block(&self, src: Block) -> Result<()> {
-        // A block whose header has no root of the deployment tree is
-        // refused before anything of it is applied, whoever hands it in.
-        // (Which root it must have is not asked here: the end of the
-        // block computes it, and the block's id is of the header with it.)
-        crate::header_validation::deployment_root(&src.header)?;
         // What the block says of attesting delta sets is held to the
         // rules in `start`, before anything else of the block is applied.
         *self.delta_attest.borrow_mut() = Some(DeltaAttest::Receive {
@@ -1689,25 +1662,22 @@ impl BlockContext {
         };
         current.header.trxHash = trx_hash;
         status.current.trxHash = trx_hash;
-        current.header.eventMerkleRoot = status.current.eventMerkleRoot;
-        // On a chain that names a root service
-        // (`IndexConfigRow::eventRootService`) the header's event root is the
-        // last root that service reported in this block, read after the
-        // join (PB-E5, PB-E6); zero when it reported none. On a chain
-        // without one the root is the status row's, as before.
-        if let Some(root) = joined.as_ref().and_then(|joined| joined.root) {
-            current.header.eventMerkleRoot = root;
-            status.current.eventMerkleRoot = root;
+        // What can be proven of the block before. A received header's own is
+        // never copied: with another one the block's id is another.
+        {
+            let before = Database::new(
+                self.system_context.shared_database.clone(),
+                self.db.get_base_revision(),
+            );
+            let _session = before.start_read()?;
+            let previous = status
+                .head
+                .as_ref()
+                .map_or(current.header.blockNum - 1, |head| head.header.blockNum);
+            current.header.merkleRoot = crate::state_tree::finish(&self.db, &before, previous)
+                .map_err(crate::deployments::own)?;
+            status.current.merkleRoot = current.header.merkleRoot;
         }
-
-        // Kept in this revision and its delta before hashing/signing. The
-        // received value is never copied: the executor recomputes the ID.
-        current.header.deploymentRoot = Some(crate::deployments::finish(
-            &self.db,
-            self.deployment_previous.get(),
-            &self.db.take_deployment_candidates(),
-        )?);
-        status.current.deploymentRoot = current.header.deploymentRoot;
         // Also calculates blockId
         let mut head = BlockInfo::new(current.header.clone());
         // authCode can be loaded from the database. We don't need an extra

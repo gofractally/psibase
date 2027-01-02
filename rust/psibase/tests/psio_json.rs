@@ -347,6 +347,8 @@ fn a_reflected_enum_is_its_cpp_name() {
         (DbId::BlockLog, "blockLog", 3),
         (DbId::BlockProof, "blockProof", 4),
         (DbId::PrevAuthServices, "prevAuthServices", 5),
+        (DbId::MerkleRows, "merkleRows", 6),
+        (DbId::MerkleTree, "merkleTree", 7),
         (DbId::Subjective, "subjective", 64),
         (DbId::NativeSubjective, "nativeSubjective", 65),
         (DbId::Session, "session", 66),
@@ -367,7 +369,7 @@ fn a_reflected_enum_is_its_cpp_name() {
         r#""numChainDatabases""#,
         r#""endPersistent""#,
         r#""Service""#,
-        "6",
+        "8",
         "69",
     ] {
         assert!(reread::<DbId>(wrong).starts_with("error: "), "{wrong}");

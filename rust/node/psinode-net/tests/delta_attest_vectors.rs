@@ -61,7 +61,7 @@ fn header(delta: bool, set: bool) -> BlockHeader {
         commitNum: 298,
         consensusState: [2; 32].into(),
         trxHash: [3; 32].into(),
-        eventMerkleRoot: [4; 32].into(),
+        merkleRoot: [4; 32].into(),
         newConsensus: None,
         authCode: None,
         previousDelta: delta.then(|| StateDeltaRef {
@@ -72,7 +72,6 @@ fn header(delta: bool, set: bool) -> BlockHeader {
             through: 255,
             id: set_id(),
         }),
-        deploymentRoot: None,
     }
 }
 

@@ -68,6 +68,7 @@ pub mod state_delta_merger;
 pub mod state_delta_prune;
 pub mod state_delta_set;
 pub mod state_deltas;
+pub mod state_tree;
 pub mod system_context;
 pub mod transaction_context;
 pub mod ui_event_stream;

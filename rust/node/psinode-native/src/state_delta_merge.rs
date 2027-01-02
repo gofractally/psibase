@@ -661,7 +661,7 @@ mod tests {
         let mut out = String::new();
         out.push_str("{\n");
         out.push_str("  \"definition\": \"doc/consensus/state-deltas.md, section 10\",\n");
-        out.push_str("  \"note\": \"bytes are lower-case hex; a database number is 0 native, 1 service, 2 to 5 events0 to events3; inputs are deltas (doc/consensus/vectors/state-deltas.json), oldest first; toBase: the output is the base; a refused merge has output, size and id null; reason is the Rust node's text and is not part of the rule\",\n");
+        out.push_str("  \"note\": \"bytes are lower-case hex; a database number is 0 native, 1 service, 2 to 5 events0 to events3, 6 the merkle rows; inputs are deltas (doc/consensus/vectors/state-deltas.json), oldest first; toBase: the output is the base; a refused merge has output, size and id null; reason is the Rust node's text and is not part of the rule\",\n");
         out.push_str("  \"vectors\": [\n");
         let cases = cases();
         for (i, (name, to_base, inputs)) in cases.iter().enumerate() {

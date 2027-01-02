@@ -20,11 +20,9 @@
 //! running nodes. The build's own test entries make it from the Rust node
 //! of the same build (`rust-node-capture-corpus` in `rust/CMakeLists.txt`,
 //! with `--psinoder`): its files, and both ends of its transfer, are
-//! then a Rust node's, and every header in them has a `deploymentRoot`.
-//! A capture of a node that makes no root has headers no node takes
-//! (gofractally/psibase#3374): these tests cannot load it. That is every
-//! capture older than the rule, and any made by the node program written
-//! in C++ until it has the rule.
+//! then a Rust node's. A capture of a node from before `merkleRoot` has
+//! headers and signed checksums no node takes now: these tests cannot load
+//! it. That goes for the node program written in C++ until it has the rule.
 //!
 //! Most tests need a full capture: `PSINODE_DIFFTEST_CORPUS=<dir>` (see
 //! `../psinode-difftest/NOTES.md`); without it they print SKIPPED (with
@@ -454,6 +452,7 @@ fn corruptions() -> Vec<Corruption> {
                 let checksum = psibase::StateChecksum {
                     serviceRoot: [0; 32].into(),
                     nativeRoot: [0; 32].into(),
+                    stateRoot: [0; 20],
                     eventsRoots: None,
                     headDelta: None,
                 }
@@ -1151,7 +1150,7 @@ fn a_file_with_a_block_that_does_not_link_to_the_next_is_refused() {
             .find(|row| row.db == BLOCK_LOG && row.key == num.to_be_bytes())
             .expect("the block");
         let mut block: psibase::Block = psibase::exact_pssz(&row.value).unwrap();
-        block.header.eventMerkleRoot[0] ^= 1;
+        block.header.merkleRoot[0] ^= 1;
         row.value = psio::to_pssz(&block);
         let dir = tempfile::tempdir().unwrap();
         let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
@@ -1805,7 +1804,6 @@ fn a_true_transfer_with_pauses_under_the_limit_completes() {
         header.previous = [7; 32].into();
         header.consensusState = validator.state_hash;
         // (a header a node takes has a root; which one is not asked here)
-        header.deploymentRoot = Some(psibase::deployments::empty());
         harness.recv(7, header_message(header, None).0).unwrap();
         assert!(
             harness.disconnected.is_empty(),
@@ -2477,7 +2475,6 @@ fn a_fast_forward_header_dated_ahead_is_refused() {
         header.previous = [7; 32].into();
         header.consensusState = validator.state_hash;
         // (a header a node takes has a root; which one is not asked here)
-        header.deploymentRoot = Some(psibase::deployments::empty());
         header.time = psibase::BlockTime::from_ticks(NOW as u32 + ahead);
         harness.recv(0, header_message(header, None).0).unwrap();
         let error = harness.node.stats.last_peer_error.clone();

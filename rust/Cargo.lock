@@ -3724,6 +3724,7 @@ dependencies = [
  "psibase_code",
  "psibase_macros",
  "psibase_names",
+ "psibase_provable",
  "psibase_signer",
  "psio",
  "rand_core 0.6.4",

@@ -364,6 +364,8 @@ pub struct TransactionContext {
     /// How many numbers this execution took from `getSequence`
     /// (`native_functions::SEQUENCE_SHARE`, gofractally/psibase#2655).
     pub sequence_taken: Cell<u32>,
+    /// Calls of `merkleSet`
+    pub merkle_entries: Cell<u32>,
     pub db_mode: Cell<DbMode>,
     /// The code a transaction's claim names asked the node for a call,
     /// whatever came of it: the outcome of the run then hangs on
@@ -546,6 +548,7 @@ impl TransactionContext {
             remaining_stack: Cell::new(0),
             call_depth: Cell::new(0),
             sequence_taken: Cell::new(0),
+            merkle_entries: Cell::new(0),
             db_mode: Cell::new(db_mode),
             verify_made_call: Cell::new(false),
             subjective_data: RefCell::new(Vec::new()),

@@ -244,6 +244,24 @@ extern "C" {
     /// doc/consensus/storage-billing.md.
     pub fn kvGetStorageUsage(dest: *mut u8, dest_size: i32) -> i64;
 
+    /// Commits to a key and a value, which the node hashes: the
+    /// `merkleRoot` of the next block's header covers them. A `value_len`
+    /// of `u32::MAX` takes the key out; `value` is then not read.
+    pub fn merkleSet(key: *const u8, key_len: u32, value: *const u8, value_len: u32);
+
+    /// Appends a merkle event to the block's. Returns its place among them.
+    /// `emitter`: the calling service, or for a privileged service any.
+    pub fn merkleEvent(
+        emitter: u64,
+        key: *const u8,
+        key_len: u32,
+        value: *const u8,
+        value_len: u32,
+    ) -> u32;
+
+    /// How many times this transaction called [merkleSet] so far.
+    pub fn merkleCount() -> u32;
+
     pub fn checkoutSubjective();
     pub fn commitSubjective() -> bool;
     pub fn abortSubjective();

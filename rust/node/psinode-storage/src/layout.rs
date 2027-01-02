@@ -77,6 +77,9 @@ pub enum BlockPart {
     /// bytes, `StateDeltaRef`: the id, then the size as a little-endian
     /// `u64`), not a tree. `doc/consensus/state-deltas.md`, section 6.
     DeltaRef,
+    /// The tree over the state's merkle rows, as it is stored (not state:
+    /// it can be made from the rows). Absent where nothing was stored.
+    StateTree,
 }
 
 /// How many event indexes a block's entry has room for (`10` to `1f`).
@@ -97,6 +100,7 @@ impl BlockPart {
             }
             BlockPart::BlockLog => 0x20,
             BlockPart::DeltaRef => 0x21,
+            BlockPart::StateTree => 0x22,
         }
     }
 }

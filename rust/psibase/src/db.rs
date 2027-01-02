@@ -70,6 +70,19 @@ pub enum DbId {
     #[doc(hidden)]
     PrevAuthServices,
 
+    /// What services and the node committed to (`psibase_provable`): a path,
+    /// 20 bytes, to the hash of its value, 20 bytes. Not accessible to
+    /// WASM: a service adds to it with `merkleSet`, and a query asks the
+    /// node for a proof. It is state: in state deltas and in snapshots.
+    #[doc(hidden)]
+    MerkleRows,
+
+    /// The tree over `MerkleRows` as a node stores it. Not accessible to
+    /// WASM, and in no delta and no snapshot: a node can make it from the
+    /// rows.
+    #[doc(hidden)]
+    MerkleTree,
+
     /// The `events` database of index thread 1
     /// (`rust/node/psinode-native/INDEX-THREADS.md`). Written only by the
     /// index services that run on that thread, which see it as their
@@ -164,8 +177,8 @@ const BEGIN_NODE_RECORDS: u32 = 96;
 
 impl DbId {
     /// The number of databases a chain revision holds (C++
-    /// `numChainDatabases`): `Service` .. `PrevAuthServices`.
-    pub const NUM_CHAIN_DATABASES: u32 = 6;
+    /// `numChainDatabases`): `Service` .. `MerkleTree`.
+    pub const NUM_CHAIN_DATABASES: u32 = 8;
     /// The first database that is independent of any revision (C++
     /// `beginIndependent`).
     pub const BEGIN_INDEPENDENT: u32 = BEGIN_INDEPENDENT;
@@ -190,6 +203,8 @@ impl DbId {
             3 => DbId::BlockLog,
             4 => DbId::BlockProof,
             5 => DbId::PrevAuthServices,
+            6 => DbId::MerkleRows,
+            7 => DbId::MerkleTree,
             17 => DbId::Events1,
             18 => DbId::Events2,
             19 => DbId::Events3,

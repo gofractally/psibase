@@ -1826,10 +1826,9 @@ pub struct Joined {
     /// For each thread, the state holding its `events` database, if the
     /// thread stored something.
     pub revisions: [Option<ConstRevisionPtr>; NUM_INDEX_THREADS],
-    /// The header's `eventMerkleRoot`, on a chain that names a root
-    /// service: the last root the service reported in the block, or zero.
-    /// `None` on a chain without one (the header's root is not the index
-    /// threads').
+    /// On a chain that names a root service, the last root the service
+    /// reported in the block, or zero. No header has it (`merkleRoot` is the
+    /// node's own). `None` on a chain without one.
     pub root: Option<Checksum256>,
     /// The record of failed events for the block, if it has index
     /// requests (a producer's; a node that follows has the block's own).

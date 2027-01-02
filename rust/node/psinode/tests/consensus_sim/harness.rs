@@ -493,6 +493,39 @@ pub struct BlockOptions {
     pub confirm: Option<BlockConfirm>,
 }
 
+thread_local! {
+    /// The `merkleRoot` of a block after the first of the chain booted last.
+    static AFTER_BOOT: Cell<Option<Checksum256>> = const { Cell::new(None) };
+}
+
+/// The `merkleRoot` after a first block with these transactions: the state
+/// tree has the code of its services and nothing else.
+fn merkle_root_after(boot: &[SignedTransaction]) -> Checksum256 {
+    use psibase::provable::{merkle_root, path, root, value_hash, Kind, Leaves, EMPTY};
+    let boot: Transaction =
+        psio::from_pssz(boot[0].transaction.bytes()).expect("the boot transaction");
+    let data: GenesisActionData = psio::from_pssz(&boot.actions[0].rawData).expect("a boot");
+    let leaves: Leaves = data
+        .services
+        .iter()
+        .map(|service| {
+            let code = CodeRow {
+                codeNum: service.service,
+                flags: service.flags,
+                codeHash: psibase::sha256(&service.code),
+                vmType: service.vmType,
+                vmVersion: service.vmVersion,
+            };
+            let leaf = psibase::deployments::Leaf::of_rows(service.service, Some(&code), None);
+            (
+                path(Kind::Code, service.service.value, &[]),
+                value_hash(&leaf.expect("it has code").row()),
+            )
+        })
+        .collect();
+    merkle_root(&root(&leaves), &EMPTY).into()
+}
+
 /// C++ `makeBlock` (test_util.cpp): a block of `producer` in `view` on
 /// `prev`, one second later, as a producer of the chain would have made it.
 pub fn make_block_with<'a>(
@@ -512,10 +545,13 @@ pub fn make_block_with<'a>(
         producer: account(producer),
         term: view,
         commitNum: commit_num,
-        // The nodes execute it. A block that writes no code row and no row
-        // of code entries leaves the deployment tree as the block before
-        // left it.
-        deploymentRoot: info.header.deploymentRoot,
+        // The node executes it. No block here but the first writes what the
+        // state tree holds, so the root changes once.
+        merkleRoot: if info.header.blockNum == 2 {
+            AFTER_BOOT.get().expect("the chain was booted")
+        } else {
+            info.header.merkleRoot
+        },
         ..Default::default()
     };
     if state
@@ -560,7 +596,6 @@ pub fn make_block_with<'a>(
     header.consensusState = psibase::sha256(&psio::to_pssz(&state));
     body.proofHash = psibase::proof_hash(body.proofs.as_ref().expect("made with proofs"));
     header.trxHash = psibase::trx_hash(&body).expect("sections of one length");
-    header.eventMerkleRoot = Checksum256::default();
     body.header = header;
     let mut block = SignedBlock::default();
     block.block = body;
@@ -1782,6 +1817,7 @@ impl Sim {
     }
 
     fn boot_of(&mut self, index: usize, boot: Vec<SignedTransaction>) {
+        AFTER_BOOT.set(Some(merkle_root_after(&boot)));
         let trace = self.nodes[index]
             .node_mut()
             .push_boot(boot)

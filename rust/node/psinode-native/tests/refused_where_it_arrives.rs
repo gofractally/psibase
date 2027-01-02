@@ -3,11 +3,8 @@
 //! block arrives (`ForkDb::insert_block`, then the choice of a head) and
 //! where a block is executed (`fork_db::execute_block`).
 //!
-//! Here: a block whose header carries a deployment root that is there but
-//! is not the root of the tree the block's own writes leave
-//! (doc/consensus/deployment-directory.md; doc/consensus/header-v2.md,
-//! rules 5 and 6). A header WITHOUT the root is
-//! `tests/deployment_root.rs`, `a_block_whose_header_has_no_root_is_not_taken`.
+//! Here: a block whose header carries a `merkleRoot` that is not the root
+//! of what the block before it left (doc/consensus/provable-state.md).
 //!
 //! And: a block whose header's bytes are not exactly a packed header, at
 //! the door where a block's bytes come in (`ForkDb::insert`;
@@ -16,7 +13,7 @@
 //! `psinode-net/tests/block_header_v2.rs`; here a whole block with such a
 //! header is handed to a node.
 //!
-//! The chain is the one of `tests/deployment_root.rs`, cut down to what
+//! The chain is the one of `tests/merkle_state.rs`, cut down to what
 //! these cases need: a first block whose one service is a `transact` with
 //! the privilege that puts the row of the `native` database a transaction
 //! names. The put of a code row goes through the node's write checks and
@@ -104,7 +101,7 @@ fn genesis() -> SignedTransaction {
 }
 
 /// A transaction that puts the code row of `account`, which gives the
-/// account a leaf in the deployment tree.
+/// account a leaf in the state tree.
 fn puts_a_code_row(account: &str) -> SignedTransaction {
     let row = CodeRow {
         codeNum: AccountNumber::from_exact(account).unwrap(),
@@ -212,10 +209,10 @@ fn id_of(block: &SignedBlock) -> Checksum256 {
     psibase::block_id(&block.block.header)
 }
 
-/// The first two blocks of a chain, from the node that made them: the
-/// first, whose one service gives the tree its first leaf, and one more,
-/// in which a second account gets a code row and so the tree a second
-/// leaf. The root of the second is not the root of the first.
+/// The first two blocks of a chain, from the node that made them. The first
+/// gives the code of its one service, which the header of the second
+/// commits; the second puts a code row. The root of the second is not the
+/// root of the first.
 fn two_blocks(name: &str) -> (SignedBlock, SignedBlock) {
     let mut producer = Node::new(name);
     let first = producer.produce(Vec::new());
@@ -226,50 +223,43 @@ fn two_blocks(name: &str) -> (SignedBlock, SignedBlock) {
         2,
         "the put is in the block, after the node's own transaction"
     );
-    let (before, after) = (
-        first.block.header.deploymentRoot.expect("a root"),
-        later.block.header.deploymentRoot.expect("a root"),
-    );
-    assert_ne!(before, after, "the put moved the root");
+    assert_ne!(first.block.header.merkleRoot, later.block.header.merkleRoot);
     (first, later)
 }
 
-// ── A deployment root that is there and is not the tree's ───────────────────
+// ── A merkle root that is not the one of the block before ───────────────────
 
 /// What a node says of a block whose header is not the header its own
 /// execution of the block ends with. The root is never copied from the
-/// header that came (`BlockContext::write_revision` computes it from the
-/// tree), so a root that is not the tree's gives the block another id
-/// than the one it arrived under.
+/// header that came (`BlockContext::write_revision` computes it), so
+/// another one gives the block another id than the one it arrived under.
 const NOT_THE_BLOCKS_ID: &str = "blockId does not match";
 
-/// A BLOCK WHOSE HEADER CARRIES A DEPLOYMENT ROOT THAT IS NOT THE ROOT OF
-/// THE TREE ITS WRITES LEAVE IS NOT TAKEN. The header has the member, so
-/// the rule that every header has a root lets it through; and the block
-/// is otherwise as its producer made it, with a signature that holds for
-/// the header as it stands. Three wrong roots: the right one with its
-/// first byte changed, with its last byte changed, and the root of the
-/// block before (what a producer that did not look at the block's writes
-/// would send). For the first block of a chain and for a later one.
+/// A BLOCK WHOSE HEADER CARRIES ANOTHER `merkleRoot` THAN THE BLOCK BEFORE
+/// IT LEFT IS NOT TAKEN. The block is otherwise as its producer made it,
+/// with a signature that holds for the header as it stands. Three wrong
+/// roots: the right one with its first byte changed, with its last byte
+/// changed, and the root of the header before (what a producer that is one
+/// block behind would send). For the first block of a chain and for a later
+/// one.
 ///
 /// WHERE IT ARRIVES the block is known and has a header state, as any
-/// block whose header reads; the node executes it, ends it with the root
-/// of its own tree, finds another id than the block's, and rejects it in
+/// block whose header reads; the node executes it, ends it with its
+/// own root, finds another id than the block's, and rejects it in
 /// those words: the head stays where it was, the block never has an
 /// executed state, and sent again it is skipped. WHERE IT IS EXECUTED
 /// (`fork_db::execute_block`, whoever hands it the block) the failure is
 /// the same words. And the block as it was made is taken afterwards.
 ///
-/// Why it matters: the root is what a light client holds a proof of an
-/// account's code against. A node that took the header's word for it
+/// Why it matters: the root is what a light client holds a proof against. A node that took the header's word for it
 /// would sign and pass on a root that no state has.
 #[test]
-fn a_block_whose_header_has_a_root_that_is_not_the_trees_is_not_taken() {
+fn a_block_whose_header_has_another_merkle_root_is_not_taken() {
     let (first, later) = two_blocks("wrong-root-producer");
-    let root_of = |block: &SignedBlock| block.block.header.deploymentRoot.expect("a root");
+    let root_of = |block: &SignedBlock| block.block.header.merkleRoot;
     let with_root = |block: &SignedBlock, root: Checksum256| {
         let mut block = block.clone();
-        block.block.header.deploymentRoot = Some(root);
+        block.block.header.merkleRoot = root;
         block
     };
     let byte_changed = |block: &SignedBlock, at: usize| {
@@ -343,8 +333,8 @@ fn a_block_whose_header_has_a_root_that_is_not_the_trees_is_not_taken() {
     }
     assert_eq!(follower.receive(&later), Ok(Some(id_of(&later))));
     assert_eq!(
-        follower.db.get_head_state().info.header.deploymentRoot,
-        Some(root_of(&later)),
+        follower.db.get_head_state().info.header.merkleRoot,
+        root_of(&later),
         "the head has the root its producer gave it"
     );
 
@@ -369,9 +359,9 @@ fn a_block_whose_header_has_a_root_that_is_not_the_trees_is_not_taken() {
 /// door's own word).
 const NOT_A_PACKING: &str = "block: its bytes are not exactly the packing of what they hold";
 
-/// What it says of a block whose header has 33 bytes where its root is:
-/// no reader makes a root of them, so the refusal is the reader's.
-const NOT_A_ROOT: &str = "block: pssz: optional<fixed> span mismatch";
+/// What it says of a block whose header is cut short: the refusal is the
+/// reader's.
+const NOT_A_HEADER: &str = "block: pssz: ";
 
 fn le32(bytes: &[u8], at: usize) -> usize {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
@@ -425,85 +415,80 @@ fn with_header(signed: &[u8], header: &[u8]) -> Vec<u8> {
     with_first_member(signed, &[4, 8], &block)
 }
 
-/// A packed header with one more place after its own, holding `tail`: as
-/// a later program that knew one more member would pack it. The header's
-/// own places come after its 152 bytes of fixed-size members; each points
-/// four bytes later.
-fn with_a_place(header: &[u8], tail: &[u8]) -> Vec<u8> {
+/// A packed header with the places up to a fifth, which no node knows and
+/// which holds `tail`: as a later program that knew one more member would
+/// pack it. The header's own places come after its 152 bytes of fixed-size
+/// members; each points as much later as there are places more. A place
+/// between that holds nothing stands for an absent member, but that of
+/// `authCode` (the second), whose absence has the byte 00 there.
+fn with_a_fifth_place(header: &[u8], tail: &[u8]) -> Vec<u8> {
     let fixed = le32(header, 0);
-    let mut out = ((fixed + 4) as u32).to_le_bytes().to_vec();
-    out.extend_from_slice(&header[4..4 + fixed]);
+    let places = (fixed - 152) / 4;
+    let more = 4 * (5 - places);
+    let mut out = ((fixed + more) as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(&header[4..4 + 152]);
     for at in (152..fixed).step_by(4) {
-        let moved = (le32(&out, 4 + at) + 4) as u32;
-        out[4 + at..8 + at].copy_from_slice(&moved.to_le_bytes());
+        out.extend_from_slice(&((le32(header, 4 + at) + more) as u32).to_le_bytes());
     }
-    out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    let mut between = Vec::new();
+    for place in places..5 {
+        let at = header.len() - 4 + more + between.len();
+        out.extend_from_slice(&(at as u32).to_le_bytes());
+        if place == 1 {
+            between.push(0);
+        }
+    }
     out.extend_from_slice(&header[4 + fixed..]);
+    out.extend_from_slice(&between);
     out.extend_from_slice(tail);
     out
 }
 
-/// One byte after the header's last.
-fn with_a_byte(header: &[u8]) -> Vec<u8> {
-    [header, &[0]].concat()
-}
-
-/// Three of the forms of `refused` in
-/// doc/consensus/vectors/block-header-v2.json, each as what makes it of a
-/// header that has a deployment root and nothing after it (which is what
-/// the header of a block is): the form's name, whether a reader that
-/// skips places it does not know reads the form (the file's
-/// `aReaderThatSkipsReadsIt`), and the making. Each making is held to the
-/// file: of the file's header it makes the file's bytes, and the file
+/// Three forms that are no header, each as what makes it of a block's: the
+/// form's name, whether a reader that skips places it does not know reads
+/// it, and the making. The first two are forms of `refused` in
+/// doc/consensus/vectors/block-header-v2.json, and each making is held to
+/// the file: of the file's header it makes the file's bytes, and the file
 /// says of the form that it is one of those it refuses.
 ///
-/// * a sixth place, which no node knows, holding the number 7;
-/// * a sixth place holding nothing;
-/// * a root of 33 bytes: the 32 and one byte 00 more.
+/// * a fifth place, which no node knows, holding the number 7;
+/// * a fifth place holding nothing;
+/// * the header without its last byte.
 #[allow(clippy::type_complexity)]
 fn forms_of_the_vectors() -> Vec<(&'static str, bool, Box<dyn Fn(&[u8]) -> Vec<u8>>)> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../doc/consensus/vectors/block-header-v2.json");
     let file: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let field = |of: &serde_json::Value, name: &str| unhex(of[name].as_str().unwrap());
-    let named = |list: &str, name: &str| {
-        file[list]
+    let mut forms: Vec<(&'static str, bool, Box<dyn Fn(&[u8]) -> Vec<u8>>)> = vec![
+        (
+            "unknownFifthHoldsANumber",
+            true,
+            Box::new(|header: &[u8]| with_a_fifth_place(header, &[7, 0, 0, 0])),
+        ),
+        (
+            "fivePlacesLastTwoEmpty",
+            true,
+            Box::new(|header: &[u8]| with_a_fifth_place(header, &[])),
+        ),
+    ];
+    for (name, skipped, make) in &forms {
+        let form = file["refused"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|entry| entry["name"] == name)
-            .unwrap_or_else(|| panic!("{list} of the vectors has no {name}"))
-            .clone()
-    };
-    // The header the three are forms of: one with a root after an empty
-    // place, as a block's has. (The file makes the form with 33 bytes of
-    // the same header without its root, by giving the root's place those
-    // bytes: the same bytes as this header and one more.)
-    let with_root = field(
-        &named("deploymentCases", "deploymentRoot-previousDelta"),
-        "header",
-    );
-    let forms: Vec<(&'static str, Box<dyn Fn(&[u8]) -> Vec<u8>>)> = vec![
-        (
-            "unknownSixthAfterDeploymentRoot",
-            Box::new(|header: &[u8]| with_a_place(header, &[7, 0, 0, 0])),
-        ),
-        (
-            "sixthEmptyAfterDeploymentRoot",
-            Box::new(|header: &[u8]| with_a_place(header, &[])),
-        ),
-        ("deploymentRootOf33Bytes", Box::new(with_a_byte)),
-    ];
+            .find(|form| form["name"] == *name)
+            .unwrap_or_else(|| panic!("the vectors have no {name}"));
+        let field = |name: &str| unhex(form[name].as_str().unwrap());
+        assert_eq!(make(&field("of")), field("bytes"), "{name}");
+        assert_eq!(form["aReaderThatSkipsReadsIt"], *skipped, "{name}");
+    }
+    forms.push((
+        "cutShort",
+        false,
+        Box::new(|header: &[u8]| header[..header.len() - 1].to_vec()),
+    ));
     forms
-        .into_iter()
-        .map(|(name, make)| {
-            let form = named("refused", name);
-            assert_eq!(make(&with_root), field(&form, "bytes"), "{name}");
-            let skipped = form["aReaderThatSkipsReadsIt"].as_bool().unwrap();
-            (name, skipped, make)
-        })
-        .collect()
 }
 
 /// A BLOCK WHOSE HEADER BYTES ARE NOT EXACTLY A PACKED HEADER IS REFUSED
@@ -567,7 +552,7 @@ fn a_block_whose_header_is_not_exactly_a_packed_header_is_refused_at_the_door() 
             NOT_A_PACKING
         } else {
             assert!(read.is_err(), "{name}: no reader takes it");
-            NOT_A_ROOT
+            NOT_A_HEADER
         };
         assert_ne!(hash_of(&inexact), id, "{name}");
 
@@ -575,7 +560,7 @@ fn a_block_whose_header_is_not_exactly_a_packed_header_is_refused_at_the_door() 
             .db
             .insert(&bytes)
             .expect_err(&format!("{name}: the block was taken"));
-        assert_eq!(error.to_string(), words, "{name}");
+        assert!(error.to_string().starts_with(words), "{name}: {error}");
         for of in [id, hash_of(&inexact)] {
             assert!(node.db.get(&of).unwrap().is_none(), "{name}: a block");
             assert!(node.db.get_state(&of).is_none(), "{name}: a state");

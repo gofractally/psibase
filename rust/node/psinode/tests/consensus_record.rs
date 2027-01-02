@@ -106,8 +106,6 @@ fn block(previous: &Checksum256, num: u32, term: u32, producer: &str, salt: i64)
                 producer: account(producer),
                 term,
                 commitNum: 1,
-                // (no row of the deployment tree is in these states)
-                deploymentRoot: Some(psibase::deployments::empty()),
                 ..Default::default()
             },
             ..Default::default()

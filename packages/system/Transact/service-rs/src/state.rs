@@ -514,13 +514,8 @@ fn close_storage_window() -> (StorageUsage, StorageUsage) {
 //   WAS TOLD, which is the reading taken before its end is called. A
 //   transaction has exactly two calls of its billing service: nothing is
 //   read and nobody is called when the end has returned. So what the end
-//   itself stored (a row a settlement made) is here, and what the save of
-//   the event tree's root stored: the root is saved last, after
-//   everything of the billing service has run, so that a billing service
-//   can emit an event of the proven kind while it settles (the tree's row
-//   grows in a transaction that emitted such an event, and a block's
-//   start empties it again). Both are told with the next end, as the
-//   system's, and once: that end takes the row away.
+//   itself stored (a row a settlement made) is here. It is told with the
+//   next end, as the system's, and once: that end takes the row away.
 //
 // An ordinary transaction stores nothing net after its last reading, and
 // writes no row for it.
@@ -1191,22 +1186,6 @@ fn can_act_as_any_account(service: AccountNumber) -> bool {
         .is_some_and(|row| row.flags & CodeRow::IS_PRIVILEGED != 0)
 }
 
-// Asks the event indexer for the merkle root of the events and writes it
-// into the status row. THE SYSTEM'S OWN WRITE, and the last thing of a
-// transaction: nothing of a billing service runs after it, so no code of
-// one can emit an event the saved root does not cover. Nobody is charged
-// for it (see `keep_untold`).
-#[inline(never)]
-fn save_event_merkle_root(indexer: AccountNumber) {
-    let root = events::Wrapper::call_to(indexer).saveMerkle();
-    let native = native(KvMode::ReadWrite);
-    let mut status = kv_get::<StatusRow, _>(&native, &status_key())
-        .unwrap()
-        .unwrap();
-    status.current.eventMerkleRoot = root;
-    kv_put(&native, &status_key(), &status);
-}
-
 /// THE GAS A TRANSACTION STATES FOR THE CHECKS OF ITS CLAIMS, in the units
 /// a run is counted in: what its sender is billed for them, whatever the
 /// checks used (doc/consensus/claims-build.md, 4.7). It is the library's
@@ -1456,17 +1435,8 @@ pub fn process_transaction(
         told = Some(reading);
     }
 
-    // THE ROOT OF THE EVENT TREE IS SAVED LAST: after the end, so that an
-    // event of the proven kind a billing service emitted while it settled
-    // is under the root, and after everything of the billing service, so
-    // that none of its code can run into the refusal of an event emitted
-    // after the save.
-    if let Some(indexer) = EventIndexerTable::read_write().get_index_pk().get(&()) {
-        save_event_merkle_root(indexer.service);
-    }
-
     // What was stored after the last reading the billing service was
-    // told (what its end stored, and the save): kept for the next end,
+    // told (what its end stored): kept for the next end,
     // which hands it on in `systemStored`. And all of the node's own
     // transaction at a block's start, which told no billing service
     // anything.

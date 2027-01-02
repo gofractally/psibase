@@ -178,32 +178,23 @@ impl std::fmt::Display for ProducerSet {
     }
 }
 
-/// A state that is taken as the state of `head` (a store that is opened, a
-/// snapshot, a state that is signed): the head's header has the root of
-/// the deployment tree (`header_validation::deployment_root`), the head's
-/// id is that header's, and the root row of the state's tree names that
-/// root. The root row is all that is compared: the tree's other rows are
-/// not walked here.
+/// The head a state names, where the state is taken (a store that is opened,
+/// a snapshot, a state that is signed): the head's id is its header's. What
+/// the state has of the state tree, no header up to the head commits (that
+/// is the next one's): what is signed of the state does (`stateRoot`).
 ///
-/// WHOSE FAULT A FAILURE IS depends on who put the rows there. Here it is
-/// a plain refusal, which is right for a snapshot that is loaded, from a
-/// peer or from a file: the state that is asked is this node's own rows
-/// with the snapshot's put on top of them (a loader starts from the state
-/// of the block the node had committed, `LightHeaderState::revision`), and
-/// the refusal is laid to what came. A state that state deltas make is
-/// the same kind, and is held to the same three conditions in plain words
-/// by `state_deltas.rs`. A state of this node's own store, which nobody
-/// else wrote, is asked through [`check_own_deployment_head`].
-pub fn check_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
-    let root = crate::header_validation::deployment_root(&head.header)?;
+/// WHOSE FAULT A FAILURE IS depends on who put the rows there. Here it is a
+/// plain refusal, which is right for a snapshot that is loaded, from a peer
+/// or from a file. A state of this node's own store, which nobody else
+/// wrote, is asked through [`check_own_head`].
+pub fn check_head_id(head: &BlockInfo) -> Result<()> {
     check(
         psibase::block_id(&head.header) == head.blockId,
-        "deployment header differs from head id",
-    )?;
-    crate::deployments::check_root(db, root)
+        "the head's header differs from its id",
+    )
 }
 
-/// [`check_deployment_head`] of a state of this node's own store: what the
+/// [`check_head_id`] of a state of this node's own store: what the
 /// store has for a block it executed or took. Nobody else wrote that
 /// state, so one that fails the check is damage to this node's own state,
 /// whoever made the node look at it: it is the store's failure
@@ -223,8 +214,8 @@ pub fn check_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
 ///   nothing is named and the node does NOT stop: the peer that asked is
 ///   disconnected, the error is counted as its own, and so is the next
 ///   peer that asks.
-fn check_own_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
-    check_deployment_head(db, head).map_err(crate::deployments::own)
+fn check_own_head(head: &BlockInfo) -> Result<()> {
+    check_head_id(head).map_err(crate::deployments::own)
 }
 
 /// What stops the reading of the status of a state of this node's own
@@ -232,7 +223,7 @@ fn check_own_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
 /// does not decode or has no head. The node wrote that row at the end of
 /// the block, so it is damage to this node's own state and leaves as the
 /// store's failure ([`Error::Storage`]), as a state that is not the state
-/// of its head does ([`check_own_deployment_head`], whose error is the
+/// of its head does ([`check_own_head`], whose error is the
 /// store's already and passes as it is).
 ///
 /// EVERY plain error of that reading is turned, whatever its cause: also
@@ -385,12 +376,14 @@ pub fn build_state_checksum(
     let db = Database::new(system_context.shared_database.clone(), revision.clone());
     let _session = db.start_read()?;
     let events = hash_events(&db)?;
-    Ok(StateChecksum::with_events(
+    let mut checksum = StateChecksum::with_events(
         hash_database(&db, DbId::Service)?,
         hash_database(&db, DbId::Native)?,
         events.roots,
         events.rows,
-    ))
+    );
+    checksum.stateRoot = crate::state_tree::advance(&db)?.root;
+    Ok(checksum)
 }
 
 /// The `events` databases a state checksum and a snapshot cover: those of
@@ -509,7 +502,7 @@ impl BlockHeaderState {
         let db = Database::new(system_context.shared_database.clone(), revision.clone());
         let _session = db.start_read()?;
         // (Every caller passes a state of this node's own store.)
-        check_own_deployment_head(&db, &info)?;
+        check_own_head(&info)?;
         let mut result = BlockHeaderState {
             info,
             revision: Some(revision),
@@ -538,12 +531,6 @@ impl BlockHeaderState {
         info: BlockInfo,
         revision: Option<ConstRevisionPtr>,
     ) -> Result<BlockHeaderState> {
-        // Every header has the root of the deployment tree, the first
-        // block's too: a block without it gets no state, and so is never
-        // executed. (Where a block arrives, `insert_decoded`, the block
-        // itself is kept before this is asked, as before any failure
-        // here: it stays known, with no state, until it is collected.)
-        crate::header_validation::deployment_root(&info.header)?;
         let mut result = BlockHeaderState {
             info,
             revision,
@@ -2063,11 +2050,6 @@ impl ForkDb {
                 while let Some(rev) = revision {
                     // Initialize state
                     let info = this.read_head(&rev)?;
-                    // A stored head without the root is no state this
-                    // node made: the store's failure, as the check of
-                    // the state is that follows (`from_revision`).
-                    crate::header_validation::deployment_root(&info.header)
-                        .map_err(crate::deployments::own)?;
                     let id = info.blockId;
                     let num = info.header.blockNum;
                     let previous = info.header.previous;
@@ -4453,27 +4435,27 @@ impl ForkDb {
     /// node, so damage that shows in it is the store's failure
     /// ([`Error::Storage`]): no status row, a status row that does not
     /// decode or has no head ([`own_state`]), and a state that is not the
-    /// state of its head ([`check_own_deployment_head`]).
+    /// state of its head ([`check_own_head`]).
     fn get_status(&self, revision: Option<ConstRevisionPtr>) -> Result<StatusRow> {
         let Some(revision) = revision else {
             return Err(Error::msg("Missing revision for state signature"));
         };
-        self.status_held(revision, check_own_deployment_head)
+        self.status_held(revision, check_own_head)
             .map_err(own_state)
     }
 
     /// The status row of the state of a snapshot's loader (this node's own
     /// rows with the snapshot's put on top of them), with the state held
     /// to the head the row names. A state that fails that is refused, in
-    /// plain words ([`check_deployment_head`]).
+    /// plain words ([`check_head_id`]).
     fn taken_status(&self, revision: ConstRevisionPtr) -> Result<StatusRow> {
-        self.status_held(revision, check_deployment_head)
+        self.status_held(revision, check_head_id)
     }
 
     fn status_held(
         &self,
         revision: ConstRevisionPtr,
-        head_check: fn(&Database, &BlockInfo) -> Result<()>,
+        head_check: fn(&BlockInfo) -> Result<()>,
     ) -> Result<StatusRow> {
         // look up active producers
         let db = Database::new(self.system_context.shared_database.clone(), revision);
@@ -4485,7 +4467,7 @@ impl ForkDb {
             .head
             .as_ref()
             .ok_or_else(|| Error::msg("StatusRow missing head"))?;
-        head_check(&db, head)?;
+        head_check(head)?;
         Ok(status)
     }
 

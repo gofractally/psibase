@@ -1063,10 +1063,12 @@ pub struct BlockHeader {
     // it was (a service compiled then) reads every member it knows.
     pub trxHash: Checksum256,
 
-    // The merkle root of events generated while processing the block.
-    // It is zero-initialized at the start of a block and
-    // may be updated by services..
-    pub eventMerkleRoot: Checksum256,
+    /// What can be proven of the block BEFORE this one
+    /// (doc/consensus/provable-state.md): the root over the state it left
+    /// (every account's code, and the values services committed to) and
+    /// over its merkle events (`psibase_provable::merkle_root`). In a
+    /// chain's first block, of a state and events with nothing in them.
+    pub merkleRoot: Checksum256,
 
     // If newConsensus is set, activates joint consensus on
     // this block. Joint consensus must not be active already.
@@ -1095,15 +1097,6 @@ pub struct BlockHeader {
     // none. It is part of the block hash. A trailing optional: a header
     // without it has the bytes it had before the member existed.
     pub deltaSet: Option<DeltaSetRef>,
-
-    /// The root of the deployment tree as this block leaves it
-    /// (doc/consensus/deployment-directory.md): of every account's code
-    /// and code entries. It is part of the block's id, in a light record
-    /// too. The member is the last and is optional in the bytes, so this
-    /// type reads and packs a header without it; THE RULE is the node's:
-    /// every header of every chain has it, a chain's first block
-    /// included, and a block whose header has none is refused.
-    pub deploymentRoot: Option<Checksum256>,
 }
 
 /// What names an attested delta set
