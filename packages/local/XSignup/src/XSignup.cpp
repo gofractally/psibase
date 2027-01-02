@@ -3,6 +3,7 @@
 #include <SignupPages.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <format>
 #include <map>
 #include <psibase/HttpHeaders.hpp>
@@ -102,28 +103,8 @@ namespace
    // `partnerSeconds` is. The node pushes it itself, at once; it is given
    // all a signer may give, for a chain whose next block is slow.
    constexpr auto inviteSeconds = static_cast<std::uint32_t>(hashSignAhead.count());
-   // How long an invite is awaited, and so how long an invite request is
-   // held. It leaves ten seconds after the transaction has expired, so that
-   // when the wait ends without an invite there will be none from that
-   // transaction. The ticket lives on: the page's next request signs a new
-   // transaction.
-   constexpr auto inviteAwait = std::chrono::seconds(inviteSeconds + 10);
-   // Held invite requests are looked at this often.
-   constexpr auto invitePollInterval = std::chrono::milliseconds(500);
-   // The most invite requests held at once. One more is answered
-   // `not-confirmed` at once; its ticket lives on and can ask again.
-   constexpr std::size_t maxHeldInvites = 64;
    // The limits are counted over this long.
    constexpr auto inviteWindow = std::chrono::hours(24);
-   // The most invites one provider identity is given in that time: the
-   // first, and two more for a browser that lost the link's secret. Each
-   // one costs the operator what the invite service takes for it.
-   constexpr std::uint32_t maxInvitesPerIdentityPerDay = 3;
-   // An invite this node made is first looked at again this long after
-   // (most are used within minutes), and so many are looked at with each
-   // invite that is asked for.
-   constexpr auto        firstLook   = std::chrono::minutes(10);
-   constexpr std::size_t sweepAtOnce = 4;
    // How long a provider is waited for when the browser has come back from
    // it for a ticket: the browser waits meanwhile, in a navigation.
    constexpr auto providerWait = std::chrono::seconds(15);
@@ -1004,33 +985,12 @@ namespace
       status.inviter        = config.inviter;
       status.host           = to<XHttp>().rootHost(req.host);
       status.invite_service = config.invite_service;
-      if (chainIsBooted() && config.invite_service)
+      if (chainIsBooted())
       {
          std::string why;
          status.open = config.open && issuingNow(config, why).has_value();
          if (config.open && !status.open)
             status.why = std::move(why);
-      }
-      else if (chainIsBooted())
-      {
-         auto offered = offeredNow(config);
-         status.open  = config.open && offered.can && inviterReady(config);
-         if (config.open && !status.open && !NodeVault::unlocked())
-            status.why = lockedText;
-         // NOT OPEN WHILE THE INVITING ACCOUNT CANNOT PAY FOR ONE INVITE
-         // (gofractally/psibase#3561). A visitor told "open" goes to a
-         // provider and back before the invite is asked for, and that
-         // request was the first to fail. Asked only where all else is in
-         // order, so the account is there and the vault unlocked; by the
-         // reckoning the operator is shown (GET /inviter: `covers`).
-         if (status.open && invitesCovered(config) == 0)
-         {
-            status.open = false;
-            status.why  = unfundedText;
-         }
-         status.gift  = offered.gift;
-         status.fuel  = offered.fuel;
-         status.unit  = offered.unit;
       }
       // A provider is offered while its secret can be read (see providerSecret)
       for (const auto& p : config.providers)
@@ -1808,12 +1768,6 @@ namespace
 
    // --------------------------------------------------------- the invite
 
-   // The chain's time: the head block's.
-   TimePointSec chainNow()
-   {
-      return std::chrono::time_point_cast<Seconds>(to<Transact>().headBlock().time);
-   }
-
    // An invite's id as its address has it: base 36, lower case
    // (packages/user/Invite/query-service, `id_text`).
    std::string addressOf(std::uint32_t id)
@@ -1825,15 +1779,6 @@ namespace
          id /= 36;
       } while (id);
       return out;
-   }
-
-   // An id nobody could aim at: 32 random bits, never 0.
-   std::uint32_t newInviteId()
-   {
-      std::uint32_t id = 0;
-      while (!id)
-         raw::getRandom(reinterpret_cast<char*>(&id), sizeof(id));
-      return id;
    }
 
    Action actionAs(AccountNumber     sender,
@@ -1852,86 +1797,6 @@ namespace
       return TokensAddress::held(Invite::service, inviter, Invite::kindDeposit);
    }
 
-   // A payment between the inviter's own balance and its deposit with the
-   // invite service, sent by the inviter.
-   Action pay(AccountNumber inviter, std::uint32_t token, TokensAddress from, TokensAddress to_,
-              std::uint64_t amount)
-   {
-      return actionAs(inviter, Tokens::service, "transfer",
-                psio::to_pssz(std::tuple{token, std::move(from), std::move(to_), Quantity{amount},
-                                         psibase::Memo{}, std::vector<std::uint8_t>{},
-                                         Tokens::TransferFlags{}, Tokens::Terms{}}));
-   }
-
-   // THE TRANSACTION THAT MAKES AN INVITE, as the inviting account:
-   //
-   //   invite.openDeposits           the deposit's place exists
-   //   invite.delInvite(replaced)    the identity's unused invite is taken
-   //                                 back: what it held returns to the deposit
-   //   tokens.transfer               the account's own balance -> its deposit:
-   //                                 exactly what this invite takes beyond
-   //                                 what came back, never a float
-   //   invite.hostInvite             the invite, with the fuel and the gift
-   //
-   // `refund`: what `replaced` holds (its fuel and gift), nothing without it,
-   // in the token it was made in (`refundToken`). If more comes back than
-   // the new invite takes (the operator lowered what an invite gives), the
-   // rest is paid out of the deposit again.
-   //
-   // WHERE NOBODY BILLS the transaction is `invite.hostInvite` with no fuel
-   // and no gift, after `invite.delInvite(replaced)` if there is one to
-   // take back: no deposit is opened (there is no token to open one in)
-   // and nothing is paid.
-   //
-   // What a replaced invite gives back counts toward the new one only where
-   // it is in the token the new one is paid in. Where it is not (the
-   // network bills in another token since, or nobody bills now) it is paid
-   // out of the deposit whole, in its own token.
-   std::vector<Action> inviteActions(AccountNumber                       inviter,
-                                     const Terms&                        terms,
-                                     std::uint32_t                       id,
-                                     const std::vector<std::uint8_t>&    fingerprint,
-                                     const std::string&                  sealed,
-                                     std::optional<std::uint32_t>        replaced,
-                                     std::uint64_t                       refund,
-                                     std::uint32_t                       refundToken)
-   {
-      std::vector<Action> actions;
-      if (terms.billed())
-         actions.push_back(
-             actionAs(inviter, Invite::service, "openDeposits", psio::to_pssz(std::tuple{})));
-      if (replaced)
-         actions.push_back(
-             actionAs(inviter, Invite::service, "delInvite", psio::to_pssz(std::tuple{*replaced})));
-      // What came back in another token than this invite's is no part of
-      // the reckoning below: it leaves the deposit as it came.
-      std::uint64_t elsewhere = 0;
-      if (refund > 0 && !(terms.billed() && refundToken == terms.token))
-      {
-         elsewhere = refund;
-         refund    = 0;
-      }
-      // (All three are 0 where nobody bills: nothing is paid in.)
-      auto takes = terms.fuel + terms.gift + terms.cost;
-      if (takes > refund)
-         actions.push_back(pay(inviter, terms.token, TokensAddress::own(inviter),
-                                depositOf(inviter), takes - refund));
-      auto                 packed = psio::to_pssz(AsksInvite::InvPayload{fingerprint, sealed});
-      std::vector<uint8_t> payload(packed.begin(), packed.end());
-      // (`hostInvite`: the invite of a host's sign-up. It says so of itself,
-      // and no favor toward the inviting account comes of it.)
-      actions.push_back(actionAs(inviter, Invite::service, "hostInvite",
-                           psio::to_pssz(std::tuple{id, std::move(payload), Quantity{terms.fuel},
-                                                    Quantity{terms.gift}})));
-      if (refund > takes)
-         actions.push_back(pay(inviter, terms.token, depositOf(inviter),
-                                TokensAddress::own(inviter), refund - takes));
-      if (elsewhere > 0)
-         actions.push_back(pay(inviter, refundToken, depositOf(inviter),
-                                TokensAddress::own(inviter), elsewhere));
-      return actions;
-   }
-
    // Signs as the inviting account, with its key in the node's vault, and
    // hands the transaction to the node, as it takes a pushed one. False,
    // with the vault's reason, where the vault signs nothing (locked).
@@ -1944,92 +1809,7 @@ namespace
       return true;
    }
 
-   // WHAT BECOMES OF THE INVITES THIS NODE MADE. A few of those whose time
-   // to be looked at has come are looked at with each invite that is asked
-   // for (a timer's callback cannot set the next timer, so there is no
-   // clock of its own for this), and what there is to do goes in ONE
-   // transaction of its own, after the visitor's: if it fails, nothing of
-   // the sign-up does.
-   //
-   //   used                  invite.delInvite: the invite's row and its
-   //                         credential go (the record of the gift stays)
-   //   unused, expired       invite.reclaim, and what it held is paid out of
-   //                         the deposit, back into the account's balance
-   //   reclaimed by another  the same payment (anybody may send `reclaim`)
-   //   unused, not expired   looked at again when it expires
-   //   not there             the transaction that was to make it failed
-   void sweep(const SignupConfig& config)
-   {
-      auto                      now = chainNow();
-      std::vector<SignupInvite> due;
-      PSIBASE_SUBJECTIVE_TX
-      {
-         due.clear();
-         for (auto row : XSignup{}.open<SignupInviteTable>().getIndex<1>())
-         {
-            if (row.look > now || due.size() >= sweepAtOnce)
-               break;
-            due.push_back(std::move(row));
-         }
-      }
-      if (due.empty())
-         return;
-      using AsksInvite::GiftState;
-      std::vector<Action>       actions;
-      std::vector<SignupInvite> later;
-      for (auto& row : due)
-      {
-         auto gift = to<Invite>().getGift(row.id);
-         // (An invite made as another account, before the operator named
-         // this one, is not this account's to close.)
-         if (!gift || gift->inviter != config.inviter)
-            continue;
-         // (Nothing for an invite made where nobody billed: it has no
-         // token, and no payment of nothing is put into the transaction.)
-         auto held  = gift->fuel.value + gift->gift.value;
-         auto exists = to<Invite>().getInvite(row.id).has_value();
-         if (gift->state == GiftState::used)
-         {
-            if (exists)
-               actions.push_back(actionAs(config.inviter, Invite::service, "delInvite",
-                                    psio::to_pssz(std::tuple{row.id})));
-         }
-         else if (gift->state == GiftState::open && gift->expires > now)
-         {
-            row.look = gift->expires;
-            later.push_back(row);
-         }
-         else if (gift->state == GiftState::open)
-         {
-            actions.push_back(
-                actionAs(config.inviter, Invite::service, "reclaim", psio::to_pssz(std::tuple{row.id})));
-            if (held > 0)
-               actions.push_back(pay(config.inviter, gift->token, depositOf(config.inviter),
-                                      TokensAddress::own(config.inviter), held));
-         }
-         else if (gift->state == GiftState::expired && held > 0)
-            actions.push_back(pay(config.inviter, gift->token, depositOf(config.inviter),
-                                   TokensAddress::own(config.inviter), held));
-         // (Cancelled: this node took it back when it made the one after
-         // it, in that transaction.)
-      }
-      PSIBASE_SUBJECTIVE_TX
-      {
-         auto table = XSignup{}.open<SignupInviteTable>();
-         for (const auto& row : due)
-            table.erase(row.id);
-         for (const auto& row : later)
-            table.put(row);
-      }
-      // (Where the vault signs nothing now, the invites looked at are
-      // looked at again by nobody: what they held stays with the invite
-      // service, which the inviting account can take back at any time.)
-      std::string why;
-      if (!actions.empty())
-         submitAsInviter(std::move(actions), why);
-   }
-
-   // An answer of /invite
+   // What a request that was held for an invite is answered with
    struct InviteReply
    {
       std::uint32_t id = 0;
@@ -2164,222 +1944,6 @@ namespace
       return Standing{Standing::idle, {}};
    }
 
-   struct InviteRequest
-   {
-      std::string ticket;
-      // SHA-256 of the invite key's public half (DER), 64 hex digits
-      std::string fingerprint;
-      // The key's private half sealed under the link's secret, base64url
-      std::string sealed;
-      PSIO_REFLECT(InviteRequest, attr(ticket, utf8), attr(fingerprint, utf8), attr(sealed, utf8))
-   };
-
-   // What an invite request is answered with
-   struct InviteOutcome
-   {
-      // The request waits for the invite (see holdInvite)
-      bool hold = false;
-      // The answer, when the request does not wait
-      HttpReply reply;
-   };
-
-   // 32 bytes as lowercase hex
-   bool validFingerprint(std::string_view text)
-   {
-      return text.size() == 64 && std::ranges::all_of(text, [](char c) {
-                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-             });
-   }
-
-   // The sealed key as the invite's page reads it: base64url, of a length a
-   // sealed P-256 key has.
-   bool validSealed(std::string_view text)
-   {
-      return text.size() >= 64 && text.size() <= 512 &&
-             std::ranges::all_of(
-                 text, [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_'; });
-   }
-
-   // The work of POST /invite, once the request is known to be this host's
-   // own page's and well formed. `req` is looked at for the ticket's cookie
-   // only; `cookie` is set to what the answer does with that cookie, when it
-   // does anything.
-   InviteOutcome inviteTicket(const HttpRequest&         req,
-                              const InviteRequest&       body,
-                              std::optional<HttpHeader>& cookie)
-   {
-      auto refuse = [](std::string_view code, std::string_view text = {})
-      { return InviteOutcome{.reply = refusalReply(refusalOf(code, text))}; };
-      if (!validTicketId(body.ticket))
-         return refuse("ticket-unknown");
-      // Before a chain there are no accounts and no invites.
-      if (!chainIsBooted())
-         return refuse("closed");
-      auto found = readTicket(body.ticket);
-      if (!found)
-         return refuse("ticket-unknown");
-      auto row = std::move(*found);
-      // The ticket's text is not enough: it is taken from the browser it
-      // was issued to. Any other changes nothing, and is told nothing of
-      // the ticket.
-      auto secret = holderSecret(req, row);
-      if (!secret)
-         return refuse("other-browser");
-      if (row.expires <= wallNow())
-      {
-         cookie = ticketCookie(row, {});
-         return refuse("ticket-expired");
-      }
-      touchTicket(row);
-      cookie = ticketCookie(row, *secret);
-      if (row.provider.empty())
-         return refuse("not-verified");
-
-      // The identity the ticket belongs to. ONE IDENTITY, ONE ACCOUNT: once
-      // its invite was used there is no other.
-      std::optional<SignupLink> link;
-      PSIBASE_SUBJECTIVE_TX
-      {
-         link = XSignup{}.open<SignupLinkTable>().get(std::tuple{row.provider, row.subject});
-      }
-      if (!link)
-         return refuse("not-verified");
-      auto settled = settle(std::move(*link));
-      if (settled.account)
-         return refuse("has-account", "That sign-in has the account " + settled.account->str() +
-                                          " already. Log in with its username.");
-
-      // An invite asked for with this very key, in progress or made, is
-      // what this request has: nothing more is signed.
-      auto standing = standingOf(row);
-      if (row.fingerprint == body.fingerprint)
-      {
-         // (Made, and still there to be used: one that has run out or was
-         // taken back since is not what the page is sent to.)
-         if (standing.kind == Standing::invited)
-            if (auto gift = giftOf(*row.invite);
-                gift && gift->state == AsksInvite::GiftState::open &&
-                gift->expires > chainNow())
-               return InviteOutcome{.reply = std::move(standing.reply)};
-         if (standing.kind == Standing::pending)
-            return InviteOutcome{.hold = true};
-      }
-      else if (standing.kind == Standing::pending)
-         // Another key while the first is being made: one at a time.
-         return refuse("not-confirmed", "Your invitation is being made. Try again in a moment.");
-
-      auto config = readConfig();
-      if (!config.open || !inviterReady(config))
-         return refuse("closed");
-      std::string why;
-      auto        terms = termsNow(config, why);
-      if (!terms)
-         return refuse("closed", why);
-
-      // The identity's invite that nobody used is taken back in the
-      // transaction that makes the new one: the browser that had its
-      // secret is gone, and the secret with it.
-      std::optional<std::uint32_t> replaced;
-      std::uint64_t                refund      = 0;
-      std::uint32_t                refundToken = 0;
-      if (settled.invite)
-         if (auto old = giftOf(*settled.invite);
-             old && old->inviter == config.inviter &&
-             old->state == AsksInvite::GiftState::open &&
-             to<Invite>().getInvite(*settled.invite))
-         {
-            replaced    = settled.invite;
-            refund      = old->fuel.value + old->gift.value;
-            refundToken = old->token;
-         }
-
-      // The limits, and the invite's place under them, in one step with
-      // the look at the ticket: of two requests that come together one
-      // signs, and the other is told to ask again.
-      auto        id       = newInviteId();
-      auto        now      = wallNow();
-      auto        deadline = now + inviteAwait;
-      auto        look     = chainNow() + firstLook;
-      std::string refused;
-      PSIBASE_SUBJECTIVE_TX
-      {
-         refused.clear();
-         auto tickets = XSignup{}.open<SignupTicketTable>();
-         auto links   = XSignup{}.open<SignupLinkTable>();
-         auto counts  = XSignup{}.open<SignupInviteCountTable>();
-         auto current = tickets.get(row.ticket);
-         auto held    = links.get(std::tuple{row.provider, row.subject});
-         if (!current || current->state == SignupTicket::submitted || !held || held->account ||
-             held->invite != settled.invite)
-         {
-            refused = "not-confirmed";
-            continue;
-         }
-         auto count = counts.get({}).value_or(SignupInviteCount{});
-         if (count.window + inviteWindow <= now)
-         {
-            count.window    = now;
-            count.in_window = 0;
-         }
-         if (held->window + inviteWindow <= now)
-         {
-            held->window = now;
-            held->made   = 0;
-         }
-         if (config.max_total && count.total >= *config.max_total)
-            refused = "limit-total";
-         else if (count.in_window >= config.max_per_day)
-            refused = "limit-day";
-         else if (held->made >= maxInvitesPerIdentityPerDay)
-            refused = "limit-identity";
-         if (!refused.empty())
-            continue;
-         ++count.in_window;
-         ++count.total;
-         counts.put(count);
-         ++held->made;
-         held->invite = id;
-         links.put(*held);
-         row.state       = SignupTicket::submitted;
-         row.invite      = id;
-         row.fingerprint = body.fingerprint;
-         row.deadline    = deadline;
-         row.error.clear();
-         row.code.clear();
-         row.expires = current->expires;
-         tickets.put(row);
-         auto invites = XSignup{}.open<SignupInviteTable>();
-         if (replaced)
-            invites.erase(*replaced);
-         invites.put(SignupInvite{.id     = id,
-                                  .fuel   = terms->fuel,
-                                  .gift   = terms->gift,
-                                  .look   = look,
-                                  .ticket = row.ticket});
-      }
-      if (!refused.empty())
-         return refuse(refused, refused == "not-confirmed"
-                                    ? "Your invitation is being made. Try again in a moment."
-                                    : "");
-
-      std::vector<std::uint8_t> fingerprint;
-      for (std::size_t i = 0; i < body.fingerprint.size(); i += 2)
-      {
-         auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
-         fingerprint.push_back(
-             static_cast<std::uint8_t>(digit(body.fingerprint[i]) * 16 + digit(body.fingerprint[i + 1])));
-      }
-      // (A vault locked since the check above signs nothing: the request
-      // then waits out its time and is told the invite was not made.)
-      std::string unsigned_;
-      submitAsInviter(inviteActions(config.inviter, *terms, id, fingerprint, body.sealed,
-                                    replaced, refund, refundToken),
-                      unsigned_);
-      // And what there is to do about the invites made before.
-      sweep(config);
-      return InviteOutcome{.hold = true};
-   }
-
    // The origin of `service`'s pages if `req` names it as its Origin:
    // https, or http on a localhost name; the host `<service>.<root>`; the
    // port the request came on. Nothing for any other Origin, or none.
@@ -2410,53 +1974,6 @@ namespace
       if (rest != host)
          return std::nullopt;
       return std::string{origin};
-   }
-
-   // Keeps the request on `socket` waiting for `ticket`'s invite. Returns
-   // false, and keeps nothing, when as many requests wait as may.
-   //
-   // What a waiting request costs is its row here and its socket. A client
-   // that goes away costs no more than one that stays: its row is dropped
-   // and its socket answered (to nobody) when its time is up, like any
-   // other. The node's idle timeout (http-timeout) does not cut a waiting
-   // request off: it applies to a connection with nothing in progress.
-   bool holdInvite(std::int32_t socket, const std::string& ticket)
-   {
-      bool held = false;
-      auto now  = monotonicNow();
-      PSIBASE_SUBJECTIVE_TX
-      {
-         held              = false;
-         auto        table = XSignup{}.open<SignupInviteWaitTable>();
-         std::size_t count = 0;
-         for (auto row : table.getIndex<0>())
-            if (++count >= maxHeldInvites)
-               break;
-         if (count >= maxHeldInvites)
-            continue;
-         table.put(
-             SignupInviteWait{.client = socket, .ticket = ticket, .deadline = now + inviteAwait});
-         to<XHttp>().autoClose(socket, false);
-         // The looks at the waiting requests are all arranged here, one
-         // every `invitePollInterval` until just after this request's
-         // time is up: a timer's callback cannot set the next timer (x-timer
-         // is not entered again while it runs one). The looks serve every
-         // waiting request, so only those past the last one arranged are
-         // added: at most 37 for a request (`inviteAwait` in looks, and
-         // one), and none for one that comes right after another.
-         auto pollTable = XSignup{}.open<SignupInvitePollTable>();
-         auto poll      = pollTable.get({}).value_or(SignupInvitePoll{});
-         auto last      = now + inviteAwait + invitePollInterval;
-         auto next      = std::max(poll.until, now) + invitePollInterval;
-         for (; next <= last; next += invitePollInterval)
-         {
-            to<XTimer>().runAt(next, MethodNumber{"onPoll"});
-            poll.until = next;
-         }
-         pollTable.put(poll);
-         held = true;
-      }
-      return held;
    }
 
    // Answers a waiting request, if it still waits.
@@ -2490,8 +2007,6 @@ namespace
    {
       std::vector<SignupInviteWait> waiting;
       auto                          now = monotonicNow();
-      // The looks were all arranged when the requests were taken
-      // (holdInvite), so one that fails does not end the looking.
       PSIBASE_SUBJECTIVE_TX
       {
          waiting.clear();
@@ -2601,31 +2116,143 @@ namespace
       return std::nullopt;
    }
 
-   // POST /invite
-   std::optional<HttpReply> serveInvite(const HttpRequest& req, std::int32_t socket)
-   {
-      if (auto refused = notOwnRequest(req))
-         return std::move(*refused);
-      InviteRequest body;
-      if (!psio::decode_json_checked(psio::ijson{}, std::span<const char>{req.body}, body).ok())
-         return ownError(HttpStatus::badRequest, "Malformed request.");
-      if (!validFingerprint(body.fingerprint) || !validSealed(body.sealed))
-         return ownError(HttpStatus::badRequest, "That is not an invite's key.");
-      if (readConfig().invite_service)
-         return refusalReply(
-             refusalOf("closed", "This host gives invitations another way now. Start again."));
+   constexpr auto        notAskedHereText   = "Only the invite service's own page asks this.";
+   constexpr auto        notAnAskText       = "That is not a request for an invitation.";
+   constexpr auto        handoffUnknownText = "This sign-up is not known here. Start again.";
+   constexpr auto        handoffSpentText =
+       "This sign-up was used for an invitation already. Start again.";
+   constexpr auto handoffExpiredText = "This sign-up has expired. Start again.";
+   constexpr auto serviceRefusedText =
+       "The invite service made no invitation for this sign-up. Start again.";
+   constexpr auto serviceAnswerText =
+       "The invite service's answer was not an invitation this host can sign. Start again.";
+   constexpr auto        notSignedText = "This host could not sign the invitation. Start again.";
+   constexpr std::size_t maxInviteBody = 1024;
 
-      std::optional<HttpHeader> cookie;
-      auto                      outcome = inviteTicket(req, body, cookie);
-      if (outcome.hold)
+   HttpReply inviteSays(HttpStatus status, std::string_view sentence, std::string_view origin = {})
+   {
+      HttpReply reply{.status      = status,
+                      .contentType = "text/plain",
+                      .body        = std::vector<char>(sentence.begin(), sentence.end()),
+                      .headers     = {{"Cache-Control", "no-store"}}};
+      if (!origin.empty())
       {
-         if (holdInvite(socket, body.ticket))
-            return std::nullopt;
-         outcome.reply = refusalReply(refusalOf("not-confirmed"));
+         reply.headers.push_back({"Access-Control-Allow-Origin", std::string{origin}});
+         reply.headers.push_back({"Vary", "Origin"});
       }
-      if (cookie)
-         outcome.reply.headers.push_back(std::move(*cookie));
-      return std::move(outcome.reply);
+      return reply;
+   }
+
+   // POST /invite
+   HttpReply serveInvite(const HttpRequest& req)
+   {
+      auto config = readConfig();
+      if (!config.invite_service)
+         return inviteSays(HttpStatus::serviceUnavailable, noServiceText);
+      auto origin = originOf(req, *config.invite_service);
+      if (!origin)
+         return inviteSays(HttpStatus::forbidden, notAskedHereText);
+      if (req.method == "OPTIONS")
+      {
+         HttpReply reply{.headers = {{"Access-Control-Allow-Origin", *origin},
+                                     {"Access-Control-Allow-Methods", "POST"},
+                                     {"Vary", "Origin"},
+                                     {"Cache-Control", "no-store"}}};
+         if (auto wanted = req.getHeader("access-control-request-headers"))
+            reply.headers.push_back({"Access-Control-Allow-Headers", std::string{*wanted}});
+         return reply;
+      }
+      if (req.method != "POST")
+         return HttpReply::methodNotAllowed(req);
+      if (req.body.size() > maxInviteBody)
+         return inviteSays(HttpStatus::contentTooLarge, "That is too long.", *origin);
+      std::span<const char> packed{req.body};
+      if (!psio::validate_pssz<SignupInvitationRequest>(packed).ok())
+         return inviteSays(HttpStatus::badRequest, notAnAskText, *origin);
+      auto asked = psio::from_pssz<SignupInvitationRequest>(psio::trusted{packed});
+      if (asked.handoff.empty() || asked.temporaryKey[0] != 0x04)
+         return inviteSays(HttpStatus::badRequest, notAnAskText, *origin);
+      if (!config.open)
+         return inviteSays(HttpStatus::serviceUnavailable, closedWords(), *origin);
+      std::string why;
+      auto        issuing = issuingNow(config, why);
+      if (!issuing)
+         return inviteSays(HttpStatus::serviceUnavailable, why, *origin);
+
+      // SAFETY: THE HAND-OFF IS SPENT HERE, before the invite service is
+      // asked and before anything is signed, in a step that is kept
+      // whatever follows. A call that fails, an answer that is refused and
+      // a second request all find it spent: one hand-off, one signature.
+      auto       hash      = sha256(asked.handoff.data(), asked.handoff.size());
+      auto       now       = wallNow();
+      HttpStatus refusedAs = HttpStatus::ok;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         refusedAs  = HttpStatus::ok;
+         auto table = XSignup{}.open<SignupHandoffTable>();
+         auto row   = table.get(hash);
+         if (!row)
+            refusedAs = HttpStatus::notFound;
+         else if (row->spent)
+            refusedAs = HttpStatus::conflict;
+         else if (row->expires <= now)
+         {
+            table.remove(*row);
+            refusedAs = HttpStatus::gone;
+         }
+         else
+         {
+            row->spent = true;
+            table.put(*row);
+         }
+      }
+      if (refusedAs == HttpStatus::notFound)
+         return inviteSays(refusedAs, handoffUnknownText, *origin);
+      if (refusedAs == HttpStatus::conflict)
+         return inviteSays(refusedAs, handoffSpentText, *origin);
+      if (refusedAs == HttpStatus::gone)
+         return inviteSays(refusedAs, handoffExpiredText, *origin);
+
+      // SAFETY: THE CAMPAIGN AND THE ISSUER KEY SENT ARE THIS HOST'S OWN:
+      // its operator's setting and its vault's key. Of the request only
+      // the temporary key goes to the invite service.
+      auto action =
+          transactor<AsksInvite::StatementAsked>{XSignup::service, issuing->service}.hostStatement(
+              issuing->campaign, issuing->key,
+              std::vector<std::uint8_t>(asked.temporaryKey.begin(), asked.temporaryKey.end()));
+      char first[256];
+      auto size = callInto(action.sender, action.service, action.method, action.rawData,
+                           CallFlags::none, first);
+      if (size < 0)
+         abortMessage(serviceRefusedText);
+      std::vector<char> answer(static_cast<std::size_t>(size));
+      if (!answer.empty())
+         std::memcpy(answer.data(), first, std::min(answer.size(), sizeof(first)));
+      if (answer.size() > sizeof(first))
+         raw::getResult(answer.data() + sizeof(first),
+                        static_cast<std::int32_t>(answer.size() - sizeof(first)), sizeof(first));
+      std::span<const char> returned{answer};
+      if (!psio::validate_pssz<AsksInvite::HostStatement>(returned).ok())
+         return inviteSays(HttpStatus::badGateway, serviceAnswerText, *origin);
+      auto host = psio::from_pssz<AsksInvite::HostStatement>(psio::trusted{returned});
+
+      // SAFETY: THE ONE USE OF THE ISSUER KEY. What is signed is the digest
+      // the invite service returned, as it returned it: no byte of the
+      // request, and nothing this service computed.
+      std::string notSigned;
+      auto        signature = NodeVault::sign(
+          issuerKeyName,
+          std::span<const char>{reinterpret_cast<const char*>(host.digest.data()),
+                                host.digest.size()},
+          notSigned);
+      if (!signature || signature->size() != 64)
+         return inviteSays(HttpStatus::serviceUnavailable, notSignedText, *origin);
+      return HttpReply{
+          .contentType = "application/octet-stream",
+          .body = psio::to_pssz(SignupInvitation{std::move(host.statement), std::move(*signature)}),
+          .headers = {{"Cache-Control", "no-store"},
+                      {"Access-Control-Allow-Origin", *origin},
+                      {"Vary", "Origin"}}};
    }
 
    HttpReply seeOther(std::string location)
@@ -3021,8 +2648,8 @@ namespace
                       toBase64Url(std::string_view{value, sizeof(value)}));
    }
 
-   // GET /ready: the page that asks for the invite. With a ticket that is
-   // known it is the page only in the browser the ticket was issued to; any
+   // GET /ready: where the provider's sign-in ends. With a ticket that is
+   // known it is the hand-off in the browser the ticket was issued to; any
    // other is sent to the first page, as a browser that did not begin is on
    // the way back from the provider. (A ticket that is not known is the
    // page's to explain.)
@@ -3038,14 +2665,9 @@ namespace
          row = readTicket(id);
       if (!row)
          return page;
-      auto secret = holderSecret(req, *row);
-      if (!secret)
+      if (!holderSecret(req, *row))
          return toHow("other-browser");
-      if (auto config = readConfig(); config.invite_service)
-         return handOff(req, socket, config, *row);
-      // For the time the ticket has left: none, for one that has expired.
-      page->headers.push_back(ticketCookie(*row, row->expires <= wallNow() ? "" : *secret));
-      return page;
+      return handOff(req, socket, readConfig(), *row);
    }
 
    struct ArrivalQuery
@@ -4023,8 +3645,8 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
    }
 
    auto target = request.path();
-   // The page that asks for the invite: for the browser its ticket was
-   // issued to.
+   // Where the provider's sign-in ends: the hand-off, for the browser the
+   // ticket was issued to.
    if (target == "/ready")
       return serveReadyPage(request, socket);
    // This host's own pages, and what they ask before there is any session
@@ -4034,8 +3656,8 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
       return serveBegin(request, socket);
    if (request.method != "OPTIONS" && target == "/ticket/info")
       return serveTicketInfo(request);
-   if (request.method != "OPTIONS" && target == "/invite")
-      return serveInvite(request, *socket);
+   if (target == "/invite")
+      return serveInvite(request);
    if (request.method != "OPTIONS" && target == "/arrival")
       return serveArrival(request);
    if (request.method == "OPTIONS")

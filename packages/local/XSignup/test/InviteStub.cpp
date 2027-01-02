@@ -22,8 +22,9 @@ void InviteStub::hostStatement(AccountNumber             child,
       return raw::setRetval(bytes, sizeof(bytes));
    }
    LocalService::AsksInvite::HostStatement answer;
-   answer.statement =
-       psio::to_pssz(InviteStubAsked{child, std::move(issuerKey), std::move(temporaryKey)});
+   answer.statement = psio::to_pssz(InviteStubAsked{
+       child, std::move(issuerKey), std::move(temporaryKey),
+       std::vector<std::uint8_t>(marker == isLong ? longBy : 0, std::uint8_t{0x5a})});
    std::vector<char> hashed(digestTag.begin(), digestTag.end());
    hashed.insert(hashed.end(), answer.statement.begin(), answer.statement.end());
    const auto digest = sha256(hashed.data(), hashed.size());

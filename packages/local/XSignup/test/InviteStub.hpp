@@ -4,6 +4,7 @@
 #include <psibase/Service.hpp>
 #include <psio/reflect.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <vector>
@@ -18,7 +19,8 @@ namespace TestService
       psibase::AccountNumber    child;
       std::vector<std::uint8_t> issuerKey;
       std::vector<std::uint8_t> temporaryKey;
-      PSIO_REFLECT(InviteStubAsked, child, issuerKey, temporaryKey)
+      std::vector<std::uint8_t> filler;
+      PSIO_REFLECT(InviteStubAsked, child, issuerKey, temporaryKey, filler)
    };
 
    struct InviteStub : psibase::Service
@@ -27,6 +29,8 @@ namespace TestService
       static constexpr std::string_view digestTag = "InviteStub digest:";
       static constexpr std::uint8_t     aborts    = 0xa1;
       static constexpr std::uint8_t     noRecord  = 0xa2;
+      static constexpr std::uint8_t     isLong    = 0xa3;
+      static constexpr std::size_t      longBy    = 600;
 
       void hostStatement(psibase::AccountNumber    child,
                          std::vector<std::uint8_t> issuerKey,

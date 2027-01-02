@@ -25,6 +25,17 @@ why:   The invite service's headers left with its package, Invite. Owed where th
        number. One is written: the last case of packages/local/XSignup/test/XSignup-test.cpp
        as commit eb98195473 has it, which needs the invite service's headers and package.
 
+path:  packages/local/XSignup/include/services/local/XSignupAsksInvite.hpp
+what:  That the one call a host that signs invitations makes (hostStatement) and the record
+       that answers it (HostStatement) are what an invite service declares: the arguments
+       and their order, the two members, and the width PSSZ gives a byte list. They are
+       written there by hand. The cases of packages/local/XSignup/test/XSignup-test.cpp
+       hold x-signup to a stand-in (test/InviteStub) written from the same header, so
+       nothing in this tree fails when an invite service and this header part ways.
+why:   The invite service is not of this tree, and was never here in this form. Owed where
+       it lives: a test that fails when either side changes an argument, a member, an order
+       or a width, and one that redeems an invitation x-signup signed.
+
 path:  packages/local/XSignup/include/services/local/XSignupAsksBilling.hpp
 what:  That what x-signup asks of the service that bills is what such a service answers: four
        calls (get_billing_token, is_billing_enabled, std_buffer_cost, get_resources) and one

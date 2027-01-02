@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <psibase/Rpc.hpp>
@@ -317,7 +318,7 @@ namespace LocalService
    /// sign-up; it is not the authority for it. The browser the ticket was
    /// issued to is: with the ticket it is given a secret in a cookie,
    /// `__Host-SIGNUP-T-<8 hex digits from the ticket>`, and `browser` keeps
-   /// the secret's hash. `/ready`, `/ticket/info` and `/invite` take a
+   /// the secret's hash. `/ready` and `/ticket/info` take a
    /// ticket only from a browser that shows its secret. Without that,
    /// somebody could complete the provider step as themselves and hand the
    /// ticket to another person, whose account would then be tied to the
@@ -497,31 +498,41 @@ namespace LocalService
        psibase::Table<SignupHandoffCount, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(SignupHandoffCountTable)
 
-   /// Makes the invite a new person enters by, keeps the encrypted account
-   /// lists of passkey holders, and lets the node's inviting account act as
-   /// the recovery partner of the accounts it invited.
+   /// The body of `POST /invite`, PSSZ. `handoff`: the hand-off value as
+   /// the browser was given it (its bytes, not its base64url text).
+   /// `temporaryKey`: the key the invitation is for, one uncompressed
+   /// P-256 point (04 X Y).
+   struct SignupInvitationRequest
+   {
+      std::vector<char>            handoff;
+      std::array<std::uint8_t, 65> temporaryKey;
+      PSIO_REFLECT(SignupInvitationRequest, handoff, temporaryKey)
+   };
+
+   /// The answer of `POST /invite`, PSSZ. `statement`: the invitation
+   /// statement as the invite service built it, not read here.
+   /// `signature`: the issuer key's signature over the digest the invite
+   /// service returned with it, 64 bytes, r then s, s in the lower half.
+   struct SignupInvitation
+   {
+      std::vector<char> statement;
+      std::vector<char> signature;
+      PSIO_REFLECT(SignupInvitation, statement, signature)
+   };
+
+   /// Signs the invitation a new person enters by, keeps the encrypted
+   /// account lists of passkey holders, and lets the node's inviting
+   /// account act as the recovery partner of the accounts it invited.
    ///
-   /// EVERY NEW ACCOUNT ENTERS BY AN INVITE (gofractally/psibase#2532).
-   /// This service creates no account. A visitor proves who they are to a
-   /// sign-in provider, which makes them eligible for ONE invite: a gift
-   /// invite of the invite service (`invite::giftInvite`), made and paid for
-   /// by the node's inviting account (SignupConfig::inviter), carrying the
-   /// fuel and the gift the operator set. The visitor's browser makes the
-   /// invite's key and the link's secret and tells this service only the
-   /// key's fingerprint and the key sealed under the secret: the node never
-   /// has the secret, and so never has the link. The browser then goes to
-   /// the invite's own address, `invite.<network>/i/<id>#<secret>`, where
-   /// the account is made as with any invite: the name, the passkey, the
-   /// keys, the gift. As with any invite, the inviter is the new account's
-   /// recovery partner, shows it the favor and earns the inviter's
-   /// commission; a user who signs in again with the same provider identity
-   /// may have the inviting account confirm or reject a pending change, end
-   /// a pause, or release a freeze.
+   /// EVERY NEW ACCOUNT ENTERS BY AN INVITATION (gofractally/psibase#2532).
+   /// This service creates no account and sends nothing to the chain for
+   /// one. A visitor proves who they are to a sign-in provider; within the
+   /// operator's limits that makes them eligible for an invitation of the
+   /// network's invite service, which THIS HOST SIGNS and the invite
+   /// service redeems. No provider token or secret goes on chain, and the
+   /// chain does not know which identity an account was invited for.
    ///
-   /// No provider token or secret goes on chain, and the chain does not
-   /// know which identity an account was invited for.
-   ///
-   /// A HOST THAT SIGNS INVITATIONS. The operator may name the invite
+   /// A HOST THAT SIGNS INVITATIONS. The operator names the invite
    /// service of the network that this host signs invitations for
    /// (SignupConfig::invite_service). This service names none itself: the
    /// account is the operator's setting. Signing needs all of this: the
@@ -529,19 +540,25 @@ namespace LocalService
    /// account; both limits, each with its window; and THE ISSUER KEY,
    /// `x-signup.issuer` in the node's vault, a P-256 key the vault makes
    /// at its first use. The key signs invitation digests and nothing else.
-   /// While the service is named and one of them is missing, or the vault
-   /// is locked, sign-up is closed, and `/status` (`why`), `/begin` and
-   /// `/issuer` say which in one sentence.
+   /// While one of them is missing, or the vault is locked, sign-up is
+   /// closed, and `/status` (`why`), `/invite` and `/issuer` say which in
+   /// one sentence (`/begin` too, once a service is named).
    ///
-   /// On such a host the provider round ends in a HAND-OFF and not at the
-   /// page that asks for an invite: `GET /ready?ticket=`, from the browser
-   /// the ticket was issued to, counts one against both limits, makes a
-   /// hand-off value for the ticket's identity (SignupHandoff) and
-   /// redirects (303) to Home with the invite service's app open,
-   /// `home.<network>/@<invite_service>/i/new#host=<the value, base64url
-   /// without padding>`. The value is in the fragment only, and nothing
-   /// of the provider identity is in the address. No invite is made on
-   /// chain: `/invite` refuses there.
+   /// The provider round ends in a HAND-OFF: `GET /ready?ticket=`, from
+   /// the browser the ticket was issued to, counts one against both
+   /// limits, makes a hand-off value for the ticket's identity
+   /// (SignupHandoff) and redirects (303) to Home with the invite
+   /// service's app open, `home.<network>/@<invite_service>/i/new#host=<the
+   /// value, base64url without padding>`. The value is in the fragment
+   /// only, and nothing of the provider identity is in the address.
+   ///
+   /// That app makes a temporary key and brings both to `POST /invite`.
+   /// This service spends the hand-off, asks the invite service for the
+   /// invitation statement of that key in the operator's campaign
+   /// (`hostStatement`, XSignupAsksInvite.hpp), signs the digest the
+   /// service returns with the issuer key, and answers statement and
+   /// signature. THIS SERVICE HOLDS NO COPY OF THE STATEMENT'S LAYOUT: it
+   /// reads none of the statement's bytes and signs no bytes a page sent.
    ///
    /// HTTP interface (host `x-signup.`). Replies are JSON; an error is
    /// `{"error": text}` (with `"code"` where one is listed). Bytes are hex.
@@ -551,22 +568,14 @@ namespace LocalService
    /// - `GET /status`: what is offered, and the caller's own state:
    ///   `{open, why, providers: [{name, label}], guest, recovery: {account,
    ///   valid_seconds} | null, inviter, host, gift, fuel, unit,
-   ///   invite_service}`. `open`: the
-   ///   node invites, its inviting account is ready and can pay for an
-   ///   invite, and the network bills in a token; or, WHERE NOBODY BILLS
-   ///   (`transact` names no billing service), the node invites and its
-   ///   inviting account is ready: an invite takes nothing there, carries
-   ///   nothing (`gift`, `fuel` and `unit` are empty), and nothing is
-   ///   asked of the account. `why`: where it is not
-   ///   open for a reason a visitor can be told (the node's vault is
-   ///   locked; the inviting account cannot pay for an invite), that
-   ///   reason in words; empty otherwise. `gift` and `fuel`: what an invite
-   ///   made now would carry, as decimals (empty when it cannot be said);
-   ///   `unit`: what the token is called. On a host that signs
-   ///   invitations: `open` where it is set to invite and has all that
-   ///   signing one needs; `why` is the sentence for what is missing;
-   ///   `gift`, `fuel` and `unit` are empty (what an invitation gives is
-   ///   its campaign's, which this service cannot see).
+   ///   invite_service}`. `open`: the host is set to invite and has all
+   ///   that signing an invitation needs. `why`: while it is set to
+   ///   invite and is not open, the sentence for what is missing (no
+   ///   invite service named; that service not on this network; no
+   ///   campaign; no limits; the vault locked or giving no P-256 key);
+   ///   empty otherwise. `gift`, `fuel` and `unit` are empty (what an
+   ///   invitation gives is its campaign's, which this service cannot
+   ///   see).
    ///   `invite_service`: the account of the invite service the operator
    ///   named (SignupConfig::invite_service), or null while none is
    ///   named. It is the setting as stored, whether or not sign-up is
@@ -608,10 +617,8 @@ namespace LocalService
    ///   `GET /ready?ticket=<ticket>` for a ticket that is known, from a
    ///   browser that does not show the ticket's cookie, is not the page: it
    ///   redirects (303) to `/?provider_error=other-browser`. From the
-   ///   browser that holds it, the cookie is set again for the time the
-   ///   ticket has left.
-   ///   On a host that signs invitations, from the browser that holds the
-   ///   ticket's cookie it is the hand-off (above), or a redirect (303) to
+   ///   browser that holds the ticket's cookie it is not the page either:
+   ///   it is the hand-off (above), or a redirect (303) to
    ///   `/?provider_error=closed` (the host is not set to invite, or
    ///   lacks something for signing), `limit-identity` or `limit-all`
    ///   (a limit of the operator's is reached; nothing is made),
@@ -645,8 +652,9 @@ namespace LocalService
    ///   was asked for; `timeout`: it could not be reached or did not answer
    ///   in time).
    ///   Another browser gets `other-browser` and changes nothing.
-   ///   On a host that signs invitations and lacks something for it, no
-   ///   sign-up is begun: 503 with the sentence that says what is missing.
+   ///   On a host that names an invite service and lacks something for
+   ///   signing, no sign-up is begun: 503 with the sentence that says what
+   ///   is missing.
    /// - `POST /ticket/info {ticket}`, from this host's own pages only:
    ///   `{state: "started"|"verified", handle, provider (its label)}`; 404
    ///   for a ticket that is not known, 410 for one that has expired (its
@@ -654,35 +662,27 @@ namespace LocalService
    ///   "other-browser"}` for one whose cookie the request does not show.
    ///   An answer about the ticket sets its cookie again for the time the
    ///   ticket has left.
-   /// - `POST /invite {ticket, fingerprint, sealed}`, from this host's own
-   ///   pages only, showing the ticket's cookie: MAKES THE TICKET'S INVITE.
-   ///   `fingerprint`: the SHA-256 (64 hex digits) of the invite key's
-   ///   public half (DER SubjectPublicKeyInfo); `sealed`: the key's private
-   ///   half sealed under the link's secret, as the invite's page opens it
-   ///   (base64url; packages/user/Invite/ui/src/link.ts). The secret is not
-   ///   sent. This service checks the limits, picks the invite's id, has
-   ///   the inviting account sign `invite::giftInvite` (with the payment of
-   ///   its cost into the account's deposit with the invite service) and
-   ///   hands the transaction to the node itself (RTransact::submit). The
-   ///   request is held until the invite exists, or 18 seconds. The answer
-   ///   is 200 `{"id": number, "address": text}` (`address`: the id as the
-   ///   invite's address has it, `/i/<address>`), or `{"error": text,
-   ///   "code": code}` in words a page can show:
-   ///   404 `ticket-unknown`, 410 `ticket-expired`, 403 `other-browser` (the
-   ///   request does not show the ticket's cookie; nothing is changed),
-   ///   403 `not-verified`, 409 `has-account` (this identity's invite was
-   ///   used: one identity, one account), 503 `closed`, 429 `limit-day`,
-   ///   `limit-total` (the operator's limits) or `limit-identity` (one
-   ///   identity is given a few invites a day), 503 `not-confirmed` (the
-   ///   network did not confirm the invite in time; nothing is held
-   ///   against the identity, and asking again signs anew). 400 is for a
-   ///   body that is not the JSON above.
-   ///   Asking again with the same ticket and key is answered with the
-   ///   same invite. Asking with another key (the tab that had the secret
-   ///   is gone) takes the unused invite back (`invite::delInvite`) and
-   ///   makes a new one, in one transaction.
-   ///   On a host that signs invitations no invite is made here: 503
-   ///   `closed`, in words that say so.
+   /// - `POST /invite`, from the pages of the configured invite service
+   ///   only (Origin `<invite_service>.<network>`, exactly; the answer
+   ///   names that origin): SIGNS ONE INVITATION FOR ONE HAND-OFF. The
+   ///   body is a SignupInvitationRequest and the answer a
+   ///   SignupInvitation, both PSSZ (`application/octet-stream`), never
+   ///   JSON and never hex. The hand-off is spent by the first request
+   ///   that shows it, whatever comes of that request; the invite service
+   ///   is then asked for the statement of `temporaryKey` in the
+   ///   operator's campaign (the campaign is the setting, never a value
+   ///   of the request), and the digest it returns is signed with the
+   ///   issuer key. A refusal is an error status with ONE SENTENCE as
+   ///   `text/plain`: 403 for any other Origin or none (nothing is
+   ///   spent); 400 for a body that is not the record, or a key that is
+   ///   not an uncompressed point; 413; 404 a hand-off that is not known;
+   ///   409 one that was used; 410 one that has expired; 503 while the
+   ///   host is closed or lacks something for signing (the hand-off is
+   ///   not spent), or the vault did not sign; 502 where the invite
+   ///   service's answer is not the record asked for. Where the invite
+   ///   service refuses the call, the request fails as a failed call of
+   ///   this service does (500, the sentence in `text`), and the hand-off
+   ///   stays spent. No answer holds a second signature for one hand-off.
    /// - `GET /arrival?invite=<address>`, from the invite service's pages
    ///   only (Origin `invite.<network>`; the answer names that origin and
    ///   allows credentials): WHAT THIS SERVICE ADDS TO THE ARRIVAL of the
