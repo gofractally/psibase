@@ -410,3 +410,66 @@ pub fn siblings(mut leaves: &[Hash], mut index: usize) -> Vec<Hash> {
     out.reverse();
     out
 }
+
+/// An ordered tree that grows at its end, kept as the roots of its full
+/// subtrees: at most one for each bit of the count.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Growing {
+    count: u64,
+    /// The largest first; the sizes are the bits of `count`
+    peaks: Vec<Hash>,
+}
+
+impl Growing {
+    /// What was kept of one. `None`: no tree has these two.
+    pub fn from_parts(count: u64, peaks: Vec<Hash>) -> Option<Growing> {
+        (peaks.len() as u32 == count.count_ones()).then_some(Growing { count, peaks })
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    pub fn peaks(&self) -> &[Hash] {
+        &self.peaks
+    }
+
+    pub fn push(&mut self, leaf: Hash) {
+        self.push_full(leaf, 0);
+    }
+
+    // A full subtree of `1 << height` leaves, where `count` is a multiple of
+    // that
+    fn push_full(&mut self, mut top: Hash, height: u32) {
+        for _ in 0..(self.count >> height).trailing_ones() {
+            let left = self.peaks.pop().expect("one peak for each bit");
+            top = inner(&left, &top);
+        }
+        self.peaks.push(top);
+        self.count += 1 << height;
+    }
+
+    /// Adds [`EMPTY`] leaves until there are `count`; none where there are
+    /// as many already. The work is by the count's bits, not by the leaves.
+    pub fn pad_to(&mut self, count: u64) {
+        // The root of the full tree of empty leaves of each height
+        let mut empty = vec![EMPTY];
+        while self.count < count {
+            let height = (count - self.count)
+                .ilog2()
+                .min(self.count.trailing_zeros());
+            while empty.len() <= height as usize {
+                let last = empty[empty.len() - 1];
+                empty.push(inner(&last, &last));
+            }
+            self.push_full(empty[height as usize], height);
+        }
+    }
+
+    pub fn root(&self, tree: Ordered) -> Hash {
+        let mut peaks = self.peaks.iter().rev();
+        let last = peaks.next().copied().unwrap_or(EMPTY);
+        let top = peaks.fold(last, |right, left| inner(left, &right));
+        counted(tree as u8, self.count, &top)
+    }
+}

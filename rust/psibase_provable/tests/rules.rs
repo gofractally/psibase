@@ -332,3 +332,44 @@ fn bytes_that_are_no_proof_are_refused() {
     assert_eq!(Proof::from_bytes(&[&bytes[..], &[0; 20]].concat()), None);
     assert_eq!(Proof::from_bytes(&bytes[..67]), None);
 }
+
+/// The growing tree is held to [`Ordered::root`], which the vectors hold.
+#[test]
+fn a_growing_tree_has_the_root_of_its_leaves() {
+    let some = |n: u32| value_hash(&n.to_le_bytes());
+    for tree in [Ordered::Events, Ordered::Range] {
+        let (mut growing, mut leaves) = (Growing::default(), vec![]);
+        assert_eq!(growing.root(tree), EMPTY);
+        for n in 0..35 {
+            // Padded from here to every count up to 40
+            for to in 0..40usize {
+                let (mut padded, mut all) = (growing.clone(), leaves.clone());
+                padded.pad_to(to as u64);
+                all.resize(to.max(all.len()), EMPTY);
+                assert_eq!(padded.root(tree), tree.root(&all), "{n} padded to {to}");
+                // and it goes on from there
+                padded.push(some(n));
+                all.push(some(n));
+                assert_eq!(padded.root(tree), tree.root(&all), "{n} after {to}");
+            }
+            growing.push(some(n));
+            leaves.push(some(n));
+            let (count, peaks) = (growing.count(), growing.peaks().to_vec());
+            assert_eq!(
+                Growing::from_parts(count, peaks.clone()),
+                Some(growing.clone())
+            );
+            assert_eq!(Growing::from_parts(count + 1, peaks).is_some(), {
+                (count + 1).count_ones() == count.count_ones()
+            });
+        }
+    }
+    // A chain's longest range, its one event in the first block
+    let mut range = Growing::default();
+    range.push(some(1));
+    range.pad_to(1 << 16);
+    let mut all = vec![EMPTY; 1 << 16];
+    all[0] = some(1);
+    assert_eq!(range.root(Ordered::Range), Ordered::Range.root(&all));
+    assert_eq!(range.peaks().len(), 1);
+}
