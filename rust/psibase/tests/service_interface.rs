@@ -315,6 +315,16 @@ fn a_part_that_is_not_its_services_is_refused() {
     long.name = long_name.to_string();
     assert!(taken(&Psif::Service(long)));
 
+    let mut short = as_it_is.service.clone();
+    short.schema.service = psibase::AccountNumber::from_exact("bob").unwrap();
+    short.name = "alice".to_string();
+    assert!(refused(&Psif::Service(short.clone()))
+        .ends_with("\"alice\" is not the name of the account bob"));
+    short.name = "bob".to_string();
+    assert!(taken(&Psif::Service(short.clone())));
+    short.name = String::new();
+    assert!(taken(&Psif::Service(short)));
+
     let events_of = |service: &str| psibase::UiEventsSchema {
         service: psibase::AccountNumber::from_exact(service).unwrap(),
         types: psio::pssz::schema_ir::SchemaBuilder::new().finish(),

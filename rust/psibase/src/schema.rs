@@ -823,9 +823,10 @@ fn with_service_name(number: AccountNumber, name: &str, json: String) -> String 
 /// [`ServiceInterface::SECTION`], as a [`Psif`].
 #[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
 pub struct ServiceInterface {
-    /// The service's name as it declares it. `schema.service` is the
-    /// account's number, and the number of a long name does not give the
-    /// name back.
+    /// The service's name as it declares it: the name of the account
+    /// `schema.service`, or empty where the service declares none. The
+    /// number of a long name does not give the name back, so the name of
+    /// such an account is never empty.
     pub name: String,
     /// The actions, and the history and merkle events. Its `database` is
     /// `None`.
@@ -1045,6 +1046,12 @@ impl ServiceInterface {
         if service.is_hashed() && !named {
             return Err(format!(
                 "the account {service} is the hash of a long name, and {:?} is not that name",
+                self.name
+            ));
+        }
+        if !named && !self.name.is_empty() {
+            return Err(format!(
+                "{:?} is not the name of the account {service}",
                 self.name
             ));
         }
