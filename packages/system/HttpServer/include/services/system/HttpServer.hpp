@@ -57,6 +57,15 @@ namespace SystemService
    using FrontPageTable = psibase::Table<FrontPageRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(FrontPageTable)
 
+   // An app that offers a page at its own address (see `setOwnAddress`).
+   struct OwnAddressRow
+   {
+      psibase::AccountNumber account;
+   };
+   PSIO_REFLECT(OwnAddressRow, account)
+   using OwnAddressTable = psibase::Table<OwnAddressRow, &OwnAddressRow::account>;
+   PSIO_REFLECT_TYPENAME(OwnAddressTable)
+
    /// The `http-server` service routes HTTP requests to the appropriate service
    ///
    /// See [C++ Web Services](../development/services/cpp-service/reference/web-services.md) or
@@ -97,7 +106,7 @@ namespace SystemService
       // (setFrontPage): the dock. Its account, the same name as `dockHost`
       // (HttpServerRequest.hpp) and common-lib's `DOCK_APP` (dock.ts).
       static constexpr auto frontPageDefault = psibase::AccountNumber("home");
-      using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable, FrontPageTable>;
+      using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable, FrontPageTable, OwnAddressTable>;
 
       using Session = psibase::SessionTables<PendingRequestTable, PqlSchemaTable>;
 
@@ -267,6 +276,16 @@ namespace SystemService
       /// name and nothing else: unlike a redirect an app sets on its own
       /// subdomain, it leaves every app's own host serving that app.
       void setFrontPage(psibase::AccountNumber app);
+
+      /// Says whether the sender's subdomain offers a page at its own
+      /// address (gofractally/psibase#2892). By default it does not. An
+      /// app says it for itself, in a row of its own: whether the app is
+      /// public (`setPublic`) is another question. A sub-account, which
+      /// has no subdomain, is refused.
+      void setOwnAddress(bool ownAddress);
+
+      /// Whether `app` offers a page at its own address (`setOwnAddress`).
+      bool hasOwnAddress(psibase::AccountNumber app);
    };
    PSIO_REFLECT(HttpServer,
                 method(sendProds, action),
@@ -287,7 +306,9 @@ namespace SystemService
                 method(clearRedirect),
                 method(setPublic, isPublic),
                 method(isPublic, app),
-                method(setFrontPage, app))
+                method(setFrontPage, app),
+                method(setOwnAddress, ownAddress),
+                method(hasOwnAddress, app))
 
    PSIBASE_REFLECT_TABLES(HttpServer, HttpServer::Tables, HttpServer::Session)
 }  // namespace SystemService

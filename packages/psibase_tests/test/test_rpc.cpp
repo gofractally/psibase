@@ -1,7 +1,11 @@
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/Rpc.hpp>
 
+#include <psibase/DefaultTestChain.hpp>
 #include <psibase/tester.hpp>
+#include <services/system/Accounts.hpp>
+#include <services/system/AuthAny.hpp>
+#include <services/system/HttpServer.hpp>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/BrowserSubmission.hpp>
 
@@ -675,4 +679,48 @@ TEST_CASE("only the dock's host and the operator console may submit from a brows
    CHECK_FALSE(may({{"Origin", "https://supervisor.psibase.io.example.org"}}));
    for (auto header : {"Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Referer"})
       CHECK_FALSE(may({{header, "present"}}));
+}
+
+TEST_CASE("an app says for itself whether it has a page at its own address")
+{
+   using Http = SystemService::HttpServer;
+   DefaultTestChain t;
+   const auto       app   = t.addAccount("ownpage");
+   const auto       other = t.addAccount("otherapp");
+   auto has = [&](AccountNumber account)
+   {
+      return t.from(other).to<Http>().hasOwnAddress(account).returnVal();
+   };
+   auto isPublic = [&](AccountNumber account)
+   {
+      return t.from(other).to<Http>().isPublic(account).returnVal();
+   };
+
+   CHECK_FALSE(has(app));
+   REQUIRE(t.from(other).to<Http>().setPublic(true).succeeded());
+   CHECK_FALSE(has(other));
+
+   REQUIRE(t.from(app).to<Http>().setOwnAddress(true).succeeded());
+   CHECK(has(app));
+   CHECK_FALSE(isPublic(app));
+   CHECK_FALSE(has(other));
+
+   REQUIRE(t.from(other).to<Http>().setOwnAddress(false).succeeded());
+   CHECK(has(app));
+   CHECK(isPublic(other));
+
+   REQUIRE(t.from(other).to<Http>().setOwnAddress(true).succeeded());
+   REQUIRE(t.from(app).to<Http>().setOwnAddress(false).succeeded());
+   CHECK_FALSE(has(app));
+   CHECK(has(other));
+
+   const AccountNumber child{app, 1};
+   REQUIRE(t.from(app)
+               .to<SystemService::Accounts>()
+               .newAccount(child, SystemService::AuthAny::service,
+                           SystemService::NewAccountMode::requireNew)
+               .succeeded());
+   CHECK(t.from(child).to<Http>().setOwnAddress(true).failed(
+       "Subaccounts do not have domain names"));
+   CHECK_FALSE(has(child));
 }

@@ -655,6 +655,14 @@ namespace SystemService
              .has_value();
       }
 
+      bool declaredOwnAddress(AccountNumber app)
+      {
+         return HttpServer::Tables(HttpServer::service, KvMode::read)
+             .open<OwnAddressTable>()
+             .get(app)
+             .has_value();
+      }
+
       // Whether this request to `app`'s host is answered for someone who is
       // not signed in to an account. The one place that decides it.
       //
@@ -1897,6 +1905,22 @@ namespace SystemService
       check(getSender() == getReceiver(), "Only the http service sets the network's front page");
       check(!app.subaccount() && app != AccountNumber{}, "Not an app with a domain name");
       Tables{getReceiver()}.open<FrontPageTable>().put(FrontPageRow{.app = app});
+   }
+
+   void HttpServer::setOwnAddress(bool ownAddress)
+   {
+      auto sender = getSender();
+      check(!sender.subaccount(), "Subaccounts do not have domain names");
+      auto table = Tables{getReceiver()}.open<OwnAddressTable>();
+      if (ownAddress)
+         table.put(OwnAddressRow{.account = sender});
+      else
+         table.erase(sender);
+   }
+
+   bool HttpServer::hasOwnAddress(AccountNumber app)
+   {
+      return declaredOwnAddress(app);
    }
 
    void HttpServer::clearRedirect()

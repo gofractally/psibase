@@ -184,4 +184,19 @@ mod service {
     fn setFrontPage(app: AccountNumber) {
         unimplemented!()
     }
+
+    /// Says whether the sender's subdomain offers a page at its own
+    /// address. By default it does not. An app says it for itself, in a
+    /// row of its own: whether the app is public (`setPublic`) is another
+    /// question. A sub-account, which has no subdomain, is refused.
+    #[action]
+    fn setOwnAddress(ownAddress: bool) {
+        unimplemented!()
+    }
+
+    /// Whether `app` offers a page at its own address (`setOwnAddress`).
+    #[action]
+    fn hasOwnAddress(app: AccountNumber) -> bool {
+        unimplemented!()
+    }
 }
