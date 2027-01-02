@@ -17,11 +17,13 @@ server = "r-merkle"
 # requests.)
 postinstall = [
     { sender = "merkle", service = "http", method = "setPublic", data = { isPublic = true } },
-    # This service holds the tree of each block's merkle events: the chain
-    # asks it for the root at the end of every transaction and tells it of
-    # every block's start. Then the tree is opened.
-    { sender = "transact", service = "transact", method = "regEvIdx", data = { service = "merkle" } },
+    # This service holds the tree of each block's merkle events. The tree
+    # is opened; then the service is registered: the chain asks it for the
+    # root at the end of every transaction and tells it of every block's
+    # start. (In this order: an account is registered only once its tree
+    # is open.)
     { sender = "merkle", service = "merkle", method = "init", data = {} },
+    { sender = "transact", service = "transact", method = "regEvIdx", data = { service = "merkle" } },
 ]
 
 [dependencies]

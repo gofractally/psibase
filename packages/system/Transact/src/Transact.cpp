@@ -779,6 +779,12 @@ namespace SystemService
       auto me = getReceiver();
       check(getSender() == me, "Wrong sender");
       auto _ = recurse();
+      // TODO(cpp-catch-up): the Rust form (../service-rs/src/lib.rs,
+      // `regEvIdx`) tells the indexers: it calls `indexerSet(false)` on
+      // the account replaced, where that account has code, and
+      // `indexerSet(true)` on the account named; a refusal of either
+      // fails the registration. This form writes the row and calls
+      // neither (doc/consensus/cpp-follows.md).
       Transact::Tables(Transact::service).open<EventIndexerTable>().put({service});
    }
 

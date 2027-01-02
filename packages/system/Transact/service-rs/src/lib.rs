@@ -17,9 +17,9 @@ mod state;
 
 /// WHAT `transact` CALLS ON THE EVENT INDEXER, the account its row names
 /// (`regEvIdx`), whatever account that is. A service is the indexer by
-/// having these two actions and being named in the row. The sender of
-/// both calls is `transact`. A call that fails fails what it is made in:
-/// the first, the block's start.
+/// having these three actions and being named in the row. The sender of
+/// each call is `transact`. A call that fails fails what it is made in:
+/// the second, the block's start.
 #[psibase::service(
     name = "i-ev-index",
     actions = "EventIndexerActions",
@@ -30,6 +30,16 @@ mod state;
 )]
 #[allow(non_snake_case, unused_variables)]
 pub mod event_indexer {
+    /// The account is, or is no longer, the indexer: called inside
+    /// `regEvIdx`, with `true` on the account it names and with `false`
+    /// on the one it replaces. So an indexer knows whether the roots it
+    /// gives go into headers. A refusal fails the registration whole.
+    /// The replaced account is not called where it has no code.
+    #[action]
+    fn indexerSet(indexer: bool) {
+        unimplemented!()
+    }
+
     /// A block starts: called once, in the node's own transaction at the
     /// block's start, before anything else of the block.
     #[action]
@@ -695,9 +705,22 @@ pub mod service {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
         crate::state::recurse();
-        EventIndexerTable::read_write()
-            .put(&EventIndexer { service })
-            .unwrap();
+        // REPLACING THE INDEXER. The account replaced is told it is no
+        // longer the indexer and the account named is told it is, here,
+        // so that neither takes events for a tree whose root reaches no
+        // header. An account that has no code cannot be told and is
+        // replaced untold: that is how a dead indexer is replaced. One
+        // that has code and refuses stops the registration; its code is
+        // removed first.
+        let table = EventIndexerTable::read_write();
+        let before = table.get_index_pk().get(&());
+        table.put(&EventIndexer { service }).unwrap();
+        if let Some(before) = before {
+            if before.service != service && has_code(before.service) {
+                EventIndexerWrapper::call_to(before.service).indexerSet(false);
+            }
+        }
+        EventIndexerWrapper::call_to(service).indexerSet(true);
     }
 
     #[action]

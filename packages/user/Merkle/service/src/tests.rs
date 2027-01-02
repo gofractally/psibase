@@ -280,6 +280,20 @@ fn the_tree_is_reached_through_emit_only(chain: psibase::Chain) -> Result<(), ps
         .get()
         .unwrap_err();
     assert!(error.to_string().contains("only transact asks"), "{error}");
+    // Nobody but transact says whether it is the chain's event indexer.
+    for indexer in [false, true] {
+        let error = Wrapper::push_from(&chain, ALICE)
+            .indexerSet(indexer)
+            .get()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("only transact says who the event indexer is"),
+            "{error}"
+        );
+    }
+    assert!(kept_tree(&chain).indexer);
     let error = Wrapper::push_from(&chain, ALICE).init().get().unwrap_err();
     assert!(
         error.to_string().contains("only the merkle account"),
@@ -561,6 +575,7 @@ fn nothing_is_written_for_the_tree_at_a_quiet_block(
         &Tree {
             block: MARK,
             tree: Default::default(),
+            indexer: true,
         },
     );
     let before = head(&chain).blockNum;
@@ -630,6 +645,184 @@ fn the_tree_of_an_older_block_is_emptied_and_never_comes_back(
         value: b"x".to_vec(),
     };
     assert_eq!(head(&chain).eventMerkleRoot, leaf_hash(&leaf));
+    Ok(())
+}
+
+const SECOND: AccountNumber = account!("merkleb");
+const TRANSACT: AccountNumber = psibase::services::transact::SERVICE;
+
+/// The row of `transact` that names the chain's event indexer.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct IndexerRow {
+    service: AccountNumber,
+}
+
+// The place of that row among transact's tables.
+const INDEXER_TABLE: u16 = 5;
+
+fn indexer(chain: &Chain) -> Option<AccountNumber> {
+    chain
+        .kv_get::<IndexerRow, _>(DbId::Service, &(TRANSACT, INDEXER_TABLE, 0u8))
+        .unwrap()
+        .map(|row| row.service)
+}
+
+/// Writes the row past transact: the indexer a test wants to find there.
+fn set_indexer(chain: &mut Chain, service: AccountNumber) {
+    chain.kv_put(
+        DbId::Service,
+        &(TRANSACT, INDEXER_TABLE, 0u8),
+        &IndexerRow { service },
+    );
+}
+
+fn register(chain: &Chain, service: AccountNumber) -> Result<(), psibase::Error> {
+    psibase::services::transact::Wrapper::push_from(chain, TRANSACT)
+        .regEvIdx(service)
+        .get()
+}
+
+fn open(chain: &Chain, service: AccountNumber) -> bool {
+    Wrapper::push_from_to(chain, ALICE, service)
+        .merkleOpen()
+        .get()
+        .unwrap()
+}
+
+/// Gives the account SECOND the code the `merkle` account runs, as the
+/// chain stores it. Its tree is not opened.
+fn second_with_merkles_code(chain: &Chain) -> Result<(), psibase::Error> {
+    let hash = chain.code_hash_of(Wrapper::SERVICE).unwrap();
+    let stored = chain
+        .kv_get::<CodeByHashRow, _>(CodeByHashRow::DB, &code_by_hash_key(&hash, 0, 0))
+        .unwrap()
+        .unwrap();
+    chain.new_account(SECOND)?;
+    psibase::services::setcode::Wrapper::push_from(chain, SECOND)
+        .setCode(SECOND, 0, 0, stored.inflatedSize, stored.code.into())
+        .get()
+}
+
+/// AN INDEXER THAT IS REPLACED TAKES NO EVENT, AND STARTS CLEAN WHEN IT IS
+/// REGISTERED AGAIN. A second account runs the same code. An account
+/// whose tree is not open is not registered, and nothing changes. Once
+/// the second is registered `merkle` says it is not open, refuses an emit
+/// in words, and the leaf it took earlier in the block is under no root.
+/// The second's events are what headers carry. Registered again, `merkle`
+/// numbers its next event 0 and the header's root is that one leaf.
+#[psibase::test_case(packages("Merkle"))]
+fn a_replaced_indexer_takes_no_event_and_starts_clean(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
+    chain.new_account(ALICE)?;
+    chain.new_account(BOB)?;
+    chain.start_block();
+    assert_eq!(indexer(&chain), Some(Wrapper::SERVICE));
+    assert!(open(&chain, Wrapper::SERVICE));
+    second_with_merkles_code(&chain)?;
+
+    // Before its init the second is not open and cannot be registered.
+    assert!(!open(&chain, SECOND));
+    let error = register(&chain, SECOND).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the merkle service is not initialized"),
+        "{error}"
+    );
+    assert_eq!(indexer(&chain), Some(Wrapper::SERVICE));
+    assert!(open(&chain, Wrapper::SERVICE));
+    Wrapper::push_from_to(&chain, SECOND, SECOND).init().get()?;
+    // Open, but not the indexer: still no.
+    assert!(!open(&chain, SECOND));
+
+    chain.start_block();
+    assert_eq!(emit(&chain, ALICE, b"k", b"v"), 0);
+    assert_eq!(kept_tree(&chain).tree.i, 1);
+    register(&chain, SECOND)?;
+    assert_eq!(indexer(&chain), Some(SECOND));
+    assert!(!open(&chain, Wrapper::SERVICE));
+    assert!(open(&chain, SECOND));
+    let row = kept_tree(&chain);
+    assert_eq!((row.indexer, row.tree.i), (false, 0));
+    let error = Wrapper::push_from(&chain, ALICE)
+        .emit(0, b"k".to_vec(), b"w".to_vec(), 1)
+        .get()
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("merkle is not the chain's event indexer"),
+        "{error}"
+    );
+    chain.start_block();
+    // The block's root is the second's, which took no event.
+    assert_eq!(head(&chain).eventMerkleRoot, [0u8; 32]);
+
+    // The second's event is what the header carries.
+    assert_eq!(
+        Wrapper::push_from_to(&chain, BOB, SECOND)
+            .emit(0, b"s".to_vec(), b"t".to_vec(), 1)
+            .get()?,
+        0
+    );
+    chain.start_block();
+    let leaf = Leaf {
+        emitter: BOB,
+        key: b"s".to_vec(),
+        value: b"t".to_vec(),
+    };
+    assert_eq!(head(&chain).eventMerkleRoot, leaf_hash(&leaf));
+
+    // `merkle` again: its next event is the block's first.
+    assert_eq!(
+        Wrapper::push_from_to(&chain, BOB, SECOND)
+            .emit(0, b"s".to_vec(), b"u".to_vec(), 1)
+            .get()?,
+        0
+    );
+    register(&chain, Wrapper::SERVICE)?;
+    assert!(open(&chain, Wrapper::SERVICE));
+    assert!(!open(&chain, SECOND));
+    assert_eq!(emit(&chain, BOB, b"new", b"x"), 0);
+    chain.start_block();
+    let leaf = Leaf {
+        emitter: BOB,
+        key: b"new".to_vec(),
+        value: b"x".to_vec(),
+    };
+    assert_eq!(head(&chain).eventMerkleRoot, leaf_hash(&leaf));
+    Ok(())
+}
+
+/// WHO IS TOLD WHEN THE INDEXER IS REPLACED. The row is written past
+/// transact to name the indexer the test wants replaced. One that has no
+/// code cannot be told and is replaced all the same. One that has code
+/// and refuses stops the registration: the row names it still.
+#[psibase::test_case(packages("Merkle"))]
+fn an_indexer_with_no_code_is_replaced_and_one_that_refuses_is_not(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
+    chain.new_account(ALICE)?;
+    chain.start_block();
+    const NO_CODE: AccountNumber = account!("nocode");
+    assert_eq!(chain.code_hash_of(NO_CODE), None);
+    set_indexer(&mut chain, NO_CODE);
+    register(&chain, Wrapper::SERVICE)?;
+    assert_eq!(indexer(&chain), Some(Wrapper::SERVICE));
+    assert!(open(&chain, Wrapper::SERVICE));
+
+    // `events` has code and no action `indexerSet`: a call of it fails.
+    const REFUSES: AccountNumber = psibase::services::events::SERVICE;
+    assert!(chain.code_hash_of(REFUSES).is_some());
+    set_indexer(&mut chain, REFUSES);
+    let error = register(&chain, Wrapper::SERVICE).unwrap_err();
+    assert!(error.to_string().contains("indexerset"), "{error}");
+    assert_eq!(indexer(&chain), Some(REFUSES));
     Ok(())
 }
 

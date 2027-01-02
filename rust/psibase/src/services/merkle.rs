@@ -30,11 +30,19 @@ mod service {
         unimplemented!()
     }
 
-    /// Whether a merkle event can be emitted now. Where it is false
+    /// Whether a merkle event can be emitted now: the tree is open and
+    /// this service is the chain's event indexer. Where it is false
     /// `emit` fails: a service that must not fail for want of a proof
     /// asks first.
     #[action]
     fn merkleOpen() -> bool {
+        unimplemented!()
+    }
+
+    /// This service is, or is no longer, the chain's event indexer. From
+    /// `transact` and nobody else.
+    #[action]
+    fn indexerSet(indexer: bool) {
         unimplemented!()
     }
 

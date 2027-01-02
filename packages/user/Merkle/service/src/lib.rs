@@ -199,7 +199,9 @@ pub mod tables {
     /// any other block the tree is empty. The start of the block after
     /// writes the row empty, once; a block that follows a block with no
     /// merkle event writes nothing for it. The row is there from `init`
-    /// on.
+    /// on. `indexer`: this service is the event indexer the chain has
+    /// registered, as `transact` last told it (`indexerSet`); while it is
+    /// not, no event is taken.
     #[table(name = "TreeTable", index = 8)]
     #[derive(
         Debug,
@@ -215,6 +217,7 @@ pub mod tables {
     pub struct Tree {
         pub block: u32,
         pub tree: psibase::Merkle,
+        pub indexer: bool,
     }
     impl Tree {
         #[primary_key]
@@ -260,6 +263,7 @@ pub mod service {
         block: u32,
         tree: Merkle,
         changed: bool,
+        indexer: bool,
     }
     static mut HELD: Option<Held> = None;
     // The root has been given to `transact`: nothing more goes in.
@@ -354,13 +358,43 @@ pub mod service {
     }
 
     /// WHETHER A MERKLE EVENT CAN BE EMITTED NOW: the tree is open (`init`
-    /// has run). Where this is false `emit` fails. A service that must
-    /// not fail for want of a proof asks first. It does not say that the
-    /// chain asks this service for the block's event root: that is a row
-    /// of `transact`.
+    /// has run) and this service is the event indexer the chain has
+    /// registered, so that the block's header carries the tree's root.
+    /// Where this is false `emit` fails. A service that must not fail for
+    /// want of a proof asks first.
     #[action]
     fn merkleOpen() -> bool {
-        kept_tree().is_some()
+        kept_tree().is_some_and(|row| row.indexer)
+    }
+
+    /// THIS SERVICE IS, OR IS NO LONGER, THE CHAIN'S EVENT INDEXER. From
+    /// `transact`, inside the action that registers an indexer
+    /// (`regEvIdx`), and from nobody else: `true` to the account it names,
+    /// `false` to the one it replaces. While it is not the indexer this
+    /// service takes no event: nothing would put the tree's root in a
+    /// header. Before `init` it fails, so an account is not registered
+    /// before its tree is open.
+    #[action]
+    fn indexerSet(indexer: bool) {
+        if get_sender() != transact::SERVICE {
+            abort_message("only transact says who the event indexer is");
+        }
+        let Some(mut row) = kept_tree() else {
+            abort_message("the merkle service is not initialized");
+        };
+        row.indexer = indexer;
+        if !indexer {
+            // What this block's tree held is under no root from here on.
+            row.tree = Merkle::default();
+        }
+        TreeTable::read_write().put(&row).unwrap();
+        if let Some(held) = held() {
+            held.indexer = indexer;
+            if !indexer {
+                held.tree = Merkle::default();
+                held.changed = false;
+            }
+        }
     }
 
     /// THE START OF A BLOCK (relay.md "One proof of finality for a range
@@ -386,18 +420,26 @@ pub mod service {
             abort_message("only transact says a block has started");
         }
         unsafe { STARTED = true };
-        if let Some((block, leaf)) = range_leaf() {
+        let leaf = range_leaf();
+        let Some(kept) = kept_tree() else {
+            return;
+        };
+        if let Some((block, leaf)) = leaf {
             let mut tree = Merkle::default();
             tree.push_impl(leaf);
             *held() = Some(Held {
                 block,
                 tree,
                 changed: true,
+                indexer: kept.indexer,
             });
-        } else if kept_tree().is_some_and(|row| row.tree.i != 0) {
+        } else if kept.tree.i != 0 {
             // The tree of an earlier block: emptied, so that a transaction
             // that emits nothing finds an empty tree and looks no further.
-            let _ = TreeTable::read_write().put(&Tree::default());
+            let _ = TreeTable::read_write().put(&Tree {
+                indexer: kept.indexer,
+                ..Default::default()
+            });
         }
     }
 
@@ -418,6 +460,7 @@ pub mod service {
                 let _ = TreeTable::read_write().put(&Tree {
                     block: held.block,
                     tree: held.tree.clone(),
+                    indexer: held.indexer,
                 });
             }
             return held.tree.root();
@@ -534,7 +577,7 @@ pub mod service {
     ///
     /// The leaf is (the caller, `key`, `value`) and nothing else. It is
     /// under the event root of this block's header. Where it could not
-    /// be (`merkleOpen` is false) the call fails.
+    /// be (`merkleOpen` is false) the call fails and nothing is kept.
     ///
     /// PUBLIC: anyone is given the value and the proof, with no session.
     ///
@@ -569,11 +612,18 @@ pub mod service {
                     "a merkle event cannot be emitted before the merkle service is initialized",
                 );
             };
+            let indexer = kept.indexer;
             *held() = Some(Held {
                 block,
                 tree: tree_of(Some(kept), block),
                 changed: false,
+                indexer,
             });
+        }
+        if !held().as_ref().unwrap().indexer {
+            abort_message(
+                "a merkle event cannot be emitted: merkle is not the chain's event indexer",
+            );
         }
 
         // The range this block is in now holds an event that is not a

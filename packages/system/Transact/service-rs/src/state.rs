@@ -1191,6 +1191,13 @@ fn can_act_as_any_account(service: AccountNumber) -> bool {
         .is_some_and(|row| row.flags & CodeRow::IS_PRIVILEGED != 0)
 }
 
+// Whether an account runs code: its code row names some.
+pub fn has_code(service: AccountNumber) -> bool {
+    kv_get::<CodeRow, _>(&native(KvMode::Read), &code_key(service))
+        .unwrap()
+        .is_some_and(|row| row.codeHash != Checksum256::default())
+}
+
 // Asks the event indexer for the merkle root of the events and writes it
 // into the status row. THE SYSTEM'S OWN WRITE, and the last thing of a
 // transaction: nothing of a billing service runs after it, so no code of
