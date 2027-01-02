@@ -7,6 +7,10 @@
 //   - under the EXACT place it belongs to (path and query), and given back only at that place;
 //   - for TEN MINUTES;
 //   - ONCE: taking it removes it;
+//   - AS THE APP IN FRONT HAS IT NOW (`fragmentNow`): at the kept place, a fragment that app takes out of its own
+//     address is taken out here too, and another it puts there is the one kept. That is how an app takes back a
+//     fragment it has used: a later load of the place does not hand it to the app again. The place stays kept,
+//     within the bounds below, and its ten minutes are not started again;
 //   - ONE record at most, of bounded size (a longer fragment is not kept: the place then opens without it);
 //   - never in a request: nothing here builds an address or sends anything.
 //
@@ -59,14 +63,18 @@ const drop = (keeper: Keeper) => {
     }
 };
 
+/** What is kept for an address: its place, and its fragment (a bare `#` is none). */
+const keptFor = (here: string): { place: string; fragment: string } => {
+    const split = withoutFragment(here);
+    return { place: split.place, fragment: split.fragment.length < 2 ? "" : split.fragment };
+};
+
 /**
  * THE PLACE TO GIVE A PAGE THE TAB IS SENT TO: `here` without its fragment. The place and its fragment (a bare `#`
  * is none) are kept for the way back, in the room of whatever was kept before. One too long is not kept.
  */
 export const placeForRound = (keeper: Keeper | undefined, here: string, now: number): string => {
-    const split = withoutFragment(here);
-    const place = split.place;
-    const fragment = split.fragment.length < 2 ? "" : split.fragment;
+    const { place, fragment } = keptFor(here);
     if (!keeper) return place;
     drop(keeper);
     if (fragment.length > MAX_FRAGMENT || place.length > MAX_PLACE) return place;
@@ -112,6 +120,30 @@ export const keptPlaceOf = (keeper: Keeper | undefined, now: number): string | u
     const kept = read(keeper);
     if (!kept || now - kept.at > FRAGMENT_MS || now < kept.at) return drop(keeper), undefined;
     return kept.place;
+};
+
+/**
+ * THE APP IN FRONT SAID ITS ADDRESS (`here`: the dock's address of it as the app says it: path, query, and a fragment
+ * or none). AT THE KEPT PLACE THE KEPT FRAGMENT IS THE ONE THAT ADDRESS HAS NOW: an app takes a fragment it has used
+ * out of its own address, and a later load of the place then does not hand it to the app again. Said with the kept
+ * fragment (a bare `#` is none), nothing is written. Said with another, or with none, the record becomes what
+ * `placeForRound` keeps for that address (the place with that fragment or with none; for a fragment too long to
+ * keep, nothing), WITH THE TIME IT HAD: what an app says does not start the ten minutes again. Said at another
+ * place, the record stays as it is, for its place. What is older than ten minutes, from a later time, or not a
+ * record, is removed.
+ */
+export const fragmentNow = (keeper: Keeper | undefined, here: string, now: number): void => {
+    if (!keeper) return;
+    try {
+        if (keeper.getItem(FRAGMENT_KEY) === null) return;
+    } catch {
+        return;
+    }
+    const kept = read(keeper);
+    if (!kept || now - kept.at > FRAGMENT_MS || now < kept.at) return drop(keeper);
+    const said = keptFor(here);
+    if (said.place !== kept.place || said.fragment === kept.fragment) return;
+    placeForRound(keeper, here, kept.at);
 };
 
 /** The person signed out, or the kept place is no longer wanted: nothing is kept. */
