@@ -3304,7 +3304,8 @@ impl Host for NativeFunctions {
     }
 
     /// In a query only, whose state is the head's: a transaction reads
-    /// nothing of the tree, which each node may have in its own form.
+    /// nothing of the tree, which each node may have in its own form. (A
+    /// call a transaction makes in subjective mode has a query's mode.)
     fn merkle_prove(
         cx: &mut HostContext<'_, Self>,
         key: Span,
@@ -3316,7 +3317,7 @@ impl Host for NativeFunctions {
         let tc = tc_of(cx);
         tc.fail_if_told()?;
         check_as(
-            db_mode_of(&tc) == DbMode::rpc(),
+            db_mode_of(&tc) == DbMode::rpc() && !tc.in_changed_mode(),
             Cause::Refused,
             "a proof is made for a query only",
         )?;

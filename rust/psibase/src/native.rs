@@ -734,8 +734,8 @@ pub fn merkle_set(key: &[u8], value: Option<&[u8]>) {
 }
 
 /// Appends a merkle event of `emitter` to the block's and returns its place
-/// among them. Another service than the calling one: privileged services
-/// only.
+/// among them. `emitter`: the calling service; any account where the caller
+/// is the service that `IndexConfigRow::eventRootService` names.
 pub fn merkle_event(emitter: crate::AccountNumber, key: &[u8], value: &[u8]) -> u32 {
     unsafe {
         native_raw::merkleEvent(
@@ -748,8 +748,8 @@ pub fn merkle_event(emitter: crate::AccountNumber, key: &[u8], value: &[u8]) -> 
     }
 }
 
-/// How many times this transaction called [merkle_set] so far: what the
-/// work on the state tree is billed by.
+/// How many times this transaction called [merkle_set] so far: the
+/// work on the state tree, which storage does not show.
 pub fn merkle_count() -> u32 {
     unsafe { native_raw::merkleCount() }
 }
@@ -757,8 +757,8 @@ pub fn merkle_count() -> u32 {
 /// For a query: the proof that `key` of the calling service has `value`
 /// (`None`: has none), and the event root that goes with it, both for
 /// `provable::state_holds` with the `merkleRoot` of the status row's head.
-/// Aborts if it is not so, or if the last block changed it: the next
-/// block's header proves that.
+/// Aborts if that header's root does not hold it. What the last block
+/// wrote is proven by the next block's header.
 pub fn merkle_prove(
     key: &[u8],
     value: Option<&[u8]>,

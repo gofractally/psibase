@@ -121,8 +121,14 @@ fn header_of(name: &str, consensus: bool, code: bool, delta: bool) -> BlockHeade
         // (of a block without transactions: no root, and the hash of no
         // proofs; doc/consensus/block-sections.md, section 2)
         trxHash: sha256(&sha256(b"")[..]),
-        // (of the block before: a chain's first block has no block before it)
-        merkleRoot: if first { [0; 32].into() } else { merkle_root() },
+        // (of the block before. A chain's first block commits to an empty state
+        // and no events: two roots of 20 zero bytes;
+        // doc/consensus/provable-state.md, section 4)
+        merkleRoot: if first {
+            sha256(&[&[0x55][..], &[0; 40]].concat())
+        } else {
+            merkle_root()
+        },
         newConsensus: consensus.then(new_consensus),
         authCode: code.then(auth_code),
         previousDelta: delta.then(previous_delta),

@@ -382,8 +382,8 @@ namespace psibase
       /// A `valueLen` of 0xffffffff: that the key has none. The answer is,
       /// by the destination rule, the event root of the block before that
       /// header (20 bytes), then the proof; at most 3288 bytes in all.
-      /// Aborts if it is not so, or if the last block changed it: the next
-      /// block's header proves that.
+      /// Aborts if that header's root does not hold it. What the last block
+      /// wrote is proven by the next block's header.
       PSIBASE_NATIVE(merkleProve)
       std::int64_t merkleProve(const char*   key,
                                std::uint32_t keyLen,

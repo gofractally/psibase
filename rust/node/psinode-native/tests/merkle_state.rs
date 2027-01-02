@@ -27,6 +27,7 @@ use psibase::{
 };
 use psibase_provable::{self as rule, Kind, Ordered};
 use psinode_native::block_context::BlockContext;
+use psinode_native::bucket_set::call_flags;
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase};
 use psinode_native::db_mode::DbMode;
 use psinode_native::fork_db::{
@@ -278,7 +279,9 @@ fn the_vectors_are_what_the_rule_gives() {
 /// emitter(8)` is `merkleEvent`, `08 n` fails unless `merkleCount` is n,
 /// `09 db` opens a database by its number, `0a 0` asks for a proof, `0b 10`
 /// and 16 bytes fails unless they are what `kvGetStorageUsage` begins with,
-/// `0c n` unless the last `merkleEvent` gave n. `03` fails, `00` ends. A
+/// `0c n` unless the last `merkleEvent` gave n, `0d 10 service(8) flags(8)
+/// vlen(2) script` calls a service (the same module, which runs the script it
+/// is given, marker and all) with these flags. `03` fails, `00` ends. A
 /// transaction without the marker (the first block's, `startBlock`) does
 /// nothing. An action of sender [`ASKS`] is a query: its arguments are the
 /// two last of `merkleProve` but the destination (`vlen(4) klen(4) key value`),
@@ -296,20 +299,23 @@ const TRANSACT: &str = r#"
   (import "env" "merkleProve"
     (func $merkleProve (param i32 i32 i32 i32 i32 i32) (result i64)))
   (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
   (import "env" "kvGetStorageUsage" (func $usage (param i32 i32) (result i64)))
   (memory (export "memory") 3)
   ;; (the transaction is placed at 1024 for processTransaction)
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
-  (func (export "called") (param $sender i64) (param i64 i64) (param $at i32) (param i32)
+  (func (export "called") (param $sender i64) (param i64 i64) (param $at i32) (param $size i32)
     (local $key i32) (local $klen i32)
-    (if (i64.ne (local.get $sender) (i64.const 65536)) (then (return)))
+    (if (i64.ne (local.get $sender) (i64.const 65536))
+      (then (call $run (local.get $at) (local.get $size)) (return)))
     (local.set $key (i32.add (local.get $at) (i32.const 8)))
     (local.set $klen (i32.load offset=4 align=1 (local.get $at)))
     (call $setRetval (i32.const 65536)
       (i32.wrap_i64 (call $merkleProve (local.get $key) (local.get $klen)
         (i32.add (local.get $key) (local.get $klen)) (i32.load align=1 (local.get $at))
         (i32.const 65536) (i32.const 65536)))))
-  (func (export "processTransaction") (param $at i32) (param $size i32)
+  (func $run (export "processTransaction") (param $at i32) (param $size i32)
     (local $p i32) (local $end i32) (local $op i32)
     (local $klen i32) (local $vlen i32) (local $v i32) (local $place i32)
     (local.set $end (i32.add (i32.const 1024) (local.get $size)))
@@ -388,6 +394,11 @@ const TRANSACT: &str = r#"
             (i64.load align=1 (i32.add (local.get $v) (local.get $vlen)))
             (local.get $p) (local.get $klen) (local.get $v) (local.get $vlen)))
           (local.set $v (i32.add (local.get $v) (i32.const 8)))))
+      (if (i32.eq (local.get $op) (i32.const 13))
+        (then
+          (drop (call $call (i64.const TRANSACT_ACCOUNT) (i64.load align=1 (local.get $p))
+            (i64.const 0) (local.get $v) (local.get $vlen)
+            (i64.load offset=8 align=1 (local.get $p)) (i32.const 65536) (i32.const 16)))))
       (local.set $p (i32.add (local.get $v) (local.get $vlen)))
       (br $ops)))
   ;; (the native database, no prefix, to read and to write)
@@ -417,6 +428,8 @@ enum Op {
     Usage(u64, u64),
     /// Fails unless the last event was given this place.
     Place(u8),
+    /// The service runs these steps, called with these flags.
+    Call(u64, u64, Vec<Op>),
     /// The transaction fails here: what it wrote is undone and it is not
     /// in the block.
     Fail,
@@ -455,12 +468,16 @@ fn genesis() -> SignedTransaction {
 }
 
 /// The first block's transaction: `transact` with these flags, and the same
-/// module as the service of each of these numbers.
-fn genesis_with(flags: u64, more: &[u64]) -> SignedTransaction {
-    let module = wat::parse_str(TRANSACT).unwrap();
+/// module as the service of each of these numbers, with the flags beside it.
+fn genesis_with(flags: u64, more: &[(u64, u64)]) -> SignedTransaction {
+    let own = (OWN as i64).to_string();
+    let module = wat::parse_str(TRANSACT.replace("TRANSACT_ACCOUNT", &own)).unwrap();
     let service = |account, flags| GenesisService::of_module(account, flags, 1, &module);
     let mut services = vec![service(psibase::TRANSACTION_SERVICE, flags)];
-    services.extend(more.iter().map(|n| service(AccountNumber::new(*n), 0)));
+    services.extend(
+        more.iter()
+            .map(|(n, flags)| service(AccountNumber::new(*n), *flags)),
+    );
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
@@ -476,8 +493,8 @@ fn genesis_with(flags: u64, more: &[u64]) -> SignedTransaction {
     })
 }
 
-/// A transaction that carries a script; `n` makes it another one.
-fn script(n: u32, ops: &[Op]) -> SignedTransaction {
+/// The bytes of a script: the marker, each step, the end.
+fn steps(ops: &[Op]) -> Vec<u8> {
     let mut data = b"DPL!".to_vec();
     let with_key = |data: &mut Vec<u8>, op: u8, key: &[u8]| {
         data.extend_from_slice(&[op, key.len() as u8]);
@@ -511,17 +528,26 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
                 with_key(&mut data, 11, &both);
             }
             Op::Place(n) => data.extend_from_slice(&[12, *n]),
+            Op::Call(service, flags, ops) => {
+                let how = [service.to_le_bytes(), flags.to_le_bytes()].concat();
+                with_value(&mut data, 13, &how, &steps(ops));
+            }
             Op::Fail => data.push(3),
         }
     }
     data.push(0);
+    data
+}
+
+/// A transaction that carries a script; `n` makes it another one.
+fn script(n: u32, ops: &[Op]) -> SignedTransaction {
     signed(Transaction {
         tapos: Tapos {
             expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: vec![Action {
-            rawData: data,
+            rawData: steps(ops).into(),
             ..Default::default()
         }],
         claims: Vec::new(),
@@ -1179,6 +1205,25 @@ fn a_header_has_the_root_of_what_the_block_before_kept_and_emitted() {
     assert!(failed.contains("for a query only"), "{failed}");
 }
 
+/// A TRANSACTION GETS NO PROOF BY A CALL in subjective mode either, which
+/// only its producer runs, in the mode of a query.
+#[test]
+fn a_transactions_subjective_call_gets_no_proof() {
+    let carol = named("carol");
+    let mut node = Node::new("subjective");
+    node.start_with(genesis_with(
+        CodeRow::IS_PRIVILEGED,
+        &[(carol, CodeRow::ALLOW_SUBJECTIVE_MODE)],
+    ));
+    node.finish();
+    let calls = |ops: &[Op]| Op::Call(carol, call_flags::RUN_MODE_RPC, ops.to_vec());
+    let (_, failed) = node.produce_one(script(1, &[calls(&[])]));
+    assert_eq!(failed, None, "the call itself is allowed");
+    let (_, failed) = node.produce_one(script(2, &[calls(&[Op::Prove])]));
+    let failed = failed.expect("a transaction's call was given a proof");
+    assert!(failed.contains("for a query only"), "{failed}");
+}
+
 /// A SERVICE SPEAKS IN ITS OWN NAME, the privileged one too. Another account
 /// is the emitter only where the caller is the one service that
 /// `eventRootService` names, from the moment the row is written until it
@@ -1242,6 +1287,34 @@ fn a_service_writes_nothing_provable_in_anothers_name() {
         refused(&mut node, 8, &[for_bob], "bob is named, and did not call");
     }
 
+    // THE SERVICE THAT IS NAMED NEEDS NO PRIVILEGE, and has none here. A
+    // service beside it with the flag, and not named, is refused.
+    let (carol, dave) = (named("carol"), named("dave"));
+    let mut node = Node::new("named-unprivileged");
+    node.start_with(genesis_with(
+        CodeRow::IS_PRIVILEGED,
+        &[(carol, 0), (dave, CodeRow::IS_PRIVILEGED)],
+    ));
+    let first = node.finish();
+    check(&node, &first, "the first block");
+    let by = |service: u64| Op::Call(service, 0, vec![event(bob, "k", "v")]);
+    let refused = |failed: Option<String>, what: &str| {
+        let failed = failed.unwrap_or_else(|| panic!("{what}: taken"));
+        assert!(failed.contains("in its own name only"), "{what}: {failed}");
+    };
+    let (block, failed) = node.produce_one(script(1, &[by(carol)]));
+    check(&node, &block, "carol is not named");
+    refused(failed, "carol before the row names it");
+    let (block, failed) = node.produce_one(script(2, &[names(carol), by(carol)]));
+    assert_eq!(failed, None, "carol is named");
+    let kept = Kept {
+        events: vec![(bob, "k".into(), "v".into())],
+        ..Default::default()
+    };
+    check_with(&node, &block, &kept, "carol is named");
+    let (_, failed) = node.produce_one(script(3, &[by(dave)]));
+    refused(failed, "dave has the flag and is not named");
+
     let mut node = Node::new("no-database");
     node.produce(vec![]);
     for db in [DbId::MerkleRows, DbId::MerkleTree] {
@@ -1272,6 +1345,40 @@ fn a_block_takes_ten_thousand_entries_and_no_more() {
         assert_eq!(scripts(&block), in_the_block, "{over} over");
         let rows = node.rows(DbId::MerkleRows).len();
         assert_eq!(rows, 10_001, "with the leaf of transact's code");
+    }
+}
+
+/// A BLOCK OVER A LIMIT IS REFUSED BY WHO IS SENT IT, for the limit and not
+/// for what the header says: here a producer's full block whose last
+/// transaction was put in the place of a smaller one, under its own hash.
+#[test]
+fn a_follower_refuses_a_block_over_the_limit() {
+    let of = |what: &str, n: usize| match what {
+        "entries" => vec![set("k", "v"); n],
+        _ => vec![event(OWN, "k", "v"); n],
+    };
+    for what in ["entries", "events"] {
+        let mut source = Node::new("over-source");
+        let first = source.produce(vec![]);
+        let full = source.produce(vec![
+            script(1, &of(what, 6_000)),
+            script(2, &of(what, 4_000)),
+        ]);
+        assert_eq!(scripts(&full), 2, "{what}");
+        let mut over = full.clone();
+        *over.block.transactions.last_mut().unwrap() = script(2, &of(what, 4_001)).transaction;
+        over.block.header.trxHash = psibase::trx_hash(&over.block).unwrap();
+
+        let mut node = Node::new("over-follower");
+        node.follows(&first, "the first block");
+        let result = node.receive(&over);
+        assert!(!matches!(result, Ok(Some(_))), "{what}: taken");
+        let why = format!("{:?}", node.db.last_rejected);
+        assert!(why.contains("provable"), "{what}: {why}");
+
+        let mut node = Node::new("full-follower");
+        node.follows(&first, "the first block");
+        node.follows(&full, "a full block");
     }
 }
 
@@ -2046,7 +2153,7 @@ fn a_row_of_no_account_is_refused_where_it_is_written() {
         let mut node = node;
         node.db.start_block(time(1), producer, 1, 0).unwrap();
         let bc = node.db.get_block_context().unwrap().clone();
-        let genesis = genesis_with(CodeRow::IS_PRIVILEGED, &[account]);
+        let genesis = genesis_with(CodeRow::IS_PRIVILEGED, &[(account, 0)]);
         let (_trace, result) = bc.push_transaction(genesis, true, true);
         if account == 256 {
             result.unwrap();

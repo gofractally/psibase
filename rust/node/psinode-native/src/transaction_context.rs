@@ -1266,6 +1266,12 @@ impl TransactionContext {
         (atrace, result)
     }
 
+    /// Whether what runs is a call a transaction made in another run mode
+    /// (subjective or callback).
+    pub fn in_changed_mode(&self) -> bool {
+        self.imp.alt_mode.get()
+    }
+
     /// C++ `execCalledAction(callerFlags, action, atrace, flags)`: a call
     /// that may change the run mode (plan 2.4, "Subjective calls inside a
     /// transaction").

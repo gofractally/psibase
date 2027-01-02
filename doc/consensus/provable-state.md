@@ -73,15 +73,16 @@ the two hashes and not the key or the value: a service whose queries are to prov
 them itself. Only a transaction may call it, and what a failed transaction did is undone. The
 last write of a path in a block is the one that counts.
 
-No service reads the tree in a transaction. Where a call is not allowed (a query, a callback, the
-check of a proof, an index thread) it fails.
+No service reads the tree in a transaction, nor in a call a transaction makes in subjective or
+callback mode. Where a call is not allowed (a query, a callback, the check of a proof, an index
+thread) it fails.
 
 ## 3. The event tree
 
 `merkleEvent(emitter, key, keyLen, value, valueLen)` appends an event, and returns its place in the
 block, from 0. `emitter` is the calling service. Only the service that `IndexConfigRow::eventRootService`
 names (`native` table 24, the row as it is at the call) may give another account: it takes events
-from others, and the leaf says who sent each. The privileged flag gives nothing here. An
+from others, and names in the leaf who sent each. The privileged flag gives nothing here. An
 event's leaf is the leaf of section 1 with the path of kind 2. The same event twice is two
 leaves.
 
@@ -148,8 +149,9 @@ checker wants to know; only the proof and the other of the two roots come from t
 `merkleProve(key, keyLen, value, valueLen, dest, destSize)` makes one for a query, of the calling service's
 own key. It answers from the head's state, whose tree is that of the block before, so the proof is
 under the `merkleRoot` of the head's own header. The answer is that block's event root, 20
-bytes, then the proof. It refuses what is not so, and what the head's own block changed: the
-next block's header proves that.
+bytes, then the proof. It proves what that root holds, which is what the block before the head
+left, and refuses everything else: what the head's own block wrote is proven by the next
+block's header. So a value the head's block replaced is still proven, as the one before.
 
 A proof of a leaf of an event or range tree is its place and the count of leaves (8 bytes each), then the
 other side of each join from the leaf up. The place tells two equal events apart. Its length
@@ -158,8 +160,22 @@ is never that of a proof about a path.
 For an event of block N the prover needs the leaves of that block's event tree, which a service
 keeps, and N's state root, from `ProvenRootsRow`.
 
+Not built: a way to ask a node for the proof of an account's code (kind 0). `merkleProve` makes
+proofs of kind 1 only. The node's tree has what such a proof needs.
+
 ## 7. What a proof does not show
 
 - That a header is the chain's: the checker needs its own reason to trust it.
 - What a value was between two blocks: only what a block left.
 - That a service committed to all it should have: a service chooses what it commits to.
+- Who called for an event. The leaf names an account. Either that account emitted it, or the
+  service `eventRootService` named when the block ran did so in its name. A service that can
+  write the configuration row can name itself, so whoever may write `native` is trusted
+  with every emitter's name.
+- More than 160 bits can. Finding two inputs with one hash takes about 2^80 SHA-256 runs, not
+  2^128. Whoever does that work can find a key of a service of their own and a key under ANOTHER
+  account's name that have one path. They write their own, and a proof then shows the other
+  account's key with their value. The same holds for an event under another emitter's name, and
+  for two values with one value hash, where the one who chooses the value can later show the
+  other. To find an input for a hash that is already there takes about 2^160. A service whose proofs
+  guard more than that work costs should not rest on one proof alone.

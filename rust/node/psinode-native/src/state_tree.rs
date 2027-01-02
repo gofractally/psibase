@@ -460,14 +460,18 @@ pub(crate) fn finish(
 /// `block_num`, the state's own, must carry as `merkleRoot`.
 pub(crate) fn settle(db: &Database, block_num: psibase::BlockNum) -> Result<psibase::Checksum256> {
     let mut written = db.take_merkle_written();
-    let held = db
-        .kv_get_raw(DbId::MerkleTree, &WRITTEN)?
-        .unwrap_or_default();
-    written.extend(
-        held.chunks_exact(20)
-            .map(|path| <Hash>::try_from(path).unwrap()),
-    );
-    db.kv_put_raw(DbId::MerkleTree, &WRITTEN, &pack_written(written))?;
+    // (Without a tree all rows are read and the paths are not looked at: a
+    // node that joins has one for every row there is)
+    if top(db)?.is_some() {
+        let held = db
+            .kv_get_raw(DbId::MerkleTree, &WRITTEN)?
+            .unwrap_or_default();
+        written.extend(
+            held.chunks_exact(20)
+                .map(|path| <Hash>::try_from(path).unwrap()),
+        );
+        db.kv_put_raw(DbId::MerkleTree, &WRITTEN, &pack_written(written))?;
+    }
     let Advance { root, writes } = advance(db)?;
     write(db, writes)?;
     db.kv_put_raw(DbId::MerkleTree, &WRITTEN, &[])?;
