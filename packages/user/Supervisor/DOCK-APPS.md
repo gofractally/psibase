@@ -918,6 +918,225 @@ And by who is hostile:
    once more with nobody pressing and nothing signed: only after sixteen
    other accounts were each signed in to and taken in the same tab.
 
+## 16. A new account for a visitor: the host's sign-up app — there only
+
+For ONE app: the app this host names as its sign-up app (the member
+`invite_service` of the host's sign-up service's `/status`). While NOBODY
+IS SIGNED IN and that app's page is the one in front, the dock does three
+things for it, and for no other app:
+
+```ts
+import { dock, DockEnrollRefused } from "@psibase/common-lib";
+
+// 1. A passkey, a vault and the keys for a new name. The tab leaves.
+await dock.enroll({ name, request, resume });   // never resolves; rejects where refused
+
+// 2. On a load of the page: what became of it.
+const round = await dock.enrollment();
+// { state: "none" }
+// { state: "made" | "active", name, request, owner, active }
+// { state: "cancelled", name, request, cause, words }
+
+// 3. While it is "made": the app's ONE signed transaction for the new account.
+const { status, applied, error } = await dock.submitSigned(bytes);
+```
+
+They exist only in the dock: at the app's own address each of the three
+rejects with an `Error`.
+
+**Who may ask.** The frame of that one app, while it is in front and
+nobody is signed in. WHICH app the host names the dock asks its
+Supervisor frame each time: it is never a page's word, and the dock
+keeps no answer of it. That the host could not be asked is never "the
+host names none".
+
+**`dock.enroll({ name, request, resume })`.** `name`: the new account's
+name. `request`: the app's own value for the round, 16 to 128 bytes,
+which `enrollment` hands back. `resume`: the path of this app the tab
+comes back to, at most 512 characters. One round at a time in a tab.
+What the tab does:
+
+1. The dock keeps a record of the request in this tab (the app, the
+   name, the app's value, the place, and a random word that names the
+   round; no key), has its Supervisor frame leave a note for the
+   network's sign-in page, and sends the tab there. `enroll` is answered
+   only where it is refused: where the round begins, its promise never
+   settles.
+2. The sign-in page takes the note, once, and goes on only for a note
+   that is this round's (its word, its name and its path, left within
+   the last minute). AN ADDRESS NAMES A ROUND AND MAKES NOTHING BY
+   ITSELF. It sends the visitor to the Vault's page, which asks the chain
+   whether the name is an account's, then has the device make a passkey,
+   and makes the vault and the keys.
+3. The tab comes back by the sign-in page, which keeps what became of
+   the round for the Supervisor frame (where a vault was made, with the
+   new account's two public keys) and sends the tab to the dock, at the
+   app's place (`resume`). Nothing of the sign-in page is shown for a
+   round, and nobody is signed in by it.
+
+**`dock.enrollment()`.** What became of the round `enroll` began in this
+tab. The library keeps nothing, and the dock is asked each time. Nothing
+is read but when a page asks: no clock runs for a round.
+
+| `state` | What it says |
+|---|---|
+| `none` | No round of this app is open in this tab. (Also the answer while somebody is signed in.) |
+| `made` | A passkey, a vault and the keys exist for `name`, and the chain's record of the name does not hold the two keys. |
+| `active` | The chain's record of the name holds the two keys, each as the first of its kind. Said as often as it is asked. |
+| `cancelled` | No vault was made. `cause` names why, for the app; `words` say it, for the person. SAID ONCE: `none` after it. |
+
+With `made` and `active` come `name`, `request` (the bytes the app gave
+`enroll`), and `owner` and `active`: the new account's two PUBLIC keys,
+each as the chain holds a key (`SubjectPublicKeyInfo` bytes). No other
+key reaches the app. With `cancelled` come `name`, `request`, `cause`
+and `words`.
+
+**A visitor's `dock.submitSigned(bytes)`.** The app's one signed
+transaction for the new account, sent through the Supervisor frame WITH
+NOBODY ASKED AND NO TRUST KEPT: there is no person, and the host's
+naming of the app stands in their place. Its sender, method, arguments,
+claim and proof are the app's; the node verifies the proof. (While
+somebody is signed in the call takes the signed-in road, which this does
+not change.) The dock sends the bytes only where all of this holds,
+looked at in this order, and refuses with the code beside it where it
+does not:
+
+| The condition | Refused with |
+|---|---|
+| the network has said that nobody is signed in | `not-read` while it has not said who is |
+| the app's frame is the one in front | `not-in-front` |
+| the app is the one the host names as its sign-up app | `sign-in` for another app, and where the host names none (as any guest's); `not-read` where the host could not be asked |
+| this tab holds that app's round, and a vault was made for it | `not-made`; `not-read` where what became of the round was not said |
+| the chain's record of the name does not hold the two keys yet | `in-a-block` |
+| the bytes are one signed transaction of at most 16,384 bytes, with exactly one action, whose service is the app's own account | `bad-transaction` |
+| none of this tab's is on its way | `on-its-way` |
+| none of this round's was answered as applied | `in-a-block` |
+
+It resolves with the node's answer as the Supervisor frame gave it:
+`status`, `applied`, and `error` where the node refused. It rejects with
+an `Error` whose `message` is the dock's sentence and whose `why` is the
+code: one of those above, or `not-sent` (the bytes did not leave the
+dock's page), or `no-answer` (they were handed on and no answer of the
+node came back: the outcome is not known). One the node refused, or one
+whose answer never came, may be sent again; once one of this round's was
+answered as applied, the dock sends no further one from this tab. (The
+library runs a clock of its own, 100 s from the call: where that ends
+first, it rejects in the library's own words, with no `why`.)
+
+**The codes of a refused `enroll` or `enrollment`.** A `DockEnrollRefused`:
+`why` is the code (`refused` for one the library does not know),
+`message` the dock's sentence.
+
+| `why` | When |
+|---|---|
+| `not-sign-up-app` | the host names another app as its sign-up app |
+| `no-sign-up-app` | the host names none |
+| `signed-in` | somebody is signed in (`enroll` only: `enrollment` answers `none`) |
+| `not-in-front` | the app's page is not the one in front |
+| `bad-name` | `name` is not a name an account can have |
+| `bad-request` | `request` is not 16 to 128 bytes |
+| `bad-resume` | `resume` is not a path of this app of at most 512 characters |
+| `busy` | an `enroll` taken in this tab has not left yet; for `enroll`, also while this tab's signed transaction is on its way |
+| `not-read` | it could not be checked: ONE CODE WITH THREE SENTENCES |
+
+`not-read` comes with one of three sentences, and the code does not say
+which. One says that asking again is the way on: the network has not
+said yet who is signed in, or the Supervisor frame gave nothing that is
+an answer. One gives no advice: the frame says that the host was not
+asked which app it names, or what became of a round was not said. One
+says that nothing could be saved: the tab did not keep the round's
+record, or the frame's note was not left; the tab has not left then, and
+no passkey was asked for.
+
+**The six causes of `cancelled`** (`DockEnrollCause`). A CAUSE IS NOT A
+REFUSAL'S `why`: `not-read` and `not-made` name refusals too, and stand
+for other things there. A cause the library does not know reaches the
+app as `not-made`, with the dock's words.
+
+| `cause` | What it stands for |
+|---|---|
+| `taken` | the chain says that the name is an account's |
+| `held` | this browser already holds the name: its vault or its signing key is here |
+| `not-read` | the chain did not say whether the name is an account's; the device was not asked for a passkey |
+| `no-secret` | the device made a passkey that cannot give the secret the keys are made from; it stays on the device and opens nothing |
+| `not-made` | everything else, among it: the person gave the passkey up; the network makes no accounts, or did not answer the sign-in page; the making failed; the tab came back with no outcome; the new passkey's session could not be made, where the passkey and a vault that is not yet an account's are left in this browser |
+| `kept-apart` | nobody took the note, and the Supervisor frame's storage has no mark of a page of its origin: two ends (next) |
+
+**`kept-apart` stands for two ends, and no advice goes with it.** The
+Supervisor frame says it where no outcome was kept for the round, the
+note it left is still there, and its storage has no mark of a page of
+its own origin. That is so where the browser keeps a frame's storage
+apart from its origin's pages, so that the sign-in page could not find
+the note. It is also so where the sign-in page never came to take the
+note (the person went back, or stopped, before it did) and no page of
+that origin has left its mark yet. The frame cannot tell the two apart.
+In both, nothing was made for the round. Asking again mends the second
+and not the first, so the dock's sentence gives no advice, AND AN APP
+ADDS NONE OF ITS OWN.
+
+**The sentences are the dock's, in one table.** Every sentence the dock
+gives with these three (a refusal's `message`, a cancelled round's
+`words`) is in ONE table: Home `ui/src/enroll.ts`, `SAID`, which also
+says what each row stands for. They are not copied here. AN APP SHOWS
+THE SENTENCE IT WAS GIVEN AND WRITES NONE OF ITS OWN BY A CODE: a code
+stands for more than one end, and the sentence is written for all of
+them. A code is for what the page does next; the words are for the
+person.
+
+### What this does not do
+
+1. ONE OUTCOME IS KEPT PER BROWSER. The sign-in page keeps one outcome
+   for the Supervisor frame, and what a later round writes takes the
+   place of an earlier round's, whichever tab began it. A round whose
+   vault was made in one tab is answered `cancelled`, `not-made`, once
+   another tab of the same browser has brought a round of its own to an
+   outcome. Where that round was for another name, the first round's
+   passkey and vault stand all the same.
+2. A SECOND TAB FOR THE SAME NAME. Each tab's record is its own, so a
+   second tab can begin a round for a name while the first tab's round
+   for it is open. The Vault's page then makes that name's unfinished
+   vault anew, with another passkey and other keys than the first tab
+   was given. The first tab is answered as before, with its own round's
+   two keys, until a round of the second tab has an outcome; a second
+   tab that does not come back from the Vault's page leaves none.
+3. A NAVIGATION THE PERSON STOPS. Where `enroll` was taken and the tab
+   then does not leave, the dock goes on holding that an `enroll` has
+   not left: `enroll` and `enrollment` are refused `busy`, and
+   `submitSigned` `not-made`, until the page is loaded anew. The round
+   is still there then, its note left and not taken: `enrollment`
+   answers `cancelled`, with `kept-apart` or `not-made`.
+4. "TAKEN" IS SAID TO THE ACCOUNT'S OWN HOLDER TOO. An `enroll` for a
+   name that is an account's ends `cancelled`, `taken`, whoever holds
+   the account: also for the account this very browser has just made,
+   where the app asks `enroll` for it again. Its sentence speaks of
+   another name.
+5. THE `not-read` WITHOUT ADVICE STANDS FOR TWO PAIRS OF ENDS. The host
+   was not asked which app it names: its sign-up service did not answer
+   this time, which asking again mends, or the host has no sign-up
+   service, which it does not. What became of a round was not said: the
+   node did not answer this time, which asking again mends, or this
+   browser's session for the new passkey has run out, which it does not.
+   The dock cannot tell the ends of a pair apart.
+6. STORAGE KEPT WHOLLY APART ENDS THE ROUND BEFORE ANY PASSKEY. Where a
+   browser keeps a framed origin's storage apart from that origin's own
+   pages, the sign-in page finds no note: it has nothing made and sends
+   the tab back, and `enrollment` answers `cancelled`, `kept-apart`. No
+   passkey is asked for. (Where only the databases are kept apart the
+   round goes on: the note, the outcome and the two keys cross in no
+   database.)
+7. A FRAGMENT IN `resume`. The dock gives the sign-in page the place
+   without its fragment (an address is sent to the host) and keeps the
+   fragment in this tab, to put it back when the tab is at that place
+   again. It is kept for ten minutes, and only while the app's own
+   address at that place keeps it until the tab leaves: where a page
+   says its address at that place without the fragment, or with
+   another, between the dock's keeping of it and the tab's leaving, the
+   kept one is taken out or replaced.
+8. A SIGNED-IN PERSON ON THE SUBMIT ROAD IS TOLD `not-in-front`. Where
+   somebody signs in while a visitor's `submitSigned` is being checked,
+   it is refused with `not-in-front` and that code's sentence, which is
+   not what happened.
+
 ## Rules that do not change
 
 - A plugin that is only asked something (the dock's own questions, and the
