@@ -5,10 +5,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { AuthRecord } from "../../../../Vault/ui/src/auth-record";
-import { type EnrollCause, type Kept, keepOutcome, leaveNote, outcomeOf, takeNote } from "../enroll-note";
+import { type EnrollCause, type Kept, keepOutcome, leaveNote, outcomeOf, takeNote, takeWord } from "../enroll-note";
 import type { StatusAnswer } from "../sign-in/new-here";
 import type { VaultAnswer } from "../vault-client";
 import { type EnrollDoors, answerEnroll } from "./enroll";
+import { fakeIndexedDb } from "./idb-fake";
 
 /** Two rounds' words, made up here. */
 const WORD = "a".repeat(32);
@@ -39,6 +40,7 @@ const hands = (over: Partial<EnrollDoors> & { refuses?: boolean } = {}) => {
     const { refuses: _refuses, ...own } = over;
     const doors: EnrollDoors = {
         kept,
+        idb: fakeIndexedDb().idb,
         now: () => NOW,
         seesOwnPage: () => false,
         status: async () => ({ asked: true, status: {} }),
@@ -86,13 +88,25 @@ describe("dock/sign-up-app: which app the host names as its sign-up app", () => 
     });
 });
 
-describe("dock/enroll-begin: the note is left for the sign-in page", () => {
+describe("dock/enroll-begin: the round's word and the note are left for the sign-in page", () => {
     const begin = (h: ReturnType<typeof hands>, said: Record<string, unknown>) => answerEnroll({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new?i=1", ...said }, h.doors);
+    /** The word's database and its one store, by name (../enroll-note.ts). */
+    const WORD_DB = "psibase-enroll-word";
+    const WORD_STORE = "word";
 
-    it("THE ROUND BEGINS: the frame answers that the note was left, and the sign-in page takes the word, the name and the path as the dock said them; nothing is asked of anybody", async () => {
+    it("THE ROUND BEGINS: the frame answers that both were left. The sign-in page takes the word, the name and the path as the dock said them, AND FINDS THE ROUND'S WORD IN THE DATABASE; nothing is asked of anybody", async () => {
         const h = hands();
         expect(await begin(h, {})).toEqual({ ok: true });
-        expect([takeNote(h.kept, NOW + 1), h.asked]).toEqual([{ word: WORD, name: "alice", path: "/@shop/new?i=1" }, []]);
+        expect([takeNote(h.kept, NOW + 1), await takeWord(h.doors.idb, WORD), h.asked]).toEqual([{ word: WORD, name: "alice", path: "/@shop/new?i=1" }, true, []]);
+    });
+
+    it("THE DATABASE CANNOT BE WRITTEN (it stands at a later version than the word's own, and an open at the word's fails): the frame answers that nothing was left, AND NO NOTE IS LEFT for the sign-in page to take", async () => {
+        const fake = fakeIndexedDb();
+        await new Promise<void>((opened) => {
+            fake.idb.open(WORD_DB, 2).onsuccess = () => opened();
+        });
+        const h = hands({ idb: fake.idb });
+        expect([await begin(h, {}), h.rows.size]).toEqual([{ ok: false }, 0]);
     });
 
     it.each([
@@ -106,9 +120,10 @@ describe("dock/enroll-begin: the note is left for the sign-in page", () => {
         ["a path with a fragment (an address is sent to the host; the dock keeps the fragment in the tab)", { path: "/@shop/new#i=1" }],
         ["a path longer than 1024 characters", { path: `/${"p".repeat(1024)}` }],
         ["a path that is no text", { path: null }],
-    ])("NOT BEGUN for %s: the frame answers that nothing was left, and nothing is", async (_what, said) => {
-        const h = hands();
-        expect([await begin(h, said), h.rows.size]).toEqual([{ ok: false }, 0]);
+    ])("NOT BEGUN for %s: the frame answers that nothing was left, and nothing is: no note, and no word in the database", async (_what, said) => {
+        const fake = fakeIndexedDb();
+        const h = hands({ idb: fake.idb });
+        expect([await begin(h, said), h.rows.size, fake.keys(WORD_DB, WORD_STORE)]).toEqual([{ ok: false }, 0, undefined]);
     });
 
     it("A PATH OF 1024 CHARACTERS IS TAKEN: the bound is the last length that passes", async () => {
@@ -116,7 +131,7 @@ describe("dock/enroll-begin: the note is left for the sign-in page", () => {
         expect(await begin(h, { path: `/${"p".repeat(1023)}` })).toEqual({ ok: true });
     });
 
-    it("A BROWSER THAT REFUSES THE WRITE: the frame answers that nothing was left", async () => {
+    it("A BROWSER THAT REFUSES THE NOTE'S WRITE: the frame answers that the round did not begin", async () => {
         expect(await begin(hands({ refuses: true }), {})).toEqual({ ok: false });
     });
 });

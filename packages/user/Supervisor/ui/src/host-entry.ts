@@ -318,10 +318,10 @@ window.addEventListener("message", (event) => {
 
 /**
  * One of the dock's three questions of an enrollment, answered with this frame's own hands (host/enroll.ts says what
- * each is, and what it answers): this origin's storage; the sign-up service's `/status`, asked with no token; the
- * vault's frame beside this one, asked as Supervisor's own `host`; and the auth service's record of the new name,
- * asked as this browser's guest where it has a guest session (guest-session.ts `guestBearerFor`: the session the
- * sign-in page made for the new passkey).
+ * each is, and what it answers): this origin's storage and its databases, as this frame sees them; the sign-up
+ * service's `/status`, asked with no token; the vault's frame beside this one, asked as Supervisor's own `host`; and
+ * the auth service's record of the new name, asked as this browser's guest where it has a guest session
+ * (guest-session.ts `guestBearerFor`: the session the sign-in page made for the new passkey).
  */
 const enrollAnswer = async (ask: unknown) => {
     const [{ answerEnroll }, { answerOf }, { guestBearerFor }, { vaultRequest }, { AUTH_SERVICE, RECORD_PATH, RECORD_TYPE, recordOf, recordRequest }] = await Promise.all([
@@ -337,6 +337,7 @@ const enrollAnswer = async (ask: unknown) => {
     const vault = (request: Record<string, unknown>) => vaultRequest("host", "host", request);
     return answerEnroll(ask, {
         kept: window.localStorage,
+        idb: window.indexedDB,
         now: () => Date.now(),
         seesOwnPage,
         status: () => answerOf(fetch(`${signup}/status`, { cache: "no-store" })),

@@ -9,7 +9,8 @@ import { resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { recordRequest } from "../../../Vault/ui/src/auth-record";
-import { keepOutcome, outcomeOf, takeNote } from "./enroll-note";
+import { keepOutcome, outcomeOf, takeNote, takeWord } from "./enroll-note";
+import { fakeIndexedDb } from "./host/idb-fake";
 
 const stood = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock("./vault-client", () => ({ vaultRequest: stood.request }));
@@ -74,6 +75,8 @@ beforeEach(() => {
     recordSaid = { status: 200, body: answerFor("nobody") };
     stood.request.mockReset();
     window.localStorage.clear();
+    // (This origin's databases, as the frame sees them: the tests' stand-in for one, new for each case.)
+    vi.stubGlobal("indexedDB", fakeIndexedDb().idb);
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
         const url = new URL(String(input));
         asked.push([`${url.hostname.split(".")[0]} ${url.pathname}`, init.method ?? "GET", init.headers ?? {}, init.body instanceof Uint8Array ? hexOf(init.body) : undefined, init.cache]);
@@ -124,9 +127,15 @@ describe("what the frame asks with its own hands", () => {
         expect(asked).toEqual([["x-signup /status", "GET", {}, undefined, "no-store"]]);
     });
 
-    it("dock/enroll-begin: the note is left in this origin's storage, where the sign-in page takes it; the node and the vault are asked nothing", async () => {
+    it("dock/enroll-begin: the note is left in this origin's storage, where the sign-in page takes it, AND THE ROUND'S WORD IN THIS ORIGIN'S DATABASE, where that page looks for it; the node and the vault are asked nothing", async () => {
         expect(await answered({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new" })).toEqual({ ok: true });
-        expect([takeNote(window.localStorage, Date.now()), asked, stood.request.mock.calls]).toEqual([{ word: WORD, name: "alice", path: "/@shop/new" }, [], []]);
+        expect([takeNote(window.localStorage, Date.now()), await takeWord(window.indexedDB, WORD), asked, stood.request.mock.calls]).toEqual([{ word: WORD, name: "alice", path: "/@shop/new" }, true, [], []]);
+    });
+
+    it("dock/enrollment, the sign-in page took the note and did not find the round's word in its database (it kept that as the round's outcome): handed out as cancelled because this browser keeps them apart, ONCE; the vault's frame and the chain are asked nothing", async () => {
+        keepOutcome(window.localStorage, { word: WORD, name: "alice", is: "cancelled", cause: "kept-apart" });
+        expect(await answered({ type: "dock/enrollment", word: WORD, name: "alice" })).toEqual({ is: "cancelled", cause: "kept-apart" });
+        expect([outcomeOf(window.localStorage, WORD, "alice"), stood.request.mock.calls, asked]).toEqual([undefined, [], []]);
     });
 
     it("dock/enrollment, no outcome and the frame's own note still there: whether nobody took it is told by the one rule of this origin (signed-mark.ts: the mark a page of this origin leaves in this storage). No mark: kept apart. The mark: no vault was made", async () => {

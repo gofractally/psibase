@@ -4,7 +4,7 @@
 // page.) The dock's top page is the only one that asks (../host-entry.ts: the conditions under which the frame
 // takes a signed transaction from it, and one port for the answer), and it alone decides which app may have it ask.
 // Each is answered once, on its port. NOTHING IS READ BUT WHEN ONE IS ASKED: no timer, and nothing is kept here
-// between two questions but the note and the outcome.
+// between two questions but the note, the round's word and the outcome.
 //
 //   dock/sign-up-app   {}                     WHICH APP THIS HOST NAMES AS ITS SIGN-UP APP: the member `invite_service`
 //                                             of the sign-up service's `/status`, read with no token, as the sign-in
@@ -12,8 +12,10 @@
 //                      -> { asked: true, app }     a name, or null: the host names none (the member is null or absent);
 //                      -> { asked: false }         the service could not be asked, or what it says there is no name.
 //                                                  That is never "it names none".
-//   dock/enroll-begin  { word, name, path }   THE ROUND BEGINS: the note is left for the sign-in page.
-//                      -> { ok }                   whether it was left. Nothing else is done, and nothing is asked.
+//   dock/enroll-begin  { word, name, path }   THE ROUND BEGINS: the round's word is left in this origin's database, and
+//                                             then the note, for the sign-in page.
+//                      -> { ok }                   whether BOTH were left: no note is left where the word was not.
+//                                                  Nothing else is done, and nothing is asked.
 //   dock/enrollment    { word, name }         WHAT BECAME OF THE ROUND, now:
 //                      -> { is: "made" | "active", owner, active }   a vault was made for the name; the new account's
 //                                                  two public keys, as bytes, from the vault's frame beside this one.
@@ -24,24 +26,35 @@
 //                      -> { is: "not-read" }       the vault's frame or the chain could not be asked. A read that
 //                                                  failed is never "made" and never "none".
 //
-// THE FRAME CANNOT KNOW, WHEN IT IS ASKED TO BEGIN, WHETHER THE SIGN-IN PAGE WILL FIND ITS NOTE. Where a browser
-// keeps a framed origin's storage apart from its pages, this frame's storage is not theirs; but the one sign of that
-// (../signed-mark.ts `seesOwnPage`: the mark a page of this origin leaves) is absent in a new browser that shares
-// storage too, until such a page has left it. So nothing is refused at the beginning. The round ends where it is
-// known: asked what became of it, the frame finds no outcome and ITS OWN NOTE STILL THERE, with no mark: nobody took
-// the note. That is said as a cause of its own (`kept-apart`), and the note is taken back. No passkey was asked for
-// by then: the sign-in page asks for one only for a note it took. (The same cause is said of a round whose vault was
-// made and whose keys this frame cannot be given: `noKeysCame`, which says what is left then.)
+// THE FRAME CANNOT KNOW, WHEN IT IS ASKED TO BEGIN, WHETHER THE SIGN-IN PAGE WILL FIND WHAT IT LEAVES. A browser
+// keeps a framed origin's storage in one of three ways (../enroll-note.ts), and the one sign this frame has of them
+// (../signed-mark.ts `seesOwnPage`: the mark a page of this origin leaves in its localStorage) is absent in a new
+// browser that shares storage too, until such a page has left it. So nothing is refused at the beginning. Each of
+// the three is known later, by a sign of its own, and in the two where the round cannot go on it ends in words
+// BEFORE ANY PASSKEY IS ASKED FOR:
+//   ALL SHARED                the sign-in page takes the note and finds the round's word in its database. The round
+//                             goes on, and its outcome says what became of it.
+//   ALL KEPT APART            the sign-in page finds no note, and has nothing made. Asked what became of the round,
+//                             this frame finds no outcome and ITS OWN NOTE STILL THERE, with no mark: nobody took the
+//                             note. Said as the cause `kept-apart`, and the note is taken back.
+//   THE DATABASES KEPT APART  (localStorage shared.) The sign-in page takes the note and does NOT find the round's
+//                             word in its database: it has nothing made, and keeps `kept-apart` as the round's
+//                             outcome (../sign-in/enroll-round.ts `enrollStep`, which says the one thing that look
+//                             leans on). This frame hands that outcome on as it does any other.
+// (The same cause is said of a round whose vault WAS made and whose keys this frame cannot be given: `noKeysCame`,
+// which says what is left then.)
 import { appNamePattern, isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import type { AuthRecord, RecordKey } from "../../../../Vault/ui/src/auth-record";
 import { KEY_LENGTHS, bytesExactly } from "../../../../Vault/ui/src/keystore-wire";
-import { type EnrollCause, type Kept, endOutcome, isWord, leaveNote, noteUntaken, outcomeOf } from "../enroll-note";
+import { type EnrollCause, type Kept, endOutcome, isWord, leaveNote, leaveWord, noteUntaken, outcomeOf } from "../enroll-note";
 import type { StatusAnswer } from "../sign-in/new-here";
 import type { VaultAnswer } from "../vault-client";
 
-/** What the frame answers with: this origin's storage, its clock, and the three it asks. */
+/** What the frame answers with: this origin's storage and databases as this frame sees them, its clock, and the three it asks. */
 export interface EnrollDoors {
     kept: Kept;
+    /** Where the round's word is left (../enroll-note.ts `leaveWord`). */
+    idb: IDBFactory;
     now: () => number;
     /** Whether this frame's storage is this origin's own pages' (../signed-mark.ts `seesOwnPage`). */
     seesOwnPage: () => boolean;
@@ -67,7 +80,7 @@ export type BeginSaid = { ok: boolean };
 export type EnrollmentSaid =
     | { is: "none" }
     | { is: "not-read" }
-    | { is: "cancelled"; cause: EnrollCause | "kept-apart" }
+    | { is: "cancelled"; cause: EnrollCause }
     | { is: "made" | "active"; owner: Uint8Array; active: Uint8Array };
 
 /** The longest path of the dock a round goes back to. */
@@ -89,11 +102,16 @@ const signUpAppOf = (answer: StatusAnswer): SignUpAppSaid => {
     return typeof named === "string" && appNamePattern.test(named) ? { asked: true, app: named } : { asked: false };
 };
 
-/** THE ROUND BEGINS: the note, for a word, a name and a path that are each what they are to be. */
-const begin = (doors: EnrollDoors, said: { word?: unknown; name?: unknown; path?: unknown }): BeginSaid => {
+/**
+ * THE ROUND BEGINS, for a word, a name and a path that are each what they are to be: the round's word in the
+ * database, and then the note. THE NOTE LAST: the sign-in page acts on a note, so one is left only beside its word,
+ * and a database that could not be written leaves the page nothing to take. (A word whose note could not be left
+ * stays until the next round's takes its place: no page looks for it without a note.)
+ */
+const begin = async (doors: EnrollDoors, said: { word?: unknown; name?: unknown; path?: unknown }): Promise<BeginSaid> => {
     const { word, name, path } = said;
     if (!isWord(word) || !isName(name) || !isPath(path)) return { ok: false };
-    return { ok: leaveNote(doors.kept, { word, name, path }, doors.now()) };
+    return { ok: (await leaveWord(doors.idb, word)) && leaveNote(doors.kept, { word, name, path }, doors.now()) };
 };
 
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
@@ -123,8 +141,13 @@ const madeKeysOf = async (doors: EnrollDoors, name: string): Promise<{ owner: Ui
  * The vault's frame says plainly that it sees the vault's own pages' storage (`apart` is false): the vault made for
  * the name is there no more as such, and there is no round. ANYTHING ELSE (it says it is kept apart from those pages,
  * it says neither, it does not answer) is a round that cannot go on here: said as `kept-apart`. A passkey and the
- * name's marked vault are left in that browser; a later round for the name starts that vault again. (Why a browser
- * is in that state: ../signed-mark.ts `asksVault`.)
+ * name's marked vault are left in that browser; a later round for the name starts that vault again.
+ *
+ * A BROWSER THAT KEEPS THIS ORIGIN'S DATABASES APART FROM ITS PAGES DOES NOT COME HERE: the sign-in page ends that
+ * round before anything is made (../sign-in/enroll-round.ts `enrollStep`). This is the end for every other way in
+ * which the keys of a vault that was made do not come: the vault's frame is kept apart from the vault's pages where
+ * this frame is not kept apart from its own (the one thing that page's look leans on does not hold there), it did
+ * not answer, or the vault is there no more.
  */
 const noKeysCame = async (doors: EnrollDoors, word: string): Promise<EnrollmentSaid> => {
     const apart = await doors.vaultApart().catch(() => undefined);

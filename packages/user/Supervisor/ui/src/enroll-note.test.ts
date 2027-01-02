@@ -1,8 +1,10 @@
-// AN ENROLLMENT'S TWO HAND-OVERS IN THIS ORIGIN'S STORAGE (enroll-note.ts): the note the frame under the dock leaves
-// for the sign-in page, and the outcome the sign-in page keeps for the frame. Each over a storage of the test's own.
+// AN ENROLLMENT'S THREE HAND-OVERS IN THIS ORIGIN'S STORAGE (enroll-note.ts): the note and the round's word the frame
+// under the dock leaves for the sign-in page, and the outcome the sign-in page keeps for the frame. Each over a
+// storage of the test's own: the word's database is the tests' stand-in for one (host/idb-fake.ts).
 import { describe, expect, it } from "vitest";
 
-import { type EnrollOutcome, type Kept, endOutcome, isWord, keepOutcome, leaveNote, madeKept, noteUntaken, outcomeOf, takeNote } from "./enroll-note";
+import { type EnrollOutcome, type Kept, endOutcome, isWord, keepOutcome, leaveNote, leaveWord, madeKept, noteUntaken, outcomeOf, takeNote, takeWord } from "./enroll-note";
+import { fakeIndexedDb } from "./host/idb-fake";
 
 /** Two rounds' words, made up here: 32 characters each. */
 const WORD = "a".repeat(32);
@@ -10,6 +12,8 @@ const OTHER = "b".repeat(32);
 const NOTE = { word: WORD, name: "alice", path: "/@shop/new" };
 const NOTE_KEY = "psibase.enroll-note.v1";
 const OUTCOME_KEY = "psibase.enroll-outcome.v1";
+const WORD_DB = "psibase-enroll-word";
+const WORD_STORE = "word";
 const NOW = 1_800_000_000_000;
 
 /** A storage, and what lies in it by name. `refuses`: every write fails, as a browser that gives a document no storage has it. */
@@ -79,9 +83,58 @@ describe("the note (the frame under the dock -> the sign-in page)", () => {
     });
 });
 
+describe("the round's word in the database (the frame under the dock -> the sign-in page)", () => {
+    /** A database that can be neither read nor written: it stands at a later version than the word's own, and an open at the word's fails. */
+    const beyond = async (fake: ReturnType<typeof fakeIndexedDb>) => {
+        await new Promise<void>((opened) => {
+            fake.idb.open(WORD_DB, 2).onsuccess = () => opened();
+        });
+        return fake;
+    };
+
+    it("IS TAKEN ONCE: the page whose database holds this round's word is told so, whoever looks again finds none, and no connection is left open", async () => {
+        const fake = fakeIndexedDb();
+        expect(await leaveWord(fake.idb, WORD)).toBe(true);
+        expect([await takeWord(fake.idb, WORD), await takeWord(fake.idb, WORD), fake.keys(WORD_DB, WORD_STORE), fake.connections(WORD_DB)]).toEqual([true, false, [], 0]);
+    });
+
+    it("NO WORD WAS LEFT IN THIS DATABASE (it is not the frame's): not found", async () => {
+        expect(await takeWord(fakeIndexedDb().idb, WORD)).toBe(false);
+    });
+
+    it("A WORD AN EARLIER ROUND LEFT IS NOT THIS ROUND'S: not found, and gone after the look", async () => {
+        const fake = fakeIndexedDb();
+        await leaveWord(fake.idb, OTHER);
+        expect([await takeWord(fake.idb, WORD), fake.keys(WORD_DB, WORD_STORE)]).toEqual([false, []]);
+    });
+
+    it("ONE IS KEPT: a new round's word takes the place of the last, and is the one that is found", async () => {
+        const fake = fakeIndexedDb();
+        await leaveWord(fake.idb, OTHER);
+        await leaveWord(fake.idb, WORD);
+        expect([fake.keys(WORD_DB, WORD_STORE)?.length, await takeWord(fake.idb, WORD)]).toEqual([1, true]);
+    });
+
+    it("A DATABASE THAT CANNOT BE READ: the page is told that the word is not there, though it lies there", async () => {
+        const fake = fakeIndexedDb();
+        await leaveWord(fake.idb, WORD);
+        expect([await takeWord((await beyond(fake)).idb, WORD), fake.keys(WORD_DB, WORD_STORE)?.length]).toEqual([false, 1]);
+    });
+
+    it("A DATABASE THAT CANNOT BE WRITTEN: the frame is told that the word was not left", async () => {
+        expect(await leaveWord((await beyond(fakeIndexedDb())).idb, WORD)).toBe(false);
+    });
+});
+
 describe("the outcome (the sign-in page -> the frame under the dock)", () => {
     const MADE: EnrollOutcome = { word: WORD, name: "alice", is: "made" };
     const TAKEN: EnrollOutcome = { word: WORD, name: "alice", is: "cancelled", cause: "taken" };
+
+    it.each(["taken", "held", "not-read", "no-secret", "not-made", "kept-apart"] as const)("A ROUND THAT MADE NO VAULT IS KEPT WITH ITS CAUSE (%s), the page's own among them (`kept-apart`: it took the note and did not find the round's word), and read as it was kept", (cause) => {
+        const { kept } = storage();
+        keepOutcome(kept, { word: WORD, name: "alice", is: "cancelled", cause });
+        expect(outcomeOf(kept, WORD, "alice")).toEqual({ word: WORD, name: "alice", is: "cancelled", cause });
+    });
 
     it("IS READ FOR ITS OWN WORD AND NAME, as it was kept, and stays until it is ended: another word, or another name, reads nothing", () => {
         const { kept } = storage();
@@ -106,7 +159,7 @@ describe("the outcome (the sign-in page -> the frame under the dock)", () => {
     });
 
     it.each([
-        ["a cause that is none of the five", { word: WORD, name: "alice", is: "cancelled", cause: "kept-apart" }],
+        ["a cause that is none of the six", { word: WORD, name: "alice", is: "cancelled", cause: "elsewhere" }],
         ["no cause", { word: WORD, name: "alice", is: "cancelled" }],
         ["a state that is neither", { word: WORD, name: "alice", is: "active" }],
         ["text that is no record", "made"],
