@@ -521,31 +521,49 @@ fn names(calls: &[(AccountNumber, MethodNumber)]) -> Vec<String> {
         .collect()
 }
 
-/// NOTHING IS WRITTEN FOR THE TREE AT A QUIET BLOCK. The tree's row names
-/// the block it is of. After a block with an event and five blocks with
-/// none the row still names the block of the event: no block's start and
-/// no transaction that emitted nothing wrote it. And the next event, in a
-/// later block, is that block's first.
+/// The tree's row as the chain holds it.
+fn kept_tree(chain: &Chain) -> crate::tables::Tree {
+    use crate::tables::{Tree, TreeTable};
+    chain
+        .open::<Tree, TreeTable>()
+        .get_index_pk()
+        .get(&())
+        .expect("the tree's row is there from init on")
+}
+
+/// Writes the tree's row as a test wants to find it, past the service.
+fn set_kept_tree(chain: &mut Chain, row: &crate::tables::Tree) {
+    use crate::tables::TreeTable;
+    chain.kv_put(
+        DbId::Service,
+        &(Wrapper::SERVICE, TreeTable::TABLE_INDEX, 0u8),
+        row,
+    );
+}
+
+/// NOTHING IS WRITTEN FOR THE TREE AT A QUIET BLOCK: a block with no
+/// merkle event that does not follow a block with one. The test marks the
+/// empty row with a block number no block of the run has; after five
+/// blocks, each with a transaction that emits nothing, the mark is still
+/// there: no block's start and no save wrote the row.
 #[psibase::test_case(packages("Merkle"))]
 fn nothing_is_written_for_the_tree_at_a_quiet_block(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    use crate::tables::{Tree, TreeTable};
+    use crate::tables::Tree;
+    const MARK: u32 = 4_000_000_000;
     let mut chain = chain;
     chain.set_auto_block_start(false);
     chain.new_account(ALICE)?;
-    let kept = |chain: &Chain| -> Tree {
-        chain
-            .open::<Tree, TreeTable>()
-            .get_index_pk()
-            .get(&())
-            .expect("the tree's row is there from init on")
-    };
     chain.start_block();
-    let with = head(&chain).blockNum + 1;
-    assert_eq!(emit(&chain, ALICE, b"k", b"v"), 0);
-    assert_eq!(emit(&chain, ALICE, b"k", b"w"), 1);
-    assert_eq!((kept(&chain).block, kept(&chain).tree.i), (with, 2));
+    set_kept_tree(
+        &mut chain,
+        &Tree {
+            block: MARK,
+            tree: Default::default(),
+        },
+    );
+    let before = head(&chain).blockNum;
     for quiet in [
         account!("quieta"),
         account!("quietb"),
@@ -557,11 +575,61 @@ fn nothing_is_written_for_the_tree_at_a_quiet_block(
         // A transaction that emits nothing.
         chain.new_account(quiet)?;
     }
-    assert_eq!(head(&chain).blockNum, with + 4);
+    assert_eq!(head(&chain).blockNum, before + 5);
     assert_eq!(head(&chain).eventMerkleRoot, [0u8; 32]);
-    assert_eq!((kept(&chain).block, kept(&chain).tree.i), (with, 2));
-    assert_eq!(emit(&chain, ALICE, b"k", b"x"), 0);
-    assert_eq!((kept(&chain).block, kept(&chain).tree.i), (with + 5, 1));
+    assert_eq!(
+        (kept_tree(&chain).block, kept_tree(&chain).tree.i),
+        (MARK, 0)
+    );
+    Ok(())
+}
+
+/// THE ONE WRITE AT A BLOCK'S START, AND NO LEAF OF AN OLDER BLOCK COMES
+/// BACK. After a block with two merkle events the row holds that block's
+/// tree; the start of the next block writes it empty. And where an older
+/// block's tree is still in the row in a later block (no start emptied
+/// it: put there by this test, as it would stand where the service had
+/// not been told of the block's start), a transaction that emits nothing
+/// leaves the zero root in the header, and the block's next event is its
+/// first, alone under the root.
+#[psibase::test_case(packages("Merkle"))]
+fn the_tree_of_an_older_block_is_emptied_and_never_comes_back(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
+    chain.new_account(ALICE)?;
+    chain.new_account(BOB)?;
+    chain.start_block();
+    let with = head(&chain).blockNum + 1;
+    assert_eq!(emit(&chain, ALICE, b"k", b"v"), 0);
+    assert_eq!(emit(&chain, ALICE, b"k", b"w"), 1);
+    let old = kept_tree(&chain);
+    assert_eq!((old.block, old.tree.i), (with, 2));
+    chain.start_block();
+    assert_ne!(head(&chain).eventMerkleRoot, [0u8; 32]);
+    assert_eq!((kept_tree(&chain).block, kept_tree(&chain).tree.i), (0, 0));
+
+    // The older tree back in the row, two blocks later.
+    chain.start_block();
+    set_kept_tree(&mut chain, &old);
+    // A transaction that emits nothing: the header's root stays zero.
+    Wrapper::push_from(&chain, Wrapper::SERVICE)
+        .setRange(128)
+        .get()?;
+    chain.start_block();
+    assert_eq!(head(&chain).eventMerkleRoot, [0u8; 32]);
+    // (That start emptied the row again.)
+    assert_eq!((kept_tree(&chain).block, kept_tree(&chain).tree.i), (0, 0));
+    set_kept_tree(&mut chain, &old);
+    assert_eq!(emit(&chain, BOB, b"new", b"x"), 0);
+    chain.start_block();
+    let leaf = Leaf {
+        emitter: BOB,
+        key: b"new".to_vec(),
+        value: b"x".to_vec(),
+    };
+    assert_eq!(head(&chain).eventMerkleRoot, leaf_hash(&leaf));
     Ok(())
 }
 
@@ -569,7 +637,7 @@ fn nothing_is_written_for_the_tree_at_a_quiet_block(
 /// service but the one that opens the chain's status row for it (`db`),
 /// the root is asked of `merkle` as the last thing of every transaction,
 /// one that emitted nothing among them, and `events` is called by
-/// neither. The calls are printed for the figures of a change.
+/// none. The calls are printed for the figures of a change.
 #[psibase::test_case(packages("Merkle"))]
 fn what_a_transaction_calls_for_the_tree(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let mut chain = chain;
@@ -580,14 +648,30 @@ fn what_a_transaction_calls_for_the_tree(chain: psibase::Chain) -> Result<(), ps
     emitted.get()?;
     let quiet = Wrapper::push_from(&chain, Wrapper::SERVICE).setRange(128);
     quiet.get()?;
-    let (emitted, quiet) = (every_call(&emitted.trace), every_call(&quiet.trace));
+    // And a transaction with no event in a block with none.
+    chain.start_block();
+    chain.start_block();
+    let calm = Wrapper::push_from(&chain, Wrapper::SERVICE).setRange(128);
+    calm.get()?;
+    let (emitted, quiet, calm) = (
+        every_call(&emitted.trace),
+        every_call(&quiet.trace),
+        every_call(&calm.trace),
+    );
     println!("CALLS of an emit: {:?}", names(&emitted));
-    println!("CALLS of a transaction with no event: {:?}", names(&quiet));
+    println!(
+        "CALLS of a transaction with no event, after one in its block: {:?}",
+        names(&quiet)
+    );
+    println!(
+        "CALLS of a transaction with no event in a block with none: {:?}",
+        names(&calm)
+    );
     let events = psibase::services::events::SERVICE;
     let db = account!("db");
     let save = (Wrapper::SERVICE, MethodNumber::from("saveMerkle"));
     let open = (db, MethodNumber::from("open"));
-    for calls in [&emitted, &quiet] {
+    for calls in [&emitted, &quiet, &calm] {
         assert!(calls.iter().all(|(service, _)| *service != events));
         assert_eq!(calls.iter().filter(|call| **call == save).count(), 1);
     }
@@ -603,9 +687,12 @@ fn what_a_transaction_calls_for_the_tree(chain: psibase::Chain) -> Result<(), ps
         names(within)
     );
     // The save is the last thing: after it only transact's own open of
-    // the status row it writes the root into. A save that follows an emit
-    // opens nothing itself.
+    // the status row it writes the root into. A save opens nothing itself
+    // after an emit of its transaction, nor where the tree's row is empty
+    // (nearly every transaction); it opens the status row where the row
+    // holds leaves it has to tell the block of.
     assert_eq!(emitted[at(&emitted, save) + 1..], [open]);
+    assert_eq!(calm[at(&calm, save) + 1..], [open]);
     assert_eq!(quiet[at(&quiet, save) + 1..], [open, open]);
     Ok(())
 }

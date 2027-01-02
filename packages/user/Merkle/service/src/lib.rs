@@ -196,8 +196,10 @@ pub mod tables {
 
     /// THE TREE OF ONE BLOCK'S MERKLE EVENTS, as it grows: the number of
     /// its leaves and at most 32 hashes. `block` is the block it is of; in
-    /// any other block the tree is empty, so nothing is written to empty
-    /// it when a block starts. The row is there from `init` on.
+    /// any other block the tree is empty. The start of the block after
+    /// writes the row empty, once; a block that follows a block with no
+    /// merkle event writes nothing for it. The row is there from `init`
+    /// on.
     #[table(name = "TreeTable", index = 8)]
     #[derive(
         Debug,
@@ -375,7 +377,9 @@ pub mod service {
     /// A BLOCK CANNOT START IF THIS FAILS, so nothing here can: no row is
     /// required to exist or to be well formed, no number can overflow,
     /// and a row that cannot be read is treated as absent. In a range
-    /// with no merkle event it reads two rows and writes nothing.
+    /// with no merkle event it reads the range's two rows and the tree's
+    /// and writes nothing. After a block with a merkle event it writes the
+    /// tree's row empty.
     #[action]
     fn startBlock() {
         if get_sender() != transact::SERVICE {
@@ -390,6 +394,10 @@ pub mod service {
                 tree,
                 changed: true,
             });
+        } else if kept_tree().is_some_and(|row| row.tree.i != 0) {
+            // The tree of an earlier block: emptied, so that a transaction
+            // that emits nothing finds an empty tree and looks no further.
+            let _ = TreeTable::read_write().put(&Tree::default());
         }
     }
 
@@ -417,6 +425,10 @@ pub mod service {
         if unsafe { STARTED } {
             return [0u8; 32].into();
         }
+        // An empty tree is empty in every block.
+        let Some(kept) = kept_tree().filter(|row| row.tree.i != 0) else {
+            return [0u8; 32].into();
+        };
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
         let Some(status) = kv_get::<StatusRow, _>(&native, &status_key())
             .ok()
@@ -424,7 +436,7 @@ pub mod service {
         else {
             return [0u8; 32].into();
         };
-        tree_of(kept_tree(), status.current.blockNum).root()
+        tree_of(Some(kept), status.current.blockNum).root()
     }
 
     // The work of a block's start on the range tree. In a checkpoint
