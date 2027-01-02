@@ -106,6 +106,65 @@ mod another_argument {
     }
 }
 
+mod a_record_returned {
+    #[psibase::service_tables]
+    pub mod tables {
+        use psibase::AccountNumber;
+
+        #[table(name = "RowTable", index = 0)]
+        #[derive(
+            Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+        )]
+        pub struct Row {
+            #[primary_key]
+            pub owner: AccountNumber,
+            pub held: Vec<u64>,
+        }
+    }
+
+    #[psibase::service(name = "svc", dispatch = false, tables = "tables")]
+    #[allow(unused_variables)]
+    pub mod service {
+        use super::tables::Row;
+        use psibase::AccountNumber;
+
+        #[action]
+        fn row(owner: AccountNumber) -> Option<Row> {
+            unimplemented!()
+        }
+    }
+}
+
+mod that_record_changed {
+    #[psibase::service_tables]
+    pub mod tables {
+        use psibase::AccountNumber;
+
+        #[table(name = "RowTable", index = 0)]
+        #[derive(
+            Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+        )]
+        pub struct Row {
+            #[primary_key]
+            pub owner: AccountNumber,
+            pub held: Vec<u64>,
+            pub memo: Option<String>,
+        }
+    }
+
+    #[psibase::service(name = "svc", dispatch = false, tables = "tables")]
+    #[allow(unused_variables)]
+    pub mod service {
+        use super::tables::Row;
+        use psibase::AccountNumber;
+
+        #[action]
+        fn row(owner: AccountNumber) -> Option<Row> {
+            unimplemented!()
+        }
+    }
+}
+
 mod asked_packed {
     #[psibase::service(name = "asked", dispatch = false, query = "Query")]
     pub mod service {
@@ -161,6 +220,52 @@ fn an_action_change_moves_the_service_interface() {
     let before = GeneratedInterface::of::<AsItIs>();
     let after = GeneratedInterface::of::<AnotherArgument>();
     assert_ne!(before.service, after.service);
+}
+
+#[test]
+fn an_action_change_alone_moves_the_tables_by_their_numbers() {
+    let before = ModuleInterface::of::<AsItIs>().table.unwrap();
+    let after = ModuleInterface::of::<AnotherArgument>().table.unwrap();
+    assert_eq!(before.database, after.database);
+    for table in before.database.values().flatten() {
+        let same = dynamic::equivalent(
+            &before.types,
+            &table.r#type,
+            &after.types,
+            &table.r#type,
+            Compare::Contract,
+        );
+        assert!(same.ok, "{} at {}", same.reason, same.path);
+    }
+    assert_ne!(before.types.get("Row"), after.types.get("Row"));
+    assert_ne!(
+        GeneratedInterface::of::<AsItIs>().table,
+        GeneratedInterface::of::<AnotherArgument>().table
+    );
+}
+
+#[test]
+fn a_record_an_action_returns_is_in_the_service_interface() {
+    type Returned = a_record_returned::service::Wrapper;
+    type Changed = that_record_changed::service::Wrapper;
+    let before = ModuleInterface::of::<Returned>();
+    let after = ModuleInterface::of::<Changed>();
+    for interface in [&before, &after] {
+        let called = interface.service.schema.types.get("Row");
+        let kept = interface.table.as_ref().unwrap().types.get("Row");
+        assert!(called.is_some());
+        assert_eq!(called, kept);
+    }
+    assert_eq!(before.schema(), Ok(Returned::schema()));
+    assert_eq!(before.service.schema.actions, after.service.schema.actions);
+    assert_ne!(
+        before.service.schema.types.get("Row"),
+        after.service.schema.types.get("Row")
+    );
+    assert_ne!(
+        GeneratedInterface::of::<Returned>().service,
+        GeneratedInterface::of::<Changed>().service
+    );
 }
 
 fn parts_give_back<T: ToServiceSchema>() {

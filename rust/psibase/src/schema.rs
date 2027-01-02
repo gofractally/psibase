@@ -816,8 +816,11 @@ fn with_service_name(number: AccountNumber, name: &str, json: String) -> String 
 }
 
 /// What a caller of a service needs: its account, its actions, its events,
-/// and the types those reach. No table is in it, so its bytes are the same
-/// until an action or an event of the service changes.
+/// and the types those reach. No table is in it: a change to a table, or to
+/// a record that tables alone reach, leaves its bytes as they were. A record
+/// that an action or an event reaches as well (an action that returns a
+/// table's row) is one of its types, and a change to that record changes
+/// its bytes, as a change to an action, an event or a UI event does.
 ///
 /// A module `cargo psibase` builds carries it in the custom section
 /// [`ServiceInterface::SECTION`], as a [`Psif`].
@@ -844,7 +847,9 @@ pub struct ServiceInterface {
 /// The types have the names the service's whole schema gives them, and
 /// that schema enters the types of the actions and events first: a type an
 /// action reaches as well is here under the name [`ServiceInterface`] has
-/// for it, and [`ServiceInterface::schema_with`] joins the two.
+/// for it, and [`ServiceInterface::schema_with`] joins the two. A type
+/// with no name of its own is named by its place in that order, so a
+/// change to an action or an event can change these bytes too.
 #[derive(
     Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::JsonText, psio::Serde,
 )]
