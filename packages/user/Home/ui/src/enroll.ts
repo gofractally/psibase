@@ -3,8 +3,9 @@
 //
 //   enroll { name, request, resume }   A passkey, a vault and the keys are to be made for the new name. The dock keeps
 //                                      a record of the request in this tab, has its supervisor's frame leave a note
-//                                      for the network's sign-in page, and sends the tab there; that page has the
-//                                      vault's page make them and sends the tab back to the app's place (`resume`).
+//                                      for the network's sign-in page (the note names the app that asked), and sends
+//                                      the tab there; that page has the vault's page make them and sends the tab
+//                                      back to the app's place (`resume`).
 //                                      ANSWERED ONLY WHERE IT IS REFUSED: where the round begins the tab leaves.
 //   enrollment                         What became of it: nothing (`none`); a vault was made, with the new account's
 //                                      two public keys (`made`; `active` once the chain's record of the name holds
@@ -281,7 +282,9 @@ export const enrollDesk = (hands: {
         // sign-in page's address (an address is sent to the host); the fragment is kept in the tab and put back when
         // the tab is there again (kept-fragment.ts).
         const place = hands.place(address(app, resume));
-        const began = await ask({ type: "dock/enroll-begin", word, name, path: place });
+        // (And the app that asks, which the gate found to be the host's sign-up app, in front: the frame's note names
+        // the app the round is begun for.)
+        const began = await ask({ type: "dock/enroll-begin", word, name, path: place, app });
         const now = standing(inFront);
         if (began?.ok !== true || now) {
             dropRound(hands.tab);

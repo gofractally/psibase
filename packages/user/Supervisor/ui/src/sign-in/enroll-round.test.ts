@@ -15,17 +15,22 @@ const WORD = "a".repeat(32);
 const OTHER = "b".repeat(32);
 const ROUND = { word: WORD, name: "alice" };
 const PATH = "/@shop/new";
-const NOTE: EnrollNote = { word: WORD, name: "alice", path: PATH };
+const NOTE: EnrollNote = { word: WORD, name: "alice", path: PATH, app: "shop" };
 /** A new account's two public keys as the vault's frame says each: the text of its 56 bytes (made up here, on no curve), and that it is the first of its kind. */
 const OWNER = { key: "11".repeat(56), seq: "0" };
 const ACTIVE = { key: "22".repeat(56), seq: "0" };
 /** What the vault's frame says of a passkey that was just made for alice. */
 const MADE = { account: "alice", owner: OWNER, active: ACTIVE };
 
-/** The page's hands, and what was done with them, in order. `note`: what lies for the page to take. `sent`: whether the visit to the vault's page begins. `session`: whether the node takes the guest login. */
+/**
+ * The page's hands, and what was done with them, in order. `note`: what lies for the page to take. `sent`: whether the
+ * visit to the vault's page begins. `session`: whether the node takes the guest login. `asked`: what the visit to the
+ * vault's page was asked for, which the page puts in the tab's record of the visit.
+ */
 const hands = (at: { note?: EnrollNote; app?: string; sent?: boolean; session?: boolean } = {}) => {
     const did: string[] = [];
     const kept: EnrollOutcome<string>[] = [];
+    const asked: Parameters<RoundHands["make"]>[0][] = [];
     let note = at.note;
     const own: RoundHands = {
         going: { app: at.app ?? "home", path: PATH },
@@ -36,7 +41,8 @@ const hands = (at: { note?: EnrollNote; app?: string; sent?: boolean; session?: 
             return taken;
         },
         make: (named) => {
-            did.push(`make ${named.name} ${named.word === WORD ? "this round" : "another round"}`);
+            asked.push(named);
+            did.push(`make ${named.name} ${named.word === WORD ? "this round" : "another round"} for ${named.app}`);
             // (Sent: the page is left, and this never answers. Not sent: it fails, in the page's own words.)
             return at.sent === false ? Promise.reject(new Error("The vault did not answer, so nothing was started.")) : new Promise<never>(() => undefined);
         },
@@ -50,7 +56,7 @@ const hands = (at: { note?: EnrollNote; app?: string; sent?: boolean; session?: 
         },
         home: () => void did.push("home"),
     };
-    return { own, did, kept };
+    return { own, did, kept, asked };
 };
 /**
  * What a passkey unlocked, as far as the round uses it. `said`: what the vault's frame says it was just made for (a
@@ -62,7 +68,8 @@ const unlocked = (did: string[], ...said: [made?: unknown]): Unlocked => {
     const own = { made: said.length ? said[0] : MADE, kept: false, wipe: () => void did.push(own.kept ? "left" : "given up") };
     return own as unknown as Unlocked;
 };
-const back = (over: Partial<Returned> = {}): Returned => ({ resume: { kind: "enroll", name: "alice", word: WORD }, ...over });
+/** What the tab came back with. Its own record of the visit says, unless the row says otherwise, that it asked for this round, begun for the app `shop`. */
+const back = (over: Partial<Returned> = {}): Returned => ({ resume: { kind: "enroll", name: "alice", word: WORD, app: "shop" }, ...over });
 
 describe("the round an address names", () => {
     const named = (search: string) => enrollNamed(new URLSearchParams(search));
@@ -82,10 +89,10 @@ describe("the round an address names", () => {
 });
 
 describe("the tab arrives from the dock", () => {
-    it("THE NOTE IS THIS ROUND'S (its word, its name, its path, and the address names the dock): the visitor is sent to the vault's page for the new name, and the page does nothing more", async () => {
+    it("THE NOTE IS THIS ROUND'S (its word, its name, its path, and the address names the dock): the visitor is sent to the vault's page for the new name, WITH THE APP THE NOTE NAMED for the tab's record of the visit (not the app the address names, which is the dock), and the page does nothing more", async () => {
         const h = hands({ note: NOTE });
         void enrollStep(ROUND, undefined, h.own);
-        await vi.waitFor(() => expect(h.did).toEqual(["note", "make alice this round"]));
+        await vi.waitFor(() => expect(h.did).toEqual(["note", "make alice this round for shop"]));
         expect(h.kept).toEqual([]);
     });
 
@@ -120,15 +127,33 @@ describe("the tab arrives from the dock", () => {
     it("THE VISITOR WAS NOT SENT TO THE VAULT'S PAGE (its frame here did not begin the visit): kept as a round that made no vault, and the tab goes back", async () => {
         const h = hands({ note: NOTE, sent: false });
         await enrollStep(ROUND, undefined, h.own);
-        expect([h.did, h.kept]).toEqual([["note", "make alice this round", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);
+        expect([h.did, h.kept]).toEqual([["note", "make alice this round for shop", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);
     });
 });
 
 describe("the tab is back from the vault's page", () => {
-    it("A VAULT WAS MADE: the new passkey's guest session is made first, WHAT THE PASSKEY UNLOCKED IS LEFT WITH THE VAULT (for the new account's first transaction), the outcome is kept as made WITH THE NEW ACCOUNT'S TWO PUBLIC KEYS, each the vault's own text of it, owner as owner and active as active, and the tab goes back; no note is taken", async () => {
+    it("A VAULT WAS MADE: the new passkey's guest session is made first, WHAT THE PASSKEY UNLOCKED IS LEFT WITH THE VAULT (for the new account's first transaction), the outcome is kept as made FOR THE APP THE TAB'S RECORD OF THE VISIT CARRIES AND WITH THE NEW ACCOUNT'S TWO PUBLIC KEYS, each the vault's own text of it, owner as owner and active as active, and the tab goes back; no note is taken", async () => {
         const h = hands({ note: NOTE });
         await enrollStep(ROUND, back({ unlocked: unlocked(h.did) }), h.own);
-        expect([h.did, h.kept]).toStrictEqual([["session", "left", "keep", "home"], [{ ...ROUND, is: "made", owner: OWNER.key, active: ACTIVE.key }]]);
+        expect([h.did, h.kept]).toStrictEqual([["session", "left", "keep", "home"], [{ ...ROUND, is: "made", app: "shop", owner: OWNER.key, active: ACTIVE.key }]]);
+    });
+
+    it("THE APP GOES FROM THE NOTE TO THE OUTCOME, ACROSS THE VISIT: what the page asks the visit for names the app of the note it took, and with that in the tab's record the outcome of a vault that was made names the same app. The address names the dock both times, and no note lies there on the way back", async () => {
+        const out = hands({ note: { ...NOTE, app: "market" } });
+        void enrollStep(ROUND, undefined, out.own);
+        await vi.waitFor(() => expect(out.asked).toEqual([{ ...ROUND, app: "market" }]));
+        const home = hands();
+        await enrollStep(ROUND, back({ resume: { kind: "enroll", ...out.asked[0] }, unlocked: unlocked(home.did) }), home.own);
+        expect(home.kept).toStrictEqual([{ ...ROUND, is: "made", app: "market", owner: OWNER.key, active: ACTIVE.key }]);
+    });
+
+    it.each([
+        ["names no app", { kind: "enroll", name: "alice", word: WORD }],
+        ["names an app that is no text", { kind: "enroll", name: "alice", word: WORD, app: 7 }],
+    ])("A VAULT IS SAID TO BE MADE ONLY FOR AN APP. The tab's record of the visit %s: kept as a round that made no vault, with no key and no app, and what the passkey unlocked is given up, not left with the vault", async (_what, resume) => {
+        const h = hands();
+        await enrollStep(ROUND, back({ resume: resume as Returned["resume"], unlocked: unlocked(h.did) }), h.own);
+        expect([h.did, h.kept]).toStrictEqual([["session", "given up", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);
     });
 
     it.each([
@@ -168,8 +193,8 @@ describe("the tab is back from the vault's page", () => {
     });
 
     it.each([
-        ["for another round's word", back({ resume: { kind: "enroll", name: "alice", word: OTHER } })],
-        ["for another name", back({ resume: { kind: "enroll", name: "bob", word: WORD } })],
+        ["for another round's word", back({ resume: { kind: "enroll", name: "alice", word: OTHER, app: "shop" } })],
+        ["for another name", back({ resume: { kind: "enroll", name: "bob", word: WORD, app: "shop" } })],
         ["as a sign-in, not a round", back({ resume: { kind: "signin", name: "alice" } })],
     ])("WHAT THIS TAB ASKED FOR THERE WAS %s: it is no outcome of this round. Nothing is kept, no session is made, what the passkey unlocked is given up, and the tab goes back", async (_what, returned) => {
         const h = hands({ note: NOTE });

@@ -5,11 +5,13 @@
 // page, which sends it on to the vault's page and, when it is back, returns it to the dock. Two things cross between
 // the frame and the sign-in page, each one way, both in localStorage, and both rest here:
 //
-//   THE NOTE     frame -> sign-in page: the round's word, the new name, and where in the dock the tab goes back to.
-//                The sign-in page has a passkey made for a new name ONLY for a note it takes here: an address names a
-//                round, and makes nothing by itself.
+//   THE NOTE     frame -> sign-in page: the round's word, the new name, the app the round was begun for (the dock's
+//                word of which app asked), and where in the dock the tab goes back to. The sign-in page has a passkey
+//                made for a new name ONLY for a note it takes here: an address names a round, and makes nothing by
+//                itself.
 //   THE OUTCOME  sign-in page -> frame: what became of the round, under its word; and, where a vault was made, the
-//                new account's two PUBLIC keys, as the vault's frame in the sign-in page described them to that page.
+//                app the note named and the new account's two PUBLIC keys, as the vault's frame in the sign-in page
+//                described them to that page.
 //
 // WHO WRITES, READS AND REMOVES EACH (nothing else touches either name):
 //   the note     written by the frame, asked to begin (`leaveNote`); read and removed by the sign-in page, whatever
@@ -30,7 +32,7 @@
 //                        ends in words, before any passkey is made.
 //
 // NO PRIVATE KEY, NO TOKEN AND NO SECRET IS IN EITHER: a word of 16 random bytes that names the round, an account's
-// name, a path of the dock, what became of the round, and two public keys.
+// name, an app's name, a path of the dock, what became of the round, and two public keys.
 import { hexToBytes } from "@noble/hashes/utils";
 
 import { KEY_LENGTHS, bytesExactly } from "../../../Vault/ui/src/keystore-wire";
@@ -52,6 +54,8 @@ export interface EnrollNote {
     name: string;
     /** Where in the dock the tab goes back to. */
     path: string;
+    /** The app the round was begun for: the dock's word of which app asked it to begin. */
+    app: string;
 }
 
 /**
@@ -68,9 +72,10 @@ export type EnrollCause = (typeof CAUSES)[number];
 /**
  * WHAT BECAME OF A ROUND. Where a vault was made, the new account's two public keys are with it: AS TEXT in what the
  * sign-in page hands the writer (`EnrollOutcome<string>`: the vault's own text of each, kept as it came), AS BYTES in
- * what the reader hands the frame (each as the chain holds a key, its SubjectPublicKeyInfo bytes).
+ * what the reader hands the frame (each as the chain holds a key, its SubjectPublicKeyInfo bytes). AND THE APP THE
+ * ROUND WAS BEGUN FOR, as the note named it (`app`). A round that made no vault keeps no app: nothing reads one of it.
  */
-export type EnrollOutcome<Key = Uint8Array> = { word: string; name: string } & ({ is: "made"; owner: Key; active: Key } | { is: "cancelled"; cause: EnrollCause });
+export type EnrollOutcome<Key = Uint8Array> = { word: string; name: string } & ({ is: "made"; app: string; owner: Key; active: Key } | { is: "cancelled"; cause: EnrollCause });
 
 /**
  * A PUBLIC KEY FROM ITS TEXT: two small hex letters a byte, which is how the vault's frame describes a key to the
@@ -108,7 +113,7 @@ const drop = (kept: Kept, key: string): void => {
 /** THE NOTE'S WRITER (the frame under the dock's page, asked to begin). Whether it was left. */
 export const leaveNote = (kept: Kept, note: EnrollNote, now: number): boolean => {
     try {
-        kept.setItem(NOTE_KEY, JSON.stringify({ word: note.word, name: note.name, path: note.path, at: now }));
+        kept.setItem(NOTE_KEY, JSON.stringify({ word: note.word, name: note.name, path: note.path, app: note.app, at: now }));
         return true;
     } catch {
         return false;
@@ -117,13 +122,14 @@ export const leaveNote = (kept: Kept, note: EnrollNote, now: number): boolean =>
 
 /**
  * THE NOTE'S READER (the sign-in page, at an address that names a round): the note, ONCE. Whatever is kept under the
- * name is gone after this; only a whole note that was left within the last minute is handed on.
+ * name is gone after this; only a whole note that was left within the last minute is handed on. (WHOLE: with its
+ * app too. What lies there without one is no note, and no other form of a note is read.)
  */
 export const takeNote = (kept: Kept, now: number): EnrollNote | undefined => {
     const note = read(kept, NOTE_KEY);
     drop(kept, NOTE_KEY);
-    if (!note || !isWord(note.word) || typeof note.name !== "string" || typeof note.path !== "string" || typeof note.at !== "number") return undefined;
-    return now - note.at < FRESH_MS ? { word: note.word, name: note.name, path: note.path } : undefined;
+    if (!note || !isWord(note.word) || typeof note.name !== "string" || typeof note.path !== "string" || typeof note.app !== "string" || typeof note.at !== "number") return undefined;
+    return now - note.at < FRESH_MS ? { word: note.word, name: note.name, path: note.path, app: note.app } : undefined;
 };
 
 /**
@@ -139,7 +145,7 @@ export const noteUntaken = (kept: Kept, word: string): boolean => {
 /**
  * THE OUTCOME'S WRITER (the sign-in page: as the tab comes back from the vault's page, or where the visitor could not
  * be sent there): it takes the place of whatever outcome was kept. The two keys of a vault that was made are kept as
- * the text they came in, `owner` under that name and `active` under that.
+ * the text they came in, `owner` under that name and `active` under that, and the round's app beside them.
  */
 export const keepOutcome = (kept: Kept, outcome: EnrollOutcome<string>): void => {
     try {
@@ -147,7 +153,7 @@ export const keepOutcome = (kept: Kept, outcome: EnrollOutcome<string>): void =>
             OUTCOME_KEY,
             JSON.stringify(
                 outcome.is === "made"
-                    ? { word: outcome.word, name: outcome.name, is: "made", owner: outcome.owner, active: outcome.active }
+                    ? { word: outcome.word, name: outcome.name, is: "made", app: outcome.app, owner: outcome.owner, active: outcome.active }
                     : { word: outcome.word, name: outcome.name, is: "cancelled", cause: outcome.cause },
             ),
         );
@@ -157,22 +163,22 @@ export const keepOutcome = (kept: Kept, outcome: EnrollOutcome<string>): void =>
 };
 
 /**
- * WHAT LIES UNDER THE OUTCOME'S NAME, AS ONE THAT SAYS A VAULT WAS MADE: its two keys. IT IS ONE ONLY WITH BOTH, EACH
- * WHOLE (`keyOf`): with one key, a key that is not whole, or none, what lies there is no outcome at all, and no other
- * form of one is read.
+ * WHAT LIES UNDER THE OUTCOME'S NAME, AS ONE THAT SAYS A VAULT WAS MADE: its app and its two keys. IT IS ONE ONLY WITH
+ * AN APP AND WITH BOTH KEYS, EACH WHOLE (`keyOf`): with no app, one key, a key that is not whole, or none, what lies
+ * there is no outcome at all, and no other form of one is read.
  */
-const madeIn = (found: Record<string, unknown> | undefined): { owner: Uint8Array; active: Uint8Array } | undefined => {
-    if (found?.is !== "made") return undefined;
+const madeIn = (found: Record<string, unknown> | undefined): { app: string; owner: Uint8Array; active: Uint8Array } | undefined => {
+    if (found?.is !== "made" || typeof found.app !== "string") return undefined;
     const [owner, active] = [keyOf(found.owner), keyOf(found.active)];
-    return owner && active ? { owner, active } : undefined;
+    return owner && active ? { app: found.app, owner, active } : undefined;
 };
 
 /** THE OUTCOME'S READER (the frame, asked what became of a round): the outcome kept for this very word and name, or nothing. It stays. */
 export const outcomeOf = (kept: Kept, word: string, name: string): EnrollOutcome | undefined => {
     const found = read(kept, OUTCOME_KEY);
     if (!found || found.word !== word || found.name !== name) return undefined;
-    const keys = madeIn(found);
-    if (keys) return { word, name, is: "made", owner: keys.owner, active: keys.active };
+    const made = madeIn(found);
+    if (made) return { word, name, is: "made", app: made.app, owner: made.owner, active: made.active };
     return found.is === "cancelled" && (CAUSES as readonly unknown[]).includes(found.cause) ? { word, name, is: "cancelled", cause: found.cause as EnrollCause } : undefined;
 };
 

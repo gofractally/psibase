@@ -18,7 +18,7 @@ const OWNER = new Uint8Array(56).fill(0x11);
 const ACTIVE = new Uint8Array(56).fill(0x22);
 const textOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 /** The outcome the sign-in page keeps where a vault was made for `name` in the round `word`. */
-const madeFor = (word: string, name: string): EnrollOutcome<string> => ({ word, name, is: "made", owner: textOf(OWNER), active: textOf(ACTIVE) });
+const madeFor = (word: string, name: string): EnrollOutcome<string> => ({ word, name, is: "made", app: "shop", owner: textOf(OWNER), active: textOf(ACTIVE) });
 const OUTCOME_KEY = "psibase.enroll-outcome.v1";
 const CHECKER = new Uint8Array(32).fill(0x33);
 /** A record of the name's keys as the chain holds one: `owner` and `active`, each at the number given. */
@@ -84,12 +84,13 @@ describe("dock/sign-up-app: which app the host names as its sign-up app", () => 
 });
 
 describe("dock/enroll-begin: the note is left for the sign-in page", () => {
-    const begin = (h: ReturnType<typeof hands>, said: Record<string, unknown>) => answerEnroll({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new?i=1", ...said }, h.doors);
+    const begin = (h: ReturnType<typeof hands>, said: Record<string, unknown>) =>
+        answerEnroll({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new?i=1", app: "shop", ...said }, h.doors);
 
-    it("THE ROUND BEGINS: the frame answers that the note was left, and the sign-in page takes the word, the name and the path as the dock said them; nothing is asked of anybody", async () => {
+    it("THE ROUND BEGINS: the frame answers that the note was left, and the sign-in page takes the word, the name, the path and the app as the dock said them; nothing is asked of anybody", async () => {
         const h = hands();
         expect(await begin(h, {})).toEqual({ ok: true });
-        expect([takeNote(h.kept, NOW + 1), h.asked]).toEqual([{ word: WORD, name: "alice", path: "/@shop/new?i=1" }, []]);
+        expect([takeNote(h.kept, NOW + 1), h.asked]).toEqual([{ word: WORD, name: "alice", path: "/@shop/new?i=1", app: "shop" }, []]);
     });
 
     it.each([
@@ -97,6 +98,10 @@ describe("dock/enroll-begin: the note is left for the sign-in page", () => {
         ["a word that is no text", { word: 7 }],
         ["a name that is no account's", { name: "Alice!" }],
         ["a name longer than a name is", { name: "a".repeat(25) }],
+        ["no app", { app: undefined }],
+        ["an app that is no app's name", { app: "Shop!" }],
+        ["an app named as an account may be and an app may not (its name begins with a digit)", { app: "7shop" }],
+        ["an app that is a list of one name", { app: ["shop"] }],
         ["a path that does not begin at the root", { path: "@shop/new" }],
         ["a path that names another host", { path: "//elsewhere.example/" }],
         ["a path with a backslash", { path: "/\\elsewhere.example" }],
@@ -121,13 +126,13 @@ describe("dock/enroll-begin: the note is left for the sign-in page", () => {
 describe("dock/enrollment: what became of the round, where the sign-in page kept no outcome", () => {
     it("THE FRAME'S OWN NOTE IS STILL THERE, AND NO PAGE OF THIS ORIGIN LEFT ITS MARK IN THIS STORAGE: nobody took the note. Said as the cause of its own, the note is taken back, and the chain is asked nothing", async () => {
         const h = hands({ seesOwnPage: () => false });
-        leaveNote(h.kept, { word: WORD, name: "alice", path: "/" }, NOW - 5_000);
+        leaveNote(h.kept, { word: WORD, name: "alice", path: "/", app: "shop" },NOW - 5_000);
         expect([await enrollment(h), h.rows.size, h.asked]).toEqual([{ is: "cancelled", cause: "kept-apart" }, 0, []]);
     });
 
     it("THE NOTE IS STILL THERE, AND THE MARK IS: this storage is the sign-in page's, and the tab left before that page took the note. No vault was made; the note is taken back", async () => {
         const h = hands({ seesOwnPage: () => true });
-        leaveNote(h.kept, { word: WORD, name: "alice", path: "/" }, NOW - 5_000);
+        leaveNote(h.kept, { word: WORD, name: "alice", path: "/", app: "shop" },NOW - 5_000);
         expect([await enrollment(h), h.rows.size]).toEqual([{ is: "cancelled", cause: "not-made" }, 0]);
     });
 
@@ -135,7 +140,7 @@ describe("dock/enrollment: what became of the round, where the sign-in page kept
         const said = [];
         for (const mark of [false, true]) {
             const h = hands({ seesOwnPage: () => mark });
-            leaveNote(h.kept, { word: WORD, name: "alice", path: "/" }, NOW);
+            leaveNote(h.kept, { word: WORD, name: "alice", path: "/", app: "shop" },NOW);
             takeNote(h.kept, NOW);
             said.push(await enrollment(h));
         }
@@ -147,7 +152,7 @@ describe("dock/enrollment: what became of the round, where the sign-in page kept
 
     it("ANOTHER ROUND'S NOTE AND ANOTHER ROUND'S OUTCOME ARE NOT THIS ROUND'S: no vault was made for this one and NO KEY IS ANSWERED, and both stay for their own", async () => {
         const h = hands();
-        leaveNote(h.kept, { word: OTHER, name: "alice", path: "/" }, NOW);
+        leaveNote(h.kept, { word: OTHER, name: "alice", path: "/", app: "shop" }, NOW);
         keepOutcome(h.kept, madeFor(OTHER, "alice"));
         expect([await enrollment(h), h.rows.size, h.asked]).toStrictEqual([{ is: "cancelled", cause: "not-made" }, 2, []]);
     });
@@ -159,12 +164,13 @@ describe("dock/enrollment: what became of the round, where the sign-in page kept
     });
 
     it.each([
-        ["no keys", {}],
-        ["one key", { owner: textOf(OWNER) }],
-        ["a key that is not whole", { owner: textOf(OWNER), active: textOf(ACTIVE).slice(2) }],
-    ])("WHAT LIES THERE SAYS A VAULT WAS MADE AND HAS %s: that is no outcome. No vault was made that is known here, no key is answered, and the chain is not asked", async (_what, keys) => {
+        ["no keys", { app: "shop" }],
+        ["one key", { app: "shop", owner: textOf(OWNER) }],
+        ["a key that is not whole", { app: "shop", owner: textOf(OWNER), active: textOf(ACTIVE).slice(2) }],
+        ["both keys and no app", { owner: textOf(OWNER), active: textOf(ACTIVE) }],
+    ])("WHAT LIES THERE SAYS A VAULT WAS MADE AND HAS %s: that is no outcome. No vault was made that is known here, no key is answered, and the chain is not asked", async (_what, members) => {
         const h = hands({ seesOwnPage: () => true });
-        h.rows.set(OUTCOME_KEY, JSON.stringify({ word: WORD, name: "alice", is: "made", ...keys }));
+        h.rows.set(OUTCOME_KEY, JSON.stringify({ word: WORD, name: "alice", is: "made", ...members }));
         expect([await enrollment(h), h.asked]).toStrictEqual([{ is: "cancelled", cause: "not-made" }, []]);
     });
 });
@@ -185,7 +191,7 @@ describe("dock/enrollment: an outcome that says a vault was made, with the new a
     };
     const stays = (h: ReturnType<typeof hands>) => outcomeOf(h.kept, WORD, "alice")?.is;
 
-    it("THE CHAIN HOLDS NO RECORD OF THE NAME YET: made, with the two keys as the bytes the outcome's text says, OWNER AS OWNER AND ACTIVE AS ACTIVE; the outcome stays, it is answered the same when asked again, and only the chain was asked, for the name", async () => {
+    it("THE CHAIN HOLDS NO RECORD OF THE NAME YET: made, with the two keys as the bytes the outcome's text says, OWNER AS OWNER AND ACTIVE AS ACTIVE, and nothing else (the app the outcome names is not answered); the outcome stays, it is answered the same when asked again, and only the chain was asked, for the name", async () => {
         const h = made({ record: async () => null });
         const [first, again] = [await enrollment(h), await enrollment(h)];
         expect([first, again]).toStrictEqual([
@@ -228,7 +234,7 @@ describe("what is none of the dock's three questions, or names no round", () => 
         ["a name that is no account's", { type: "dock/enrollment", word: WORD, name: "Alice!" }],
     ])("dock/enrollment with %s: not read, and nothing is looked at or asked", async (_what, ask) => {
         const h = hands();
-        leaveNote(h.kept, { word: WORD, name: "alice", path: "/" }, NOW);
+        leaveNote(h.kept, { word: WORD, name: "alice", path: "/", app: "shop" },NOW);
         expect([await answerEnroll(ask, h.doors), h.rows.size, h.asked]).toEqual([{ is: "not-read" }, 1, []]);
     });
 

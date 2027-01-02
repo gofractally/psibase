@@ -22,6 +22,11 @@
 //                     the vault's page made are left in this browser then, and a later round for the name starts
 //                     that vault again.
 //
+// THE APP THE ROUND WAS BEGUN FOR goes from the note this page took to the outcome it keeps for a vault that was made.
+// Across the visit to the vault's page it is in this tab's own record of the visit (passkey.ts `Resume`), and it is
+// never read from an address: the address's app is the dock. A record of the visit that names no app is of no round
+// that made a vault: the outcome says that none was made.
+//
 // NO DATABASE OF THIS ORIGIN TAKES PART: the note, the outcome and the two keys are all in localStorage, so a round
 // goes on alike where a browser shares a framed origin's databases with its pages and where it keeps them apart
 // (../enroll-note.ts says the three ways).
@@ -50,11 +55,15 @@ export interface RoundHands {
     going: { app: string; path: string };
     /** The note, taken (../enroll-note.ts `takeNote`). */
     note: () => EnrollNote | undefined;
-    /** Sends the visitor to the vault's page to have a passkey and a vault made for the new name: the page is left, and this does not return. It rejects where the visitor was not sent. */
-    make: (named: EnrollNamed) => Promise<never>;
+    /**
+     * Sends the visitor to the vault's page to have a passkey and a vault made for the new name: the page is left, and
+     * this does not return. It rejects where the visitor was not sent. `app`: the app the note named, which the tab's
+     * own record of the visit carries to the way back.
+     */
+    make: (round: EnrollNamed & { app: string }) => Promise<never>;
     /** The guest session of what the new passkey unlocked, made with the node and kept. */
     session: (unlocked: Unlocked) => Promise<void>;
-    /** Keeps the outcome (../enroll-note.ts `keepOutcome`): a vault that was made with its two keys as text. */
+    /** Keeps the outcome (../enroll-note.ts `keepOutcome`): a vault that was made with the round's app and its two keys as text. */
     keep: (outcome: EnrollOutcome<string>) => void;
     /** Sends the tab back to the app the address names, at its path. */
     home: () => Promise<void> | void;
@@ -92,23 +101,33 @@ const pairOf = (unlocked: Unlocked, name: string): { owner: string; active: stri
     return owner !== undefined && active !== undefined ? { owner, active } : undefined;
 };
 
-/** What became of the round `named`, from what the tab came back with. */
-const outcomeOf = async (back: Returned, named: EnrollNamed, hands: RoundHands): Promise<{ is: "made"; owner: string; active: string } | { is: "cancelled"; cause: EnrollCause }> => {
+/**
+ * What became of the round `named`, from what the tab came back with. `app`: the app the round was begun for, as this
+ * tab's own record of the visit carries it (what the note named), read as it lies there. A VAULT IS SAID TO BE MADE
+ * ONLY WITH ONE: the record of a visit that names no app is of no round that can be said to have made a vault.
+ */
+const outcomeOf = async (
+    back: Returned,
+    named: EnrollNamed,
+    app: unknown,
+    hands: RoundHands,
+): Promise<{ is: "made"; app: string; owner: string; active: string } | { is: "cancelled"; cause: EnrollCause }> => {
     if (!back.unlocked) return { is: "cancelled", cause: causeOf(back) };
     try {
         await hands.session(back.unlocked);
         const pair = pairOf(back.unlocked, named.name);
-        if (!pair) return { is: "cancelled", cause: "not-made" };
+        if (!pair || typeof app !== "string") return { is: "cancelled", cause: "not-made" };
         // WHERE A VAULT WAS MADE, WHAT THE PASSKEY UNLOCKED IS LEFT WITH THE VAULT, under its handle: it stays there
         // for the vault's own time (ten minutes at most) and goes at any sign-out. The new account's first
         // transaction is what it is left for. (`kept`: the `wipe` below then releases nothing. passkey.ts
         // `Unlocked`.)
         back.unlocked.kept = true;
-        return { is: "made", ...pair };
+        return { is: "made", app, ...pair };
     } catch {
         return { is: "cancelled", cause: "not-made" };
     } finally {
-        // (A session that could not be made, or no pair that is this round's: the outcome says no vault was made, and the vault is told to forget what the passkey unlocked.)
+        // (A session that could not be made, no pair that is this round's, or no app in the tab's record: the
+        // outcome says no vault was made, and the vault is told to forget what the passkey unlocked.)
         back.unlocked.wipe();
     }
 };
@@ -123,14 +142,16 @@ export const enrollStep = async (named: EnrollNamed | undefined, back: Returned 
     const round = hands.going.app === DOCK_APP ? named : undefined;
     if (back) {
         // BACK FROM THE VAULT'S PAGE. Only what this tab asked for there FOR THIS ROUND is an outcome of it; what it
-        // asked for as anything else is given up.
-        if (round && back.resume.kind === "enroll" && back.resume.word === round.word && back.resume.name === round.name) hands.keep({ ...round, ...(await outcomeOf(back, round, hands)) });
+        // asked for as anything else is given up. (The round's app is the one this tab's record of the visit
+        // carries. Nothing is compared with it: the note is gone, and the address names the dock.)
+        if (round && back.resume.kind === "enroll" && back.resume.word === round.word && back.resume.name === round.name)
+            hands.keep({ ...round, ...(await outcomeOf(back, round, back.resume.app, hands)) });
         else back.unlocked?.wipe();
     } else if (round) {
         const note = hands.note();
         if (note && note.word === round.word && note.name === round.name && note.path === hands.going.path) {
             try {
-                await hands.make(round);
+                await hands.make({ ...round, app: note.app });
             } catch {
                 // The visitor was not sent to the vault's page: nothing was made.
                 hands.keep({ ...round, is: "cancelled", cause: "not-made" });

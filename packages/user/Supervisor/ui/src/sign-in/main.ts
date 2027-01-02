@@ -2366,7 +2366,8 @@ const begin = async () => {
         return enrollStep(enrollNamed(query), back, {
             going: { app: destination.app, path: destination.path },
             note: () => takeNote(window.localStorage, Date.now()),
-            make: ({ name, word }) => makePasskey(name, { isNew: true, fresh: false }, { kind: "enroll", name, word }),
+            // (The app the note named goes with the tab's own record of the visit, and into no address.)
+            make: ({ name, word, app }) => makePasskey(name, { isNew: true, fresh: false }, { kind: "enroll", name, word, app }),
             // (The new passkey's own session, as a sign-up's is made: `guestLogin`. It is the one thing this page
             // hands the frame under the dock beside the outcome, which carries the new account's two public keys.)
             session: async (unlocked) => saveGuestSession(await guestLogin(unlocked)),

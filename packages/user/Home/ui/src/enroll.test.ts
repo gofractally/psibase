@@ -227,7 +227,7 @@ describe("`enroll`: NOTHING A FRAME HANDS IN IS UNBOUNDED, and each is looked at
             [],
             true,
             name,
-            { type: "dock/enroll-begin", word: WORD, name, path: PLACE },
+            { type: "dock/enroll-begin", word: WORD, name, path: PLACE, app: "shop" },
             [name],
         ]);
     });
@@ -294,11 +294,20 @@ describe("`enroll`: THE ROUND BEGINS", () => {
             true,
             [],
             { app: "shop", name: "alice", request: "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", resume: "/join.html?i=1", word: WORD },
-            [{ type: "dock/sign-up-app" }, { type: "dock/enroll-begin", word: WORD, name: "alice", path: PLACE }],
+            [{ type: "dock/sign-up-app" }, { type: "dock/enroll-begin", word: WORD, name: "alice", path: PLACE, app: "shop" }],
             1,
             `${SUPERVISOR}/sign-in.html`,
             { app: "home", path: PLACE, enroll: WORD, account: "alice" },
         ]);
+    });
+
+    it("THE FRAME IS TOLD WHICH APP ASKS, each time the one whose frame asked: the host's sign-up app begins a round, and when the host names another app and that one begins the next, the frame is told that one", async () => {
+        const d = dock({ signUp: { asked: true, app: "market" } });
+        await d.says(ENROLL, "market");
+        d.desk.shown();
+        d.facts.signUp = { asked: true, app: "shop" };
+        await d.says(ENROLL, "shop");
+        expect(d.asked.filter((message) => message.type === "dock/enroll-begin").map((message) => message.app)).toEqual(["market", "shop"]);
     });
 
     it("THE ROUND'S WORD is one the supervisor's frame takes: sixteen random bytes, by that frame's own rule for a word", async () => {

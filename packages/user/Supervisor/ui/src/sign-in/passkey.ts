@@ -433,8 +433,12 @@ export type Resume =
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }
-    /** An enrollment's round (enroll-round.ts): the passkey and the vault are made for the new name; `word` names the round. */
-    | { kind: "enroll"; name: string; word: string }
+    /**
+     * An enrollment's round (enroll-round.ts): the passkey and the vault are made for the new name; `word` names the
+     * round. `app`: the app the round was begun for, as the note this tab took named it. It crosses the visit here,
+     * in the tab's own record, and in no address.
+     */
+    | { kind: "enroll"; name: string; word: string; app: string }
     /**
      * An owner action on a step of this page. `action` says which, where
      * the step can carry it on by itself when the visitor is back.

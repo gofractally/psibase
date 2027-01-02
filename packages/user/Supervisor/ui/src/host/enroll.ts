@@ -12,7 +12,10 @@
 //                      -> { asked: true, app }     a name, or null: the host names none (the member is null or absent);
 //                      -> { asked: false }         the service could not be asked, or what it says there is no name.
 //                                                  That is never "it names none".
-//   dock/enroll-begin  { word, name, path }   THE ROUND BEGINS: the note is left for the sign-in page.
+//   dock/enroll-begin  { word, name, path, app }   THE ROUND BEGINS: the note is left for the sign-in page. `app`: the
+//                                             app the dock begins the round for. The note names it, then the outcome
+//                                             of a vault that was made; it is in no answer to the dock, which has its
+//                                             own record of it.
 //                      -> { ok }                   whether it was left. Nothing else is done, and nothing is asked.
 //   dock/enrollment    { word, name }         WHAT BECAME OF THE ROUND, now:
 //                      -> { is: "made" | "active", owner, active }   a vault was made for the name; the new account's
@@ -79,20 +82,26 @@ const MOST_PATH = 1024;
 const isPath = (path: unknown): path is string =>
     typeof path === "string" && path.length <= MOST_PATH && path.startsWith("/") && !path.startsWith("//") && !path.includes("\\") && !path.includes("#");
 const isName = (name: unknown): name is string => typeof name === "string" && isAccountName(name);
+/** An app's name, by the tree's one pattern for one. */
+const isAppName = (app: unknown): app is string => typeof app === "string" && appNamePattern.test(app);
 
 /** WHICH APP THE HOST NAMES, from what its sign-up service answered at `/status`. */
 const signUpAppOf = (answer: StatusAnswer): SignUpAppSaid => {
     if (!answer.asked) return { asked: false };
     const named = (answer.status as { invite_service?: unknown }).invite_service;
     if (named === undefined || named === null) return { asked: true, app: null };
-    return typeof named === "string" && appNamePattern.test(named) ? { asked: true, app: named } : { asked: false };
+    return isAppName(named) ? { asked: true, app: named } : { asked: false };
 };
 
-/** THE ROUND BEGINS: the note, for a word, a name and a path that are each what they are to be. */
-const begin = (doors: EnrollDoors, said: { word?: unknown; name?: unknown; path?: unknown }): BeginSaid => {
-    const { word, name, path } = said;
-    if (!isWord(word) || !isName(name) || !isPath(path)) return { ok: false };
-    return { ok: leaveNote(doors.kept, { word, name, path }, doors.now()) };
+/**
+ * THE ROUND BEGINS: the note, for a word, a name, a path and an app that are each what they are to be. THE APP is the
+ * one the dock begins the round for: it is the dock's word, held here only to be an app's name, and the note carries
+ * it. A begin without one, or with one that is no app's name, leaves nothing.
+ */
+const begin = (doors: EnrollDoors, said: { word?: unknown; name?: unknown; path?: unknown; app?: unknown }): BeginSaid => {
+    const { word, name, path, app } = said;
+    if (!isWord(word) || !isName(name) || !isPath(path) || !isAppName(app)) return { ok: false };
+    return { ok: leaveNote(doors.kept, { word, name, path, app }, doors.now()) };
 };
 
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
@@ -131,7 +140,7 @@ const enrollment = async (doors: EnrollDoors, said: { word?: unknown; name?: unk
 
 /** One of the dock's three questions, answered. (What is none of the three is answered nothing.) */
 export const answerEnroll = async (ask: unknown, doors: EnrollDoors): Promise<SignUpAppSaid | BeginSaid | EnrollmentSaid | undefined> => {
-    const asked = (typeof ask === "object" && ask !== null ? ask : {}) as { type?: unknown; word?: unknown; name?: unknown; path?: unknown };
+    const asked = (typeof ask === "object" && ask !== null ? ask : {}) as { type?: unknown; word?: unknown; name?: unknown; path?: unknown; app?: unknown };
     if (asked.type === "dock/sign-up-app") return signUpAppOf(await doors.status());
     if (asked.type === "dock/enroll-begin") return begin(doors, asked);
     if (asked.type === "dock/enrollment") return enrollment(doors, asked);

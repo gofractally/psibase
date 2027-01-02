@@ -31,7 +31,7 @@ const CASES = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../..
 const answerFor = (account: string) => Uint8Array.from(CASES.find((c) => c.account === account)!.answer.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 /** The outcome the sign-in page keeps where a vault was made for alice in this round: the two keys as text. */
-const MADE: EnrollOutcome<string> = { word: WORD, name: "alice", is: "made", owner: hexOf(OWNER), active: hexOf(ACTIVE) };
+const MADE: EnrollOutcome<string> = { word: WORD, name: "alice", is: "made", app: "shop", owner: hexOf(OWNER), active: hexOf(ACTIVE) };
 
 /** THE DOCK'S PAGE: this frame's parent, and the top of the tab. */
 const dock = { postMessage: () => undefined } as unknown as Window;
@@ -129,9 +129,14 @@ describe("what the frame asks with its own hands", () => {
         expect(asked).toEqual([["x-signup /status", "GET", {}, undefined, "no-store"]]);
     });
 
-    it("dock/enroll-begin: the note is left in this origin's storage, where the sign-in page takes it; the node and the vault are asked nothing", async () => {
-        expect(await answered({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new" })).toEqual({ ok: true });
-        expect([takeNote(window.localStorage, Date.now()), asked, stood.request.mock.calls]).toEqual([{ word: WORD, name: "alice", path: "/@shop/new" }, [], []]);
+    it("dock/enroll-begin: the note is left in this origin's storage, where the sign-in page takes it, naming the app the dock says it begins the round for; the node and the vault are asked nothing", async () => {
+        expect(await answered({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new", app: "shop" })).toEqual({ ok: true });
+        expect([takeNote(window.localStorage, Date.now()), asked, stood.request.mock.calls]).toEqual([{ word: WORD, name: "alice", path: "/@shop/new", app: "shop" }, [], []]);
+    });
+
+    it("dock/enroll-begin that names no app: the round is not begun, and nothing is left in this origin's storage", async () => {
+        expect(await answered({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new" })).toEqual({ ok: false });
+        expect(window.localStorage.length).toBe(0);
     });
 
     it("dock/enrollment, the sign-in page kept an outcome that says no vault was made: handed out with its cause, ONCE; the vault's frame and the chain are asked nothing", async () => {
@@ -143,7 +148,7 @@ describe("what the frame asks with its own hands", () => {
     it("dock/enrollment, no outcome and the frame's own note still there: whether nobody took it is told by the one rule of this origin (signed-mark.ts: the mark a page of this origin leaves in this storage). No mark: kept apart. The mark: no vault was made", async () => {
         const said = [];
         for (const mark of [false, true]) {
-            await answered({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new" });
+            await answered({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new", app: "shop" });
             if (mark) window.localStorage.setItem("psibase.own-page.v1", "1");
             said.push(await answered({ type: "dock/enrollment", word: WORD, name: "alice" }));
         }
@@ -157,11 +162,12 @@ describe("what the frame asks with its own hands", () => {
         ]);
     });
 
-    it("dock/enrollment, a vault was made: the two keys are the outcome's own and cross the port as bytes; the auth service is asked for the name's record AS THIS BROWSER'S GUEST, now; AND THE VAULT'S FRAME IS ASKED NOTHING", async () => {
+    it("dock/enrollment, a vault was made: the two keys are the outcome's own and cross the port as bytes, AND NOTHING ELSE OF THE OUTCOME CROSSES (the app it names is not said to the dock); the auth service is asked for the name's record AS THIS BROWSER'S GUEST, now; AND THE VAULT'S FRAME IS ASKED NOTHING", async () => {
         guestHere();
         keepOutcome(window.localStorage, MADE);
         const said = (await answered({ type: "dock/enrollment", word: WORD, name: "alice" })) as { is: string; owner: unknown; active: unknown };
         expect({ is: said.is, owner: said.owner instanceof Uint8Array && hexOf(said.owner), active: said.active instanceof Uint8Array && hexOf(said.active) }).toEqual({ is: "made", owner: hexOf(OWNER), active: hexOf(ACTIVE) });
+        expect(Object.keys(said).sort()).toEqual(["active", "is", "owner"]);
         expect(stood.request.mock.calls).toEqual([]);
         expect(asked).toEqual([["auth-sig /pql", "POST", { "Content-Type": "application/x-pql", Authorization: "Bearer a-token" }, hexOf(recordRequest("alice")), "no-store"]]);
     });
@@ -169,7 +175,7 @@ describe("what the frame asks with its own hands", () => {
     it("FROM THE VAULT'S WORD TO THE DOCK'S ANSWER, through the sign-in page's own step, the outcome it keeps in this storage and this frame's listener: OWNER AS OWNER AND ACTIVE AS ACTIVE, each the bytes the vault's text says", async () => {
         // (What the vault's frame in the sign-in page says of a passkey just made for alice: Vault ui passkey/wire.ts `Described.made`.)
         const unlocked = { made: { account: "alice", owner: { key: hexOf(OWNER), seq: "0" }, active: { key: hexOf(ACTIVE), seq: "0" } }, wipe: () => undefined } as unknown as Unlocked;
-        await enrollStep({ word: WORD, name: "alice" }, { resume: { kind: "enroll", name: "alice", word: WORD }, unlocked }, {
+        await enrollStep({ word: WORD, name: "alice" }, { resume: { kind: "enroll", name: "alice", word: WORD, app: "shop" }, unlocked }, {
             going: { app: "home", path: "/@shop/new" },
             note: () => undefined,
             make: () => new Promise<never>(() => undefined),

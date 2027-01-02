@@ -100,11 +100,11 @@ describe("a handle in the sign-in page's address", () => {
     // address with the vault's other marks.
     it("back with a failure and the vault's page's word of why (`pk_cause`): the word comes back beside the failure, as it came, and the address keeps none of the vault's marks", async () => {
         const { takeReturn } = await import("./passkey");
-        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s1", resume: { kind: "enroll", name: "alice", word: "a".repeat(32) } }));
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s1", resume: { kind: "enroll", name: "alice", word: "a".repeat(32), app: "shop" } }));
         at(`${PAGE}?app=home&pk_error=failed&pk_cause=taken&pk_message=alice+is+already+an+account.&pk_state=s1`);
         const back = await takeReturn();
         expect({ resume: back?.resume, cause: back?.cause, said: back?.error?.message, address: new URL(window.location.href).search }).toEqual({
-            resume: { kind: "enroll", name: "alice", word: "a".repeat(32) },
+            resume: { kind: "enroll", name: "alice", word: "a".repeat(32), app: "shop" },
             cause: "taken",
             said: "alice is already an account.",
             address: "?app=home",
