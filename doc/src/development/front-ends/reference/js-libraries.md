@@ -53,7 +53,7 @@ Currently psibase hosts multiple JavaScript modules in the `/common/` service ta
 `baseUrl` must point to within the root domain, one of the service domains, or be empty or null; see [rootdomain and siblingUrl (js)](#rootdomain-and-siblingurl-js).
 `head` is what `fetchHead(baseUrl)` returned, read once when the transaction is about to be signed. The node answers it as one packed record, not as JSON; `fetchHead` reads it.
 
-`hashTapos(head, signatures)` gives the whole `tapos` of a transaction that is signed and sent at once: the block the head names, an expiration 8 seconds after the head block's time (the chain accepts at most 10 seconds after the block that takes it), and the budget for that many signatures (one for each key that signs). For a transaction a person confirms, `sequencedTapos(head, account, signatures)` gives a sequenced header, good for 120 blocks; `account` is the sender of the first action. Both throw if the chain's limit for proofs does not cover the signatures. See [Tapos](../../../default-apps/common-api.md#tapos).
+`hashTapos(head, signatures)` gives the whole `tapos` of a transaction that is signed and sent at once: the block the head names, an expiration 8 seconds after the head block's time (the chain accepts at most 10 seconds after the block that takes it), and the budget for that many signatures (one for each key that signs). It throws if the chain's limit for proofs does not cover the signatures. See [Tapos](../../../default-apps/common-api.md#tapos).
 
 ## Service utilities
 

@@ -29,7 +29,7 @@
 // HASH_SIGN_AHEAD_SECONDS after the head's; the chain takes none that
 // expires more than 10 seconds after the block that takes it.
 //
-// SEQUENCED (`sequencedTapos`): for anything a person confirms (a passkey
+// SEQUENCED (this module makes none): for anything a person confirms (a passkey
 // or hardware prompt, a press after reading). The `expiration` field
 // carries a sequence number of the account that sends the FIRST action:
 // max(the head's time in seconds, the last one signed here for the
@@ -44,10 +44,10 @@
 // packages/user/Supervisor/ui/src/common-lib-tapos.test.ts.
 import { limitDoesNotCover } from "./refusal";
 import { type SigningHead, readSigningHead } from "./signing-head";
-import { DO_NOT_BROADCAST_FLAG, HASH_SIGN_AHEAD_SECONDS, SEQUENCED_FLAG, signatureBudget } from "./transaction-bytes";
+import { DO_NOT_BROADCAST_FLAG, HASH_SIGN_AHEAD_SECONDS, signatureBudget } from "./transaction-bytes";
 
-/** The flags of a header and the life of a hash-mode transaction: defined once, with the bytes. */
-export { DO_NOT_BROADCAST_FLAG, HASH_SIGN_AHEAD_SECONDS, SEQUENCED_FLAG };
+/** A sign-in's flag of a header and the life of a hash-mode transaction: defined once, with the bytes. */
+export { DO_NOT_BROADCAST_FLAG, HASH_SIGN_AHEAD_SECONDS };
 /** The head a signer reads and its one reader (signing-head.ts), handed on: this entry is where a page takes them. */
 export { type SigningHead, readSigningHead };
 
@@ -61,9 +61,6 @@ export type Tapos = {
     /** The 16-bit pattern of the budget for the proofs of the transaction's claims; 0 with no claim. */
     claimBudget: number;
 };
-
-/** A sequence may be at most this far above the block's time in seconds. */
-export const MAX_SEQUENCE_AHEAD = 3600;
 
 /** What is said of a chain that has no head block yet (the node's 404): its own outcome, not an answer that could not be read. */
 export const NO_HEAD_YET = "the chain has no head block yet";
@@ -108,58 +105,6 @@ export const hashTapos = (head: SigningHead, signatures: number): Tapos => ({
     refBlockIndex: head.refBlockIndex,
     claimBudget: budgetFor(head, signatures),
 });
-
-/**
- * The sequence to sign: max(the head's time in seconds, the last one
- * signed + 1). A `last` the chain could not hold (more than
- * MAX_SEQUENCE_AHEAD above the head: another chain's) is not believed.
- */
-export const nextSequence = (headSeconds: number, last?: number): number => {
-    const fromHead = Math.max(1, headSeconds);
-    return last !== undefined && last <= headSeconds + MAX_SEQUENCE_AHEAD ? Math.max(fromHead, last + 1) : fromHead;
-};
-
-/**
- * The last sequence signed for each account. This one is the PAGE's: it
- * lives as long as the page does and is per account. (The supervisor's
- * plugins, which sign every app's transactions, keep theirs in the
- * supervisor's storage; this is for a page that signs by itself.)
- */
-export type SequenceMemory = Map<string, number>;
-const pageMemory: SequenceMemory = new Map();
-
-/**
- * The header of a SEQUENCED transaction of `account`, the sender of its first action, with that many signatures,
- * for `head`; the memory is advanced. (The budget is stated first: a header that cannot be made uses no sequence.)
- */
-export const sequencedTapos = (head: SigningHead, account: string, signatures: number, memory: SequenceMemory = pageMemory): Tapos & { sequence: number } => {
-    const claimBudget = budgetFor(head, signatures);
-    const sequence = nextSequence(Number(head.headTime), memory.get(account));
-    memory.set(account, sequence);
-    return {
-        expiration: timeText(sequence),
-        flags: SEQUENCED_FLAG,
-        refBlockIndex: head.refBlockIndex,
-        claimBudget,
-        sequence,
-    };
-};
-
-/** The chain's last sequence of `account` was read (after a refusal): the next one signed is above it. */
-export const raiseSequence = (account: string, chainLast: number, memory: SequenceMemory = pageMemory): void => {
-    if (chainLast > (memory.get(account) ?? 0)) memory.set(account, chainLast);
-};
-
-/**
- * Whether the node's words say that a sequenced transaction's sequence is
- * not above its account's last: this one or another of the account was
- * applied. A signer does NOT sign again on this alone: it first makes sure
- * its own transaction was not applied.
- */
-export const isSequenceRefusal = (text: string): boolean =>
-    text.includes("is not above the last of ") ||
-    text.includes("or another of its account with the same sequence, was applied") ||
-    text.includes("A later transaction of this account was applied");
 
 /** What a person is told when a transaction of theirs lost its sequence to one signed on another device. */
 export const signedElsewhereText = (account: string): string => `Another transaction of ${account} was signed elsewhere a moment ago: try again.`;
