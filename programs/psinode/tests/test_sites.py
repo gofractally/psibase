@@ -1550,7 +1550,6 @@ class TestSites(unittest.TestCase):
 
         (status, text, default_policy, cache, etag) = served('/app.js', 'foo')
         self.assertEqual((status, text, cache), (200, 'foo script', 'no-cache'))
-        # A site that sets no policy may be framed by itself and by the dock
         self.assertIn(";frame-ancestors 'self' home.%s;" % a.hostname, default_policy)
         self.assertNotIn('{{', default_policy)
         (_, _, _, _, bar_etag) = served('/app.js', 'bar')

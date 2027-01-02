@@ -225,7 +225,6 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
     );
     let sent = header(&get(&chain, "alice", "/"), "Content-Security-Policy");
     assert_eq!(sent, default.replace("{{root}}", HOST));
-    // A site that sets no policy may be framed by itself and by the dock.
     assert!(
         sent.contains(";frame-ancestors 'self' home.psibase.io;") && !sent.contains("{{"),
         "{sent}"
