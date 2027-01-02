@@ -592,7 +592,6 @@ class TestFetch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as dir:
             make_package_repository(dir, [apps])
             a.install(['WhoAsks'], sources=[dir])
-        a.push_action(HOST, 'http', 'setOwnAddress', {'ownAddress': True})
         a.wait(new_block())
         token = Transact(a).login('alice')
         if through_proxy:

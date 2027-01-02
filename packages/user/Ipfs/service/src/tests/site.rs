@@ -1414,8 +1414,7 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
 
 /// THE ENTERING PAGE, WITH THE VAULT'S PAGES IN FILES (the http service,
 /// `vaultTakesEntries`; the review's finding 1). A signed-out visitor
-/// loading the page of an app that offers one at its own address
-/// (`setOwnAddress`) is sent to the entering page on that app's own
+/// loading an app's page is sent to the entering page on that app's own
 /// host if the vault has one (`/enter.html`), and to the supervisor's
 /// sign-in page if it has none. The http service used to look for it in
 /// `sites` alone: with the vault's site kept in its `site` folder, every
@@ -1432,10 +1431,6 @@ fn a_signed_out_page_load_is_sent_to_the_entering_page_when_the_vaults_pages_are
     // (The package Vault is not in this chain: the account is made here, with no row in `sites`.)
     let _ = chain.new_account(vault);
     publish(&chain, alice, "/site", &[("index.html", b"<p>hi</p>")]);
-    http_server::Wrapper::push_from(&chain, alice)
-        .setOwnAddress(true)
-        .get()?;
-    chain.finish_block();
     // Only a test node's own connection may say so: its vault is unlocked as a test node's is.
     chain.unlock_vault();
     let reply = chain.http(&HttpRequest {

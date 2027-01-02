@@ -226,7 +226,9 @@ namespace SystemService
 
       /// Constructs a URL for a sibling subdomain under the same root host.
       /// If `keepTarget` is true, the original path and query are preserved;
-      /// otherwise the URL points to the subdomain root.
+      /// otherwise the URL points to the subdomain root. The URL has the
+      /// port of the request's `Host` header where that is a number; any
+      /// other text after the host's last colon is left out.
       std::string getSiblingUrl(const psibase::HttpRequest& req,
                                 std::optional<std::int32_t> socket,
                                 psibase::AccountNumber      destination,
@@ -273,23 +275,26 @@ namespace SystemService
       ///
       /// This is the network's choice, not an app's: only this service may
       /// set it (a boot package does, as this service). It moves the bare
-      /// name, and with it the place a browser tab is sent to from an
-      /// app's own address (`setOwnAddress`): the front page app is where
-      /// such a tab goes, and its own host is never sent on. Unlike a
-      /// redirect an app sets on its own subdomain, it leaves every app's
-      /// own host answering for that app.
+      /// name and nothing else: unlike a redirect an app sets on its own
+      /// subdomain, it leaves every app's own host serving that app. One
+      /// thing more is true of the front page app: a browser tab at its
+      /// own address is not sent into the dock (`setOwnAddress`).
       void setFrontPage(psibase::AccountNumber app);
 
       /// Says whether the sender's subdomain offers a page at its own
       /// address (gofractally/psibase#2892). By default it does not: a
       /// browser tab that opens an address of the subdomain is sent to
-      /// the same place inside the front page app,
-      /// `<front page app>.<root>/@<app>/<path>` (303), which shows the
-      /// app's page in a frame. The subdomain of an app that says it
-      /// does is served to a tab as it is to a frame. A client that does
-      /// not say it loads a tab's document (`Sec-Fetch-Dest: document`)
-      /// is served at the app's own address either way. The whole rule:
+      /// the same place inside the dock, `home.<root>/@<app>/<path>`
+      /// (303), which shows the app's page in a frame. The subdomain of
+      /// an app that says it does is served to a tab as it is to a frame.
+      /// A client that does not say it loads a tab's document
+      /// (`Sec-Fetch-Dest: document`) is served at the app's own address
+      /// either way. The whole rule:
       /// [HTTP requests](../specifications/app-architecture/http-requests.md#own-address-redirect).
+      ///
+      /// The dock says it of itself, and nothing is sent to it until it
+      /// has: on a network where `home` has not said that it has a page
+      /// at its own address, every app's address is served to a tab.
       ///
       /// An app says it for itself, in a row of its own: whether the app
       /// is public (`setPublic`) is another question. A sub-account,

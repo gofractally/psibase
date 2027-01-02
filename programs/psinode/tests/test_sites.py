@@ -316,7 +316,6 @@ class TestSites(unittest.TestCase):
         with tempfile.TemporaryDirectory() as dir:
             make_package_repository(dir, [apps])
             a.install(['Apps'], sources=[dir])
-        a.push_action('foo', 'http', 'setOwnAddress', {'ownAddress': True})
         a.wait(new_block())
         origin = lambda service: 'https://%s.%s' % (service, a.hostname)
         transact = Transact(a)
@@ -483,7 +482,6 @@ class TestSites(unittest.TestCase):
         with tempfile.TemporaryDirectory() as dir:
             make_package_repository(dir, [apps])
             a.install(['Apps'], sources=[dir])
-        a.push_action('foo', 'http', 'setOwnAddress', {'ownAddress': True})
         a.wait(new_block())
         # (The test's own waiting for a block asks a query without a session,
         # so the gate is open while the chain is being set up.)

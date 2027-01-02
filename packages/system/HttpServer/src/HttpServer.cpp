@@ -707,15 +707,18 @@ namespace SystemService
          return front ? front->app : HttpServer::frontPageDefault;
       }
 
-      // Mirrored by `keepsOwnAddress` of packages/user/Home/ui/src/desk.ts, which names the
-      // same hosts but for an app that declared: keep the two in step.
+      constexpr auto dockService = AccountNumber{http_detail::dockHost};
+
+      // Mirrored by `keepsOwnAddress` of packages/user/Home/ui/src/desk.ts: keep the two in step.
       bool keepsOwnAddress(AccountNumber app, std::string_view label)
       {
-         return app == supervisorService || app == vaultService || label.starts_with("x-") ||
-                app == frontPageApp() || declaredOwnAddress(app);
+         return app == dockService || app == supervisorService || app == vaultService ||
+                label.starts_with("x-");
       }
 
-      bool opensInFrontPage(AccountNumber app, std::string_view root, const HttpRequest& req)
+      bool answerVariesByDestination(AccountNumber      app,
+                                     std::string_view   root,
+                                     const HttpRequest& req)
       {
          std::string_view target{req.target};
          if (req.method != "GET" || target.starts_with(HttpServer::commonApiPrefix) ||
@@ -747,6 +750,13 @@ namespace SystemService
                 (port.size() > 1 && port.size() <= 6 &&
                  std::ranges::all_of(port.substr(1),
                                      [](unsigned char c) { return c >= '0' && c <= '9'; }));
+      }
+
+      bool opensInDock(AccountNumber app, const HttpRequest& req)
+      {
+         return isTabDocument(req) && isLocalTarget(req.target) && hostPortIsNumber(req) &&
+                declaredOwnAddress(dockService) && !declaredOwnAddress(app) &&
+                app != frontPageApp();
       }
 
       void variesByDestination(std::vector<HttpHeader>& headers)
@@ -1408,28 +1418,19 @@ namespace SystemService
          }
       }
 
-      const bool opensInFront = opensInFrontPage(*service_opt, root, req);
+      const bool variesByDest = answerVariesByDestination(*service_opt, root, req);
       auto       answer       = [&](AccountNumber           replier,
                                     HttpReply&&             reply,
                                     Via                     route = Via::direct,
                                     std::vector<HttpHeader> own   = {})
       {
-         if (opensInFront)
+         if (variesByDest)
             variesByDestination(reply.headers);
          sendReplyImpl(replier, sock, std::move(reply), route, std::move(own));
       };
-      if (opensInFront && isTabDocument(req) && hostPortIsNumber(req))
+      if (variesByDest && opensInDock(*service_opt, req))
       {
-         if (!isLocalTarget(req.target))
-         {
-            auto refusal = plainRefusal(
-                HttpStatus::badRequest,
-                "This address cannot be opened: its path is malformed or longer than 2048 characters");
-            refusal.headers.push_back({"Cache-Control", "no-store"});
-            answer(HttpServer::service, std::move(refusal));
-            return;
-         }
-         auto loc = getSiblingUrl(req, std::optional{sock}, frontPageApp(), false);
+         auto loc = getSiblingUrl(req, std::optional{sock}, dockService, false);
          loc.pop_back();
          loc += "/@" + registeredName(*service_opt) + req.target;
          auto hdrs = allowCors();
@@ -1948,7 +1949,8 @@ namespace SystemService
 
       std::string url = scheme + siblingUrlHost;
 
-      url.append(hostHeaderPortSuffix(req));
+      if (hostPortIsNumber(req))
+         url.append(hostHeaderPortSuffix(req));
 
       url += (keepTarget ? req.target : "/");
 
