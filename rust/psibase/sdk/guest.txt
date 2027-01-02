@@ -151,6 +151,7 @@ crate rust/psibase_macros
 crate rust/psibase_names
 crate rust/psibase_code
 crate rust/psibase_checker_list
+crate rust/psibase_provable
 
 # --- named by the library, with no file of its own in the digest
 #     psio: the digest names the commit cmake/PsibaseDependencies.cmake

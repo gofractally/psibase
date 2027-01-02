@@ -33,3 +33,10 @@ e6767f644a1b0863f198057af5125b52c2e219f3 none, comments only in rust/psibase/src
 c352989b41f2ccab20768f223ccc433b8267da69 none, the test of Consensus::listed in rust/psibase/src/block.rs with the function declared and not built: the library's lookup of listed code, which nothing calls, so no node's verdict changes
 d786b43d472c657170f698ab4ed68d12901f9d2f none, Consensus::listed in rust/psibase/src/block.rs, the library's lookup of listed code, with no caller yet: no node's verdict changes
 05cfb9b3ff7d18120bff190afe55dee7db1d34b8 none, node-local: what the host call setMaxCpuTime does in the trial run of a pushed transaction on a worker of the run queue (it moves the worker's time budget); no thread that produces or applies a block has such a budget, a trial writes nothing and its result is in no block (gofractally/psibase#3445)
+# The provable state (doc/consensus/provable-state.md): the node program written in C++ is paused.
+337f0d4d056e628556d70910cbf0b66e0a4a7903 none, the hash rules as a Rust library that no node uses yet
+7629f9cf6a7b79adca9b20fd19572810e014cb84 none, the same library before a node uses it
+a8a26b393925beccff57c872c527dd99f80d1d2a none, the same library before a node uses it
+00ba1479cadbb08083a1671c0b1fd6761e2d13cc none, a hard fork of the Rust node program; what the node program written in C++ owes is in doc/consensus/cpp-follows.md
+f34bf8d1e1eb1fc011611f414ad887938cee45d8 none, it is itself the twin of 00ba1479ca in the library that C++ services are built with
+25cc488feeeca2e0fd9bbbd5ea334539e096be95 none, a part of the library for the merkle service; no node program uses it
