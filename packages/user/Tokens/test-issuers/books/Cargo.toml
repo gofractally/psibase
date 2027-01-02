@@ -11,6 +11,9 @@ publish = false
 # (`/token/<number>/terms`). Its own text for them is the site's file.
 server = "bk-issuer"
 data = [{ src = "site", dst = "/" }]
+postinstall = [
+    { sender = "bk-issuer", service = "http", method = "setOwnAddress", data = { ownAddress = true } },
+]
 
 [dependencies]
 tokens-terms = { path = "../../terms", version = "0.29.0" }
