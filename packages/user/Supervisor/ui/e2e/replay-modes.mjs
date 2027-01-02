@@ -35,10 +35,47 @@
 // the shared library's reader from its BUILT entry (dist/tapos.js: plain
 // node loads no source that takes the format library). From elsewhere:
 // COMMON_LIB_SRC = the library's src/ (ends in a slash; dist/ beside it).
+// TOKENS_E2E and COMMON_LIB_SRC are the bases of imports: each is a file:
+// URL that ends in a slash. In this tree the Tokens suite's files are not
+// beside this file: TOKENS_E2E names packages/user/Tokens/ui/e2e/ (where
+// names.mjs is, which chain-cli.mjs takes from beside itself).
+//
+// IT WRITES pictures into SHOTS; where SHOTS is not set, into the folder
+// signin-lib.mjs names: one fixed folder, which does NOT move with the
+// temporary directory (TMPDIR) and is left there. Into a new folder of
+// the temporary directory, which it leaves there, it writes the public
+// half of each key it makes. (chain-cli.mjs keeps a key file of its own
+// in the temporary directory for as long as the walk runs.)
+//
+// NETWORK_TOKEN_ID (chain-cli.mjs) is the number of the network's token,
+// which steps 1 to 5 send in the wallet: where it is not set the walk ends
+// before its first step. A chain booted from this tree's packages alone
+// has none: no package of the tree names a token as the network's.
+// STEP 7, after step 6, signs a visitor up with a passkey: on a chain
+// where sign-up is not open it fails. SIGNUP=0 leaves it out.
+//
+// ONLY=6 runs step 6 alone. Steps 0 to 5 and step 7 are
+// left out, with what only they use (the two accounts of the wallet's
+// steps and their two devices), and no token is asked for: step 6 makes
+// its own account and its own device and sends no token. (The account's
+// welcome is paid only where NETWORK_TOKEN_ID names a token: chain-cli.mjs
+// `fund`.) Green is then "1 passed, 0 failed". Step 6 needs a chain with
+// the sign-up service installed and the identity gate on:
+// client-host-chain.mjs beside this file makes one where it is run
+// without `--bare`. Any other value of ONLY ends the walk before
+// anything is loaded or started, with the status 2.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+// (ONLY, read before anything is loaded: signin-lib.mjs starts the browser
+// as it is loaded. Step 6 is the one step that can be asked for alone.)
+const alone = process.env.ONLY === "6";
+if (process.env.ONLY !== undefined && !alone) {
+    console.error(`replay-modes.mjs: ONLY is ${JSON.stringify(process.env.ONLY)}: the one step that runs alone is 6 (ONLY=6). Nothing was started.`);
+    process.exit(2);
+}
 
 process.env.APP ??= "tokens";
 const { S, SIGN_IN, T, accounts, app, browser, carryOn, check, person, port, readableName, record, root, sessionSub, shots, toFirstScreen } = await import("./signin-lib.mjs");
@@ -51,7 +88,7 @@ const { readSigningHead } = await import(new URL("../dist/tapos.js", commonLibSr
 const cli = findCli(port);
 if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
 const PSI = cli.networkToken();
-if (!PSI) throw new Error("this chain has no network token: the walk sends it");
+if (!PSI && !alone) throw new Error("this chain has no network token: the walk sends it");
 const APP = `${S}://${app}.${root}`;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "replay-modes-"));
 
@@ -65,6 +102,8 @@ const snap = async (p, name) => {
     return file;
 };
 const step = async (id, label, p, fn) => {
+    // (ONLY=6: every other step is left out, and is not counted.)
+    if (alone && id !== "6") return;
     try {
         const out = await fn(p?.page);
         results.push({ id, ok: true });
@@ -202,12 +241,14 @@ const transfer = async (p, to, amount, memo) => {
 const K = readableName("rs1"); // the account of the walk: on two devices
 const R = readableName("rr1"); // who is paid: the command line's
 const O = readableName("ro1"); // the account whose owner key signs (step 6)
-accounts({ K, R, O });
-const key = heldByKeyFile(K);
-cli.account(R);
+accounts(alone ? { O } : { K, R, O });
+// (ONLY=6: the accounts and the devices of steps 0 to 5 are not made.)
+if (alone) console.log("ONLY=6: step 6 alone; steps 0 to 5 and step 7 are left out, with their accounts and devices, and no token is asked for");
+const key = alone ? undefined : heldByKeyFile(K);
+if (!alone) cli.account(R);
 
-const a = await device("A");
-const b = await device("B");
+const a = alone ? undefined : await device("A");
+const b = alone ? undefined : await device("B");
 
 await step("0", "the node says its head as a signer needs it, as one packed record: the head's number and time, the block to name with its index and whole id, and the pair the budget for proofs is counted in", a, async () => {
     const r = await headAnswer(a);
