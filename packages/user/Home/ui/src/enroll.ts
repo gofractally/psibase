@@ -75,8 +75,11 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *                           makes no accounts or did not answer the sign-in page; the making failed; the tab came
  *                           back with no outcome; or the new passkey's session could not be made, where the passkey
  *                           and a vault that is not yet an account's are left in this browser.
- *   kept-apart              one sentence for its one end (Supervisor ui host/enroll.ts): nobody took the frame's
- *                           note, and the frame's storage has no mark of a page of its origin. Nothing was made.
+ *   kept-apart              one sentence for the one place it is said (Supervisor ui host/enroll.ts): nobody took the
+ *                           frame's note, and the frame's storage has no mark of a page of its origin. Nothing was
+ *                           made. NO ADVICE IS GIVEN: the frame cannot tell a browser that keeps a frame's storage
+ *                           apart from a sign-in page that never came to take the note, and asking again mends the
+ *                           second and not the first.
  */
 export const SAID = {
     refused: {
@@ -105,7 +108,7 @@ export const SAID = {
         "not-read": (name: string) => `${name} could not be checked with the network. No passkey was made. Try again.`,
         "no-secret": () => "This device made a passkey, but it can't produce the secret this network derives your keys from.",
         "not-made": (name: string) => `Setting up a passkey for ${name} was not completed.`,
-        "kept-apart": (name: string) => `${name} was not set up in this browser. Try another browser or another device.`,
+        "kept-apart": (name: string) => `${name} was not set up in this browser.`,
     } satisfies Record<Cause, (name: string) => string>,
 } as const;
 

@@ -428,7 +428,7 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
         ["not-read", "alice could not be checked with the network. No passkey was made. Try again."],
         ["no-secret", "This device made a passkey, but it can't produce the secret this network derives your keys from."],
         ["not-made", "Setting up a passkey for alice was not completed."],
-        ["kept-apart", "alice was not set up in this browser. Try another browser or another device."],
+        ["kept-apart", "alice was not set up in this browser."],
     ])("NO VAULT WAS MADE (`%s`): said ONCE, with that cause by its name and in its sentence, the name and the app's own value; the record goes with it, and the next asking is answered none with the frame not asked", async (cause, words) => {
         const d = await begun({ became: { is: "cancelled", cause } });
         const first = await d.says(ENROLLMENT);
