@@ -167,10 +167,10 @@ test("the dock sends one copy of the supplied bytes to Home through a private re
     assert.equal(sent.length, 1);
 });
 
-// A NEW ACCOUNT FOR A VISITOR, BEGUN BY THE HOST'S SIGN-UP APP (src/dock.ts `enroll`, `enrollment`, and a guest's
-// `submitSigned`): what the page posts to the dock, and what it makes of the dock's answer. THE DOCK IS PLAYED: it
-// answers on the port it was handed and closes it, as Home does. Who may ask, the bounds and the sentences are
-// Home's (Home ui src/enroll.ts, with its own cases): nothing of them is decided in this library.
+// A NEW ACCOUNT FOR A VISITOR, BEGUN BY THE HOST'S SIGN-UP APP (src/dock.ts `enroll`, `enrollment`, `activate`, and a
+// guest's `submitSigned`): what the page posts to the dock, and what it makes of the dock's answer. THE DOCK IS
+// PLAYED: it answers on the port it was handed and closes it, as Home does. Who may ask, the bounds and the sentences
+// are Home's (Home ui src/enroll.ts, with its own cases): nothing of them is decided in this library.
 const visitorInDock = (answer) => {
     const { framed } = inDockAt("/join.html", "");
     framed.w.top = framed.parent;
@@ -185,6 +185,8 @@ const visitorInDock = (answer) => {
     return sent;
 };
 const ASKS = { name: "alice", request: new Uint8Array(32), resume: "/join.html" };
+/** What the app asks to have sent as the new account's first transaction: its action, and 16 bytes of packed arguments made up here. */
+const SENDS = { request: new Uint8Array(32), method: "confirm", data: new Uint8Array(16).fill(0x5a) };
 /** What a rejected call was rejected with: the error's kind, its `why`, its sentence. */
 const rejection = (call) => call.then(() => ["resolved"], (e) => [e.name, e.why, e.message]);
 const UNREAD = ["Error", undefined, "Home's answer could not be read."];
@@ -210,7 +212,7 @@ test("while nobody is signed in a signed transaction IS posted, and Home's answe
     assert.deepEqual([taken.applied, sent.length, sent.map((s) => s.request.type)], [true, 5, Array(5).fill("submit-signed")]);
 });
 
-test("a page the dock does not frame at the top of its tab asks for no new account: at the top of a tab, under a frame that is not the top page, and under a parent that is not the dock, `enroll` and `enrollment` reject and nothing is posted", async () => {
+test("a page the dock does not frame at the top of its tab asks for no new account: at the top of a tab, under a frame that is not the top page, and under a parent that is not the dock, `enroll`, `enrollment` and `activate` reject and nothing is posted", async () => {
     const top = windowOf({ framed: false, ancestors: [] });
     top.w.top = top.w;
     const nested = inDockAt("/join.html", "").framed;
@@ -229,10 +231,38 @@ test("a page the dock does not frame at the top of its tab asks for no new accou
     for (const made of [top, nested, stranger]) {
         use(made);
         const before = made.posted.length;
-        got.push([await rejection(dock.enroll(ASKS)), await rejection(dock.enrollment()), made.posted.length - before]);
+        got.push([await rejection(dock.enroll(ASKS)), await rejection(dock.enrollment()), await rejection(dock.activate(SENDS)), made.posted.length - before]);
     }
     const NOT_IN_HOME = ["Error", undefined, "Open this app in Home."];
-    assert.deepEqual(got, Array(3).fill([NOT_IN_HOME, NOT_IN_HOME, 0]));
+    assert.deepEqual(got, Array(3).fill([NOT_IN_HOME, NOT_IN_HOME, NOT_IN_HOME, 0]));
+});
+
+test("`activate` posts ONE message to the dock's origin with ONE port, the action's name as it was given, and a COPY of the request value and of the arguments, each no larger than itself; the dock's refusal rejects with a `DockEnrollRefused`: its words as the message, its reason as `why`", async () => {
+    const sent = visitorInDock(() => ({ ok: false, why: "busy", words: "A new account is already being set up in this tab." }));
+    const [value, packed] = [Uint8Array.from({ length: 32 }, (_, i) => i + 1), Uint8Array.from({ length: 16 }, (_, i) => 0xa0 + i)];
+    // (Each as a part of a larger buffer: what is posted is the value alone, and the arguments alone.)
+    const request = new Uint8Array(64).subarray(8, 40);
+    request.set(value);
+    const data = new Uint8Array(64).subarray(4, 20);
+    data.set(packed);
+    const asked = rejection(dock.activate({ request, method: "confirm", data }));
+    request.fill(0);
+    data.fill(0);
+    assert.deepEqual(await asked, ["DockEnrollRefused", "busy", "A new account is already being set up in this tab."]);
+    assert.deepEqual(sent.map((s) => [s.request, s.to, s.transfer.length, s.request.request.buffer.byteLength, s.request.data.buffer.byteLength]), [[{ dock: 1, type: "activate", request: value, method: "confirm", data: packed }, DOCK, 1, 32, 16]]);
+});
+
+test("a refusal of `activate` for a reason the dock has for it alone is named by that reason, each with the dock's words; and an answer that is no refusal is not taken as one: `activate` never resolves", async () => {
+    const OWN = [
+        ["no-enrollment", "No new account was made for that request in this tab."],
+        ["bad-method", "That is not the name of an action."],
+        ["bad-data", "The action's arguments are at most 1024 bytes."],
+    ];
+    const answers = [...OWN.map(([why, words]) => ({ ok: false, why, words })), { ok: true }, { state: "sent" }, null];
+    visitorInDock(() => answers.shift());
+    const got = [];
+    for (let i = 0; i < 6; ++i) got.push(await rejection(dock.activate(SENDS)));
+    assert.deepEqual(got, [...OWN.map(([why, words]) => ["DockEnrollRefused", why, words]), UNREAD, UNREAD, UNREAD]);
 });
 
 test("`enroll` posts ONE message to the dock's origin with ONE port and a COPY of the request value, no larger than the value; the dock's refusal rejects with a `DockEnrollRefused`: its words as the message, its reason as `why`", async () => {
@@ -255,54 +285,60 @@ test("a refusal whose reason this library does not know keeps the dock's words a
     assert.deepEqual(got, [["DockEnrollRefused", "refused", "Not now."], ["DockEnrollRefused", "busy", "Home did not take this request."], ["DockEnrollRefused", "busy", "w".repeat(300)], UNREAD, UNREAD, UNREAD]);
 });
 
-test("`enrollment` asks the dock each time and resolves with the shapes it knows and nothing beside them, bytes as bytes: none; made and active with the new account's two public keys; cancelled with its cause and its words", async () => {
+test("`enrollment` asks the dock each time and resolves with the shapes it knows and nothing beside them, bytes as bytes: none; made, sent and active with the new account's two public keys; made with the words of a first transaction that was not applied; cancelled with its cause and its words", async () => {
     const [request, owner, active] = [Uint8Array.from({ length: 32 }, (_, i) => 255 - i), Uint8Array.of(1, 2, 3), Uint8Array.of(4, 5, 6)];
     const answers = [
         { state: "none", name: "alice" },
         { state: "made", name: "alice", request, owner, active, beside: "x" },
+        { state: "made", name: "alice", request, owner, active, words: "alice was not finished. The network said: no", beside: "x" },
+        { state: "sent", name: "alice", request, owner, active, words: "Words beside a state that has none." },
         { state: "active", name: "alice", request, owner, active },
         { state: "cancelled", name: "alice", request, cause: "taken", words: "alice is already taken. Choose another name.", owner },
     ];
     const sent = visitorInDock(() => answers.shift());
     const got = [];
-    for (let i = 0; i < 4; ++i) got.push(await dock.enrollment());
+    for (let i = 0; i < 6; ++i) got.push(await dock.enrollment());
     assert.deepEqual(got, [
         { state: "none" },
         { state: "made", name: "alice", request, owner, active },
+        { state: "made", name: "alice", request, owner, active, words: "alice was not finished. The network said: no" },
+        { state: "sent", name: "alice", request, owner, active },
         { state: "active", name: "alice", request, owner, active },
         { state: "cancelled", name: "alice", request, cause: "taken", words: "alice is already taken. Choose another name." },
     ]);
-    assert.deepEqual(sent.map((s) => [s.request, s.to, s.transfer.length]), Array(4).fill([{ dock: 1, type: "enrollment" }, DOCK, 1]));
+    assert.deepEqual(sent.map((s) => [s.request, s.to, s.transfer.length]), Array(6).fill([{ dock: 1, type: "enrollment" }, DOCK, 1]));
 });
 
-test("a cancelled round's cause is handed on where it is one of the six the dock names, each by its name; with any other (one this library does not know, a refusal's reason, one that is no text, none) the round is handed on as cancelled all the same, with the cause `not-made` and the dock's own words", async () => {
+test("a cancelled round's cause is handed on where it is one of the seven the dock names, each by its name; with any other (one this library does not know, a refusal's reason, one that is no text, none) the round is handed on as cancelled all the same, with the cause `not-made` and the dock's own words", async () => {
     const cancelled = { state: "cancelled", name: "alice", request: new Uint8Array(32), words: "No vault was made." };
-    const SIX = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart"];
-    const answers = [...SIX.map((cause) => ({ ...cancelled, cause })), { ...cancelled, cause: "a-later-cause", words: "A sentence for a later cause." }, { ...cancelled, cause: "busy" }, { ...cancelled, cause: 7 }, cancelled];
+    const SEVEN = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart", "other-keys"];
+    const answers = [...SEVEN.map((cause) => ({ ...cancelled, cause })), { ...cancelled, cause: "a-later-cause", words: "A sentence for a later cause." }, { ...cancelled, cause: "busy" }, { ...cancelled, cause: 7 }, cancelled];
     visitorInDock(() => answers.shift());
     const got = [];
-    for (let i = 0; i < 10; ++i) got.push(await dock.enrollment().then((said) => [said.state, said.cause, said.words], (e) => [e.name, e.why, e.message]));
+    for (let i = 0; i < 11; ++i) got.push(await dock.enrollment().then((said) => [said.state, said.cause, said.words], (e) => [e.name, e.why, e.message]));
     assert.deepEqual(got, [
-        ...SIX.map((cause) => ["cancelled", cause, "No vault was made."]),
+        ...SEVEN.map((cause) => ["cancelled", cause, "No vault was made."]),
         ["cancelled", "not-made", "A sentence for a later cause."],
         ...Array(3).fill(["cancelled", "not-made", "No vault was made."]),
     ]);
 });
 
-test("`enrollment` rejects an answer that is none of those shapes (a key as text, a key missing, a name or a request value that is not one, a state it does not know, cancelled with a cause and no words, nothing), and the dock's refusal as a `DockEnrollRefused`", async () => {
+test("`enrollment` rejects an answer that is none of those shapes (a key as text, a key missing, a name or a request value that is not one, a state it does not know, made with words that are no text, sent with a key as text, cancelled with a cause and no words, nothing), and the dock's refusal as a `DockEnrollRefused`", async () => {
     const made = { state: "made", name: "alice", request: new Uint8Array(32), owner: Uint8Array.of(1), active: Uint8Array.of(2) };
     const answers = [
         { ...made, owner: "01" },
         { ...made, active: undefined },
         { ...made, name: 7 },
         { ...made, request: "00".repeat(32) },
-        { ...made, state: "sent" },
+        { ...made, state: "gone" },
+        { ...made, words: 7 },
+        { ...made, state: "sent", owner: "01" },
         { state: "cancelled", name: "alice", request: new Uint8Array(32), cause: "taken" },
         null,
         { ok: false, why: "not-in-front", words: "This app is not the one in front." },
     ];
     visitorInDock(() => answers.shift());
     const got = [];
-    for (let i = 0; i < 8; ++i) got.push(await rejection(dock.enrollment()));
-    assert.deepEqual(got, [...Array(7).fill(UNREAD), ["DockEnrollRefused", "not-in-front", "This app is not the one in front."]]);
+    for (let i = 0; i < 10; ++i) got.push(await rejection(dock.enrollment()));
+    assert.deepEqual(got, [...Array(9).fill(UNREAD), ["DockEnrollRefused", "not-in-front", "This app is not the one in front."]]);
 });

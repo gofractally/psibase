@@ -137,16 +137,16 @@ export class DockRefused extends Error {
     }
 }
 
-const ENROLL_WHYS = ["not-sign-up-app", "no-sign-up-app", "signed-in", "not-in-front", "bad-name", "bad-request", "bad-resume", "busy", "not-read"] as const;
-/** Why the dock refused `dock.enroll` or `dock.enrollment`, as the dock names it. */
+const ENROLL_WHYS = ["not-sign-up-app", "no-sign-up-app", "signed-in", "not-in-front", "bad-name", "bad-request", "bad-resume", "busy", "not-read", "no-enrollment", "bad-method", "bad-data"] as const;
+/** Why the dock refused `dock.enroll`, `dock.enrollment` or `dock.activate`, as the dock names it. */
 export type DockEnrollWhy = (typeof ENROLL_WHYS)[number];
 const ENROLL_REFUSED = "Home did not take this request.";
 const ENROLL_UNREAD = "Home's answer could not be read.";
 
 /**
- * The dock refused `dock.enroll` or `dock.enrollment`. `message` is the dock's own sentence, for the person (this
- * library's general one where the dock gave none); `why` is the dock's name for the reason, or "refused" for a
- * reason this library does not know.
+ * The dock refused `dock.enroll`, `dock.enrollment` or `dock.activate`. `message` is the dock's own sentence, for the
+ * person (this library's general one where the dock gave none); `why` is the dock's name for the reason, or "refused"
+ * for a reason this library does not know.
  */
 export class DockEnrollRefused extends Error {
     readonly why: DockEnrollWhy | "refused";
@@ -157,25 +157,32 @@ export class DockEnrollRefused extends Error {
     }
 }
 
-const ENROLL_CAUSES = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart"] as const;
+const ENROLL_CAUSES = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart", "other-keys"] as const;
 /**
- * Why a round made no vault, as the dock names it (`DockEnrollment`'s `cause`). NOT A REFUSAL'S `why`: `not-read`
- * and `not-made` name refusals too (`DockEnrollWhy`; a refused `submitSigned`), and stand for other things there.
- * A CAUSE THIS LIBRARY DOES NOT KNOW REACHES THE APP AS `not-made`, with the dock's own words (`dock.enrollment`).
+ * Why a round is over with no account for the app, as the dock names it (`DockEnrollment`'s `cause`): no vault was
+ * made; or, `other-keys`, a vault was made and the chain holds a record of the name's keys that is not that vault's
+ * two, each the first of its kind. NOT A REFUSAL'S `why`: `not-read` and `not-made` name refusals too
+ * (`DockEnrollWhy`; a refused `submitSigned`), and stand for other things there. A CAUSE THIS LIBRARY DOES NOT KNOW
+ * REACHES THE APP AS `not-made`, with the dock's own words (`dock.enrollment`).
  */
 export type DockEnrollCause = (typeof ENROLL_CAUSES)[number];
 
 /**
  * WHAT BECAME OF A NEW ACCOUNT'S ROUND (`dock.enrollment`). `none`: no round of this app is open in this tab.
- * `made`: a passkey, a vault and the keys exist for `name`, and the chain's record of the name does not hold the
- * keys yet. `active`: it holds them. `cancelled`: no vault was made; `cause` names why, for the app, and `words`
- * say it, for the person; said once, and `none` after it. `request`: the bytes this app gave `dock.enroll`.
+ * `made`: a passkey, a vault and the keys exist for `name`, and no first transaction of the new account is under way
+ * (`dock.activate`): none was begun, or the one that was begun was not applied. WITH `words`: one was not applied,
+ * and `words` say so, for the person. The dock gives them with ONE answer (with a later one too only where the tab's
+ * store did not take the write that lets them go). `sent`: the first transaction was begun, and the chain's record
+ * of the name does not hold the two keys. `active`: it holds them. `cancelled`: the round is over; `cause` names why,
+ * for the app, and `words` say it, for the person; said once, and `none` after it. `request`: the bytes this app gave
+ * `dock.enroll`.
  * `owner`, `active`: the new account's two PUBLIC keys, each as the chain holds a key (`SubjectPublicKeyInfo`
  * bytes). No other key reaches the app.
  */
 export type DockEnrollment =
     | { state: "none" }
-    | { state: "made" | "active"; name: string; request: Uint8Array; owner: Uint8Array; active: Uint8Array }
+    | { state: "made"; name: string; request: Uint8Array; owner: Uint8Array; active: Uint8Array; words?: string }
+    | { state: "sent" | "active"; name: string; request: Uint8Array; owner: Uint8Array; active: Uint8Array }
     | { state: "cancelled"; name: string; request: Uint8Array; cause: DockEnrollCause; words: string };
 
 /** A round of the account's that an app's page cannot make inside a frame: the dock makes it, at the top. */
@@ -1290,10 +1297,10 @@ export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boo
 };
 
 /**
- * ONE QUESTION OF THE DOCK WITH A PORT OF ITS OWN FOR THE ONE ANSWER (`dock.enroll`, `dock.enrollment`): posted to the
- * dock's origin only, and only from a page the dock frames at the top of its tab. Resolves with what the dock
- * answered, as it came. NO CLOCK RUNS ON IT: a dock that answers nothing leaves the promise open for as long as
- * this page lives.
+ * ONE QUESTION OF THE DOCK WITH A PORT OF ITS OWN FOR THE ONE ANSWER (`dock.enroll`, `dock.enrollment`,
+ * `dock.activate`): posted to the dock's origin only, and only from a page the dock frames at the top of its tab.
+ * Resolves with what the dock answered, as it came. NO CLOCK RUNS ON IT: a dock that answers nothing leaves the
+ * promise open for as long as this page lives.
  */
 const askDock = async (message: object): Promise<unknown> => {
     const target = dockOrigin();
@@ -1354,6 +1361,21 @@ export const dock = {
         throw said?.ok === false ? new DockEnrollRefused(said.why, said.words) : Error(ENROLL_UNREAD);
     },
     /**
+     * FOR THE HOST'S SIGN-UP APP, WHILE NOBODY IS SIGNED IN, FOR THE ROUND `enroll` BEGAN IN THIS TAB AND A VAULT WAS
+     * MADE IN: the new account's first transaction is to be signed and sent, with ONE ACTION OF THIS APP'S OWN SERVICE
+     * in it. `method`: that action's name. `data`: its packed arguments, at most 1024 bytes. `request`: the bytes
+     * this app gave `enroll` for the round. (A copy of `request` and of `data` is posted.)
+     * WHERE THE DOCK BEGINS IT, IT ANSWERS NOTHING AND TAKES THE TAB to the network's sign-in page: the promise then
+     * never settles. While nobody is signed in, `enrollment` says what became of it (`sent`, `active`, `made` with
+     * words, `cancelled`). It only ever REJECTS: with a `DockEnrollRefused` where the dock refuses, and with an
+     * `Error` on a page the dock does not frame or for an answer that is no refusal.
+     */
+    async activate(asks: { request: Uint8Array; method: string; data: Uint8Array }): Promise<never> {
+        const copied = (bytes: unknown) => (bytes instanceof Uint8Array ? new Uint8Array(bytes) : bytes);
+        const said = (await askDock({ type: "activate", request: copied(asks.request), method: asks.method, data: copied(asks.data) })) as { ok?: unknown; why?: unknown; words?: unknown } | null;
+        throw said?.ok === false ? new DockEnrollRefused(said.why, said.words) : Error(ENROLL_UNREAD);
+    },
+    /**
      * WHAT BECAME OF THE ROUND `enroll` BEGAN IN THIS TAB (see `DockEnrollment`). The dock is asked each time:
      * nothing is kept here. Rejects with a `DockEnrollRefused` where the dock refuses, and with an `Error` on a
      * page the dock does not frame or for an answer that is none of those shapes (a state this library does not
@@ -1366,8 +1388,13 @@ export const dock = {
         if (said?.ok === false) throw new DockEnrollRefused(said.why, said.words);
         if (said?.state === "none") return { state: "none" };
         if (typeof said?.name === "string" && said.request instanceof Uint8Array) {
-            if ((said.state === "made" || said.state === "active") && said.owner instanceof Uint8Array && said.active instanceof Uint8Array)
-                return { state: said.state, name: said.name, request: said.request, owner: said.owner, active: said.active };
+            if (said.owner instanceof Uint8Array && said.active instanceof Uint8Array) {
+                const round = { name: said.name, request: said.request, owner: said.owner, active: said.active };
+                if (said.state === "sent" || said.state === "active") return { state: said.state, ...round };
+                // (`made`, and the words of a first transaction that was not applied where the dock gives any.)
+                if (said.state === "made" && said.words === undefined) return { state: "made", ...round };
+                if (said.state === "made" && typeof said.words === "string") return { state: "made", ...round, words: said.words };
+            }
             // (A cause this library does not know, or none: the round is cancelled all the same, and `not-made` is the
             // cause that stands for anything else. The dock's words say it to the person.)
             if (said.state === "cancelled" && typeof said.words === "string")

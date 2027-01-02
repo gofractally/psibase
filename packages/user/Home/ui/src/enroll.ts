@@ -1,5 +1,5 @@
 // A NEW ACCOUNT, BEGUN BY THE HOST'S SIGN-UP APP FOR A VISITOR: what that app's frame asks of the dock, and what the
-// dock answers. Three requests, each with one port for its one answer:
+// dock answers. Four requests, each with one port for its one answer:
 //
 //   enroll { name, request, resume }   A passkey, a vault and the keys are to be made for the new name. The dock keeps
 //                                      a record of the request in this tab, has its supervisor's frame leave a note
@@ -10,6 +10,17 @@
 //   enrollment                         What became of it: nothing (`none`); a vault was made, with the new account's
 //                                      two public keys (`made`; `active` once the chain's record of the name holds
 //                                      them); or no vault was made: the cause and its words (`cancelled`, said once).
+//                                      AFTER `activate` WAS TAKEN FOR THE ROUND (the chain's record of the name is
+//                                      read only then): `sent` while it does not hold the two keys; `made` again,
+//                                      with `words`, where the sign-in page says that the first transaction was not
+//                                      applied; `cancelled` where that page ended the round (`other-keys`).
+//   activate { request, method, data } The new account's FIRST TRANSACTION is to be signed and sent by the network's
+//                                      sign-in page, with one action of the asking app's own service in it: `method`,
+//                                      and `data`, its packed arguments (Supervisor ui sign-in/activation-tx.ts).
+//                                      `request`: the value the app gave `enroll` for the round. The dock marks the
+//                                      tab's record (`begun`), has its supervisor's frame leave a note for that
+//                                      page, and sends the tab there, to come back to the round's place.
+//                                      ANSWERED ONLY WHERE IT IS REFUSED: where it begins the tab leaves.
 //   submit-signed { signed }           The app's ONE signed transaction for the new account, sent through the
 //                                      supervisor's frame with nobody asked. Only for a visitor: a signed-in frame's
 //                                      goes on to the desk of that road as it came (proved-send.ts `proofDesk`).
@@ -31,15 +42,16 @@
 //
 // Nothing here touches the page: what it needs is handed in, so that it is tested without a browser.
 import { isAccountName } from "../../../../shared-ui/lib/account-form.ts";
+import { actionMethod } from "../../../Supervisor/ui/src/method-number";
 import type { HostFrame } from "./carry";
 import { address, isApp, isRoute } from "./desk";
 import { fromHex, toHex } from "./hex";
 import { type Keeper, withoutFragment } from "./kept-fragment";
-import { enrollAddress } from "./key-round";
+import { activateAddress, enrollAddress } from "./key-round";
 import { NOT_SENT, readProof } from "./proved-send";
 
-/** Why no vault was made for a round: the supervisor's frame's words for it (Supervisor ui enroll-note.ts, host/enroll.ts). */
-const CAUSES = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart"] as const;
+/** Why no vault was made for a round, or (`other-keys`) why one that made a vault was ended: the supervisor's frame's words for it (Supervisor ui enroll-note.ts, host/enroll.ts). */
+const CAUSES = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart", "other-keys"] as const;
 export type Cause = (typeof CAUSES)[number];
 const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cause);
 
@@ -48,7 +60,7 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *
  * `refused`: by the refusal's code. (`signed-in` names who is signed in. `bad-name` repeats the name only where it
  * can be shown as it was given: `shown`. `not-sent` is the one sentence of the road a signed transaction takes,
- * proved-send.ts.) `not-read` IS ONE CODE WITH THREE ROWS: the app is given `not-read` with each (`codeOf`), and the
+ * proved-send.ts.) `not-read` IS ONE CODE WITH FOUR ROWS: the app is given `not-read` with each (`codeOf`), and the
  * sentence of the row the desk names.
  *   not-read                the network has not said yet who is signed in; or the supervisor's frame, asked which
  *                           app the host names or asked to begin, gave nothing that is an answer (or, for the app,
@@ -62,6 +74,15 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *   not-read-not-saved      nothing was asked of the network: the tab's store did not keep the round's record, or
  *                           the supervisor's frame says that its note was not left. The tab has not left, so no
  *                           passkey was asked for.
+ *   not-read-not-kept       `activate`'s row of the same end: the tab's store did not keep the record's mark, or the
+ *                           supervisor's frame says that nothing stood against its note but the note's write, which
+ *                           failed. Nothing was asked of the network and the tab has not left. (A passkey was made
+ *                           for the round before: the row says nothing of one.)
+ * `no-enrollment`, `bad-method`, `bad-data` are `activate`'s own.
+ *   no-enrollment           the tab's record is none, another app's, one whose cause waits to be said, or one of
+ *                           another request value than the app hands in; or the supervisor's frame says that it
+ *                           leaves no note: it keeps no outcome that says a vault was made for the round's word, its
+ *                           name and the app.
  *
  * `cancelled`: by why the round made no vault, for the new name.
  *   taken                   in the dock's own words: the vault's page was told by the chain that the name is an
@@ -80,6 +101,10 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *                           made. NO ADVICE IS GIVEN: the frame cannot tell a browser that keeps a frame's storage
  *                           apart from a sign-in page that never came to take the note, and asking again mends the
  *                           second and not the first.
+ *   other-keys              the one cause of a round that DID make a vault: the sign-in page ended it at the new
+ *                           account's first transaction, because the chain holds a record of the name's keys that
+ *                           is not the passkey's two, each the first of its kind (Supervisor ui
+ *                           sign-in/activate-round.ts).
  */
 export const SAID = {
     refused: {
@@ -101,6 +126,10 @@ export const SAID = {
         "in-a-block": "The network already has this new account's request.",
         "not-sent": NOT_SENT,
         "no-answer": "The outcome is not known. The network may still have taken it.",
+        "not-read-not-kept": "This browser could not save what a new account needs.",
+        "no-enrollment": "No new account was made for that request in this tab.",
+        "bad-method": "That is not the name of an action.",
+        "bad-data": "The action's arguments are at most 1024 bytes.",
     },
     cancelled: {
         taken: (name: string) => `${name} is already taken. Choose another name.`,
@@ -109,25 +138,31 @@ export const SAID = {
         "no-secret": () => "This device made a passkey, but it can't produce the secret this network derives your keys from.",
         "not-made": (name: string) => `Setting up a passkey for ${name} was not completed.`,
         "kept-apart": (name: string) => `${name} was not set up in this browser.`,
+        "other-keys": (name: string) => `${name} is held by other keys and cannot be finished in this browser.`,
     } satisfies Record<Cause, (name: string) => string>,
 } as const;
 
-/** The codes `enroll` and `enrollment` are refused with, and those a visitor's `submit-signed` is. */
+/** The codes `enroll` and `enrollment` are refused with, those `activate` is, and those a visitor's `submit-signed` is. */
 export type EnrollWhy = "not-sign-up-app" | "no-sign-up-app" | "signed-in" | "not-in-front" | "bad-name" | "bad-request" | "bad-resume" | "busy" | "not-read";
+export type ActivateWhy = "not-sign-up-app" | "no-sign-up-app" | "signed-in" | "not-in-front" | "bad-request" | "bad-method" | "bad-data" | "busy" | "not-read" | "no-enrollment";
 export type SendWhy = "not-in-front" | "sign-in" | "not-read" | "not-made" | "bad-transaction" | "on-its-way" | "in-a-block" | "not-sent" | "no-answer";
-/** `not-read`'s two further rows of the table. A ROW'S NAME IS NO CODE: the app is given `not-read` with each of them. */
-type NotReadRow = "not-read-no-advice" | "not-read-not-saved";
+/** `not-read`'s three further rows of the table. A ROW'S NAME IS NO CODE: the app is given `not-read` with each of them. */
+type NotReadRow = "not-read-no-advice" | "not-read-not-saved" | "not-read-not-kept";
 /** The code the app is given with a row's sentence. */
-const codeOf = <Why extends string>(row: Why | NotReadRow): Why | "not-read" => (row === "not-read-no-advice" || row === "not-read-not-saved" ? "not-read" : row);
+const codeOf = <Why extends string>(row: Why | NotReadRow): Why | "not-read" => (row === "not-read-no-advice" || row === "not-read-not-saved" || row === "not-read-not-kept" ? "not-read" : row);
 
-export type Refused = { ok: false; why: EnrollWhy; words: string };
+export type Refused = { ok: false; why: EnrollWhy | ActivateWhy; words: string };
 /**
- * What `enrollment` is answered. `cause`: why no vault was made, for the app; `words`: its sentence, for the person.
- * A CAUSE IS NOT A REFUSAL'S `why`: `not-read` and `not-made` name refusals too, and stand for other things there.
+ * What `enrollment` is answered. `cause`: why no vault was made (or, `other-keys`, why a round that made one was
+ * ended), for the app; `words`: its sentence, for the person. A CAUSE IS NOT A REFUSAL'S `why`: `not-read` and
+ * `not-made` name refusals too, and stand for other things there. `made` WITH `words`: the new account's first
+ * transaction was begun and not applied, in the sign-in page's words for it; said with one answer (with a later one
+ * too only where the tab did not keep the write that lets them go: `enrollment`).
  */
 export type Enrollment =
     | { state: "none" }
-    | { state: "made" | "active"; name: string; request: Uint8Array; owner: Uint8Array; active: Uint8Array }
+    | { state: "made"; name: string; request: Uint8Array; owner: Uint8Array; active: Uint8Array; words?: string }
+    | { state: "sent" | "active"; name: string; request: Uint8Array; owner: Uint8Array; active: Uint8Array }
     | { state: "cancelled"; name: string; request: Uint8Array; cause: Cause; words: string };
 /** What a visitor's `submit-signed` is answered: the node's answer as the supervisor's frame gave it, or a refusal with its code. */
 export type Sent = { status: number; applied?: boolean; error?: string } | { status: 0; applied: false; why: SendWhy; error: string };
@@ -151,9 +186,13 @@ export const ROUND_KEY = "psibase-home-enroll";
  * record of the name holds the two keys as one was asked to be sent. It is not said to the app. `ended`: the
  * supervisor's frame said that the round made no vault and why, and the app was not told then (a signed transaction
  * was asked for, or the app was not in front as the frame's word came); the frame says that once, so the cause waits
- * here for the app's `enrollment`.
+ * here for the app's `enrollment`. `begun`: THE MARK that `activate` was taken for the round, written before the
+ * frame is asked to leave its note and before the tab leaves. While it stands the frame is asked what became of the
+ * round WITH it (`dock/enrollment`, `begun`), and only then reads the chain. It goes where the frame says that the
+ * first transaction was not applied (`made` with words), in the write that takes those words in; or with the record.
+ * `words`: those words, which the frame says once, waiting here for the app's `enrollment` as a cause does.
  */
-type Round = { app: string; name: string; request: string; resume: string; word: string; inBlock?: true; ended?: Cause };
+type Round = { app: string; name: string; request: string; resume: string; word: string; inBlock?: true; ended?: Cause; begun?: true; words?: string };
 
 const roundOf = (tab: Keeper): Round | undefined => {
     try {
@@ -162,7 +201,17 @@ const roundOf = (tab: Keeper): Round | undefined => {
         // (The value is read as the bytes it was: a text that is not such bytes is no record.)
         const request = fromHex(kept.request);
         if (request.length < REQUEST_MIN || request.length > REQUEST_MAX) return undefined;
-        return { app: kept.app, name: kept.name, request: kept.request, resume: kept.resume, word: kept.word, ...(kept.inBlock === true ? { inBlock: true } : {}), ...(isCause(kept.ended) ? { ended: kept.ended } : {}) };
+        return {
+            app: kept.app,
+            name: kept.name,
+            request: kept.request,
+            resume: kept.resume,
+            word: kept.word,
+            ...(kept.inBlock === true ? { inBlock: true } : {}),
+            ...(isCause(kept.ended) ? { ended: kept.ended } : {}),
+            ...(kept.begun === true ? { begun: true } : {}),
+            ...(typeof kept.words === "string" ? { words: kept.words } : {}),
+        };
     } catch {
         return undefined;
     }
@@ -190,8 +239,32 @@ const dropRound = (tab: Keeper): void => {
  * What became of a round, as the supervisor's frame says it. `not-read`: it could not be asked, or what it said is
  * none of the others. `none`: a frame's word that there is no such round. (The supervisor's frame has no such answer
  * of its own: Supervisor ui host/enroll.ts. The desk takes it where a frame gives it, and the record goes.)
+ * `made` with `words`: the new account's first transaction was not applied, and what that was said in. `sent`: it
+ * was begun, and the chain's record of the name does not hold the two keys.
  */
-type Became = { is: "none" } | { is: "not-read" } | { is: "cancelled"; cause: Cause } | { is: "made" | "active"; owner: Uint8Array; active: Uint8Array };
+type Became =
+    | { is: "none" }
+    | { is: "not-read" }
+    | { is: "cancelled"; cause: Cause }
+    | { is: "made"; owner: Uint8Array; active: Uint8Array; words?: string }
+    | { is: "sent" | "active"; owner: Uint8Array; active: Uint8Array };
+
+/** The most of an action's packed arguments that `activate` takes. */
+const DATA_MAX = 1024;
+/**
+ * Whether `method` names an action, BY THE RULE THE FIRST TRANSACTION'S SENDER NUMBERS ONE WITH (Supervisor ui
+ * method-number.ts `actionMethod`, over the format library's; sign-in/activation-tx.ts calls it for the app's
+ * action): what that sender would refuse after the tab has left is refused here, before it leaves.
+ */
+const isMethod = (method: unknown): method is string => {
+    if (typeof method !== "string") return false;
+    try {
+        actionMethod(method);
+        return true;
+    } catch {
+        return false;
+    }
+};
 
 /**
  * THE DESK, with what it needs handed in. `receive`: a message of an app's frame, which the page has matched to the
@@ -213,6 +286,8 @@ export const enrollDesk = (hands: {
     random(bytes: number): Uint8Array;
     /** The place to give the sign-in page for the way back to `there` of the dock: `there` without its fragment, the fragment kept in the tab for the way back (kept-fragment.ts `placeForRound`). */
     place(there: string): string;
+    /** The tab's address now: its path, its query and its fragment. */
+    here(): string;
     /** The tab is taken to `address`. */
     go(address: string): void;
     /** The signed bytes are handed to the supervisor's frame for `app` (proved-send.ts `forwardProof`, which says when `alive` is asked). NO PERSON IS NAMED WITH THEM HERE: there is none. */
@@ -220,7 +295,7 @@ export const enrollDesk = (hands: {
     /** This page is not loaded anew by itself while `signal` lives (worker-updates.ts `deferAutomaticReload`). */
     hold(signal: AbortSignal): void;
 }): { receive(event: MessageEvent, app: string, inFront: () => boolean): boolean; shown(): void } => {
-    /** An `enroll` was taken and the tab has not left yet. */
+    /** An `enroll` or an `activate` was taken and the tab has not left yet. */
     let leaving = false;
     /** This tab's signed transaction is on its way. */
     let sending = false;
@@ -242,7 +317,7 @@ export const enrollDesk = (hands: {
     };
 
     /**
-     * WHO MAY ASK (the head of this file), for the three requests alike. Undefined: this frame may. The supervisor's
+     * WHO MAY ASK (the head of this file), for the four requests alike. Undefined: this frame may. The supervisor's
      * frame is asked ONLY FOR A FRAME IN FRONT WITH NOBODY SIGNED IN (a visitor's dock makes that frame for the first
      * such asking); and since its answer is waited for, who is signed in and what is in front are looked at again.
      */
@@ -262,14 +337,23 @@ export const enrollDesk = (hands: {
     };
 
     /** A refusal, by its row of the table: the row's code and its sentence. */
-    const refused = (row: Exclude<EnrollWhy, "bad-name"> | NotReadRow): Refused => ({ ok: false, why: codeOf(row), words: row === "signed-in" ? SAID.refused[row](hands.who() ?? "") : SAID.refused[row] });
+    const refused = (row: Exclude<EnrollWhy | ActivateWhy, "bad-name"> | NotReadRow): Refused => ({ ok: false, why: codeOf(row), words: row === "signed-in" ? SAID.refused[row](hands.who() ?? "") : SAID.refused[row] });
     const unsent = (row: SendWhy | "not-read-no-advice"): Sent => ({ status: 0, applied: false, why: codeOf(row), error: SAID.refused[row] });
 
+    /**
+     * What became of `round`, asked of the supervisor's frame. THE RECORD'S MARK IS SAID WITH THE QUESTION (`begun`):
+     * the frame reads the chain's record of the name only for a round it is told was begun, and answers `sent` or
+     * `active` only then. A `made` whose `words` are there and are no text is no answer.
+     */
     const became = async (round: Round): Promise<Became> => {
-        const said = await ask({ type: "dock/enrollment", word: round.word, name: round.name });
+        const said = await ask({ type: "dock/enrollment", word: round.word, name: round.name, ...(round.begun ? { begun: true } : {}) });
         if (said?.is === "none") return { is: "none" };
         if (said?.is === "cancelled" && isCause(said.cause)) return { is: "cancelled", cause: said.cause };
-        if ((said?.is === "made" || said?.is === "active") && said.owner instanceof Uint8Array && said.active instanceof Uint8Array) return { is: said.is, owner: said.owner, active: said.active };
+        if (!(said?.owner instanceof Uint8Array) || !(said.active instanceof Uint8Array)) return { is: "not-read" };
+        const keys = { owner: said.owner, active: said.active };
+        if (said.is === "made" && said.words === undefined) return { is: "made", ...keys };
+        if (said.is === "made" && typeof said.words === "string") return { is: "made", ...keys, words: said.words };
+        if (said.is === "sent" || said.is === "active") return { is: said.is, ...keys };
         return { is: "not-read" };
     };
 
@@ -284,6 +368,21 @@ export const enrollDesk = (hands: {
         if (said.is !== "cancelled") return;
         const kept = roundOf(hands.tab);
         if (kept?.word === round.word) keepRound(hands.tab, { ...kept, ended: said.cause });
+    };
+
+    /**
+     * THE FRAME SAYS ONCE, TOO, IN WHAT WORDS THE FIRST TRANSACTION WAS NOT APPLIED (`made` with words: it takes them
+     * off its outcome as it answers). So they are kept with the round's record as the frame's word comes, as a cause
+     * is, AND THE RECORD'S MARK GOES IN THAT SAME WRITE: the round is as it was before `activate`, and the frame is
+     * asked about it without the mark from now on. Only on the record of this round. WHERE THE TAB DOES NOT KEEP THAT
+     * WRITE the mark stands and no words wait: the frame is asked with the mark again, and reads the chain.
+     */
+    const keepWords = (round: Round, said: Became): void => {
+        if (said.is !== "made" || said.words === undefined) return;
+        const kept = roundOf(hands.tab);
+        if (kept?.word !== round.word) return;
+        const { begun: _mark, ...rest } = kept;
+        keepRound(hands.tab, { ...rest, words: said.words });
     };
 
     const enroll = async (app: string, asked: { name?: unknown; request?: unknown; resume?: unknown }, inFront: () => boolean): Promise<Refused | undefined> => {
@@ -326,13 +425,71 @@ export const enrollDesk = (hands: {
         return undefined;
     };
 
+    /**
+     * `activate`: THE NEW ACCOUNT'S FIRST TRANSACTION IS BEGUN, only where ALL of this holds, looked at in this order;
+     * else refused in words, and the tab stays.
+     *   who may ask (`gate`);
+     *   `request` is bytes, 16 to 128; `method` names an action (`isMethod`); `data` is bytes, at most 1024;
+     *   no `enroll` and no `activate` taken here is still leaving, and none of this tab's signed transactions is on
+     *   its way (`busy`);
+     *   the tab's record is a round of this app for that very `request`, with no cause waiting to be said.
+     * THE SUPERVISOR'S FRAME BOUNDS NEITHER `method` NOR `data` (Supervisor ui host/enroll.ts `activateBegin` takes
+     * any text and any bytes, and this desk is its one asker): what is refused above is the bound.
+     * A ROUND WHOSE RECORD HAS THE MARK ALREADY IS TAKEN AGAIN: the sign-in page reads the chain's record of the name
+     * before it has anything signed, and has nothing signed where that record holds the two keys.
+     */
+    const activate = async (app: string, asked: { request?: unknown; method?: unknown; data?: unknown }, inFront: () => boolean): Promise<Refused | undefined> => {
+        const no = await gate(app, inFront);
+        if (no) return refused(no);
+        const { request, method, data } = asked;
+        if (!(request instanceof Uint8Array) || request.length < REQUEST_MIN || request.length > REQUEST_MAX) return refused("bad-request");
+        if (!isMethod(method)) return refused("bad-method");
+        if (!(data instanceof Uint8Array) || data.length > DATA_MAX) return refused("bad-data");
+        if (leaving || sending) return refused("busy");
+        const round = roundOf(hands.tab);
+        if (!round || round.app !== app || round.ended || round.request !== toHex(request)) return refused("no-enrollment");
+        leaving = true;
+        // THE MARK IS WRITTEN BEFORE THE FRAME IS ASKED AND BEFORE THE TAB LEAVES, AND READ BACK (a store may take
+        // nothing and say nothing): from the moment a note can be taken, what became of the round is asked with the
+        // mark. (Words of an earlier try that still wait here are of that try: they go with this write.)
+        const { words: _earlier, ...rest } = round;
+        keepRound(hands.tab, { ...rest, begun: true });
+        if (roundOf(hands.tab)?.begun !== true) {
+            leaving = false;
+            return refused("not-read-not-kept");
+        }
+        // THE PLACE TO COME BACK TO IS THE ROUND'S (`resume`, which the record keeps without a fragment). WHERE THE
+        // TAB IS AT THAT PLACE NOW, the fragment its address has now is kept for the way back, as at `enroll`
+        // (kept-fragment.ts): an app that keeps what it needs in its fragment finds it there again. Anywhere else
+        // the place is kept with none. THE FRAGMENT GOES TO THAT KEEPER ALONE: the frame's question and the sign-in
+        // page's address have the place without it.
+        const there = address(app, round.resume);
+        const here = hands.here();
+        const place = hands.place(withoutFragment(here).place === there ? here : there);
+        const began = await ask({ type: "dock/activate-begin", word: round.word, name: round.name, path: place, app, method, data });
+        const now = standing(inFront);
+        if (began?.ok !== true || now) {
+            // (THE TAB DOES NOT LEAVE: the record is put back as it was read, on the record of this round only. A mark
+            // that stood before stands.)
+            if (roundOf(hands.tab)?.word === round.word) keepRound(hands.tab, round);
+            leaving = false;
+            // (The frame's plain word that it left no note, `false`: with its word that the note's write alone
+            // failed, `unsaved`, the browser kept nothing; without it, the frame keeps no outcome that says a vault
+            // was made for this round and this app. Anything else is no answer to the begin.)
+            return refused(now ?? (began?.ok === false ? (began.unsaved === true ? "not-read-not-kept" : "no-enrollment") : "not-read"));
+        }
+        hands.go(activateAddress(hands.origin, place, round.word, round.name, app, method, data));
+        return undefined;
+    };
+
     const enrollment = async (app: string, inFront: () => boolean): Promise<Enrollment | Refused> => {
         const no = await gate(app, inFront);
         // (Somebody is signed in: no round is open for them here.)
         if (no === "signed-in") return { state: "none" };
         if (no) return refused(no);
         // (AN `enroll` TAKEN HERE HAS NOT LEFT YET: the frame is not asked what became of a round the sign-in page
-        // has not seen. It would find its note untaken, and take it back.)
+        // has not seen. It would find its note untaken, and take it back. The same answer while an `activate` taken
+        // here has not left.)
         if (leaving) return refused("busy");
         const round = roundOf(hands.tab);
         if (!round || round.app !== app) return { state: "none" };
@@ -345,12 +502,14 @@ export const enrollDesk = (hands: {
         if (round.ended) return cancelled(round.ended);
         const said = await became(round);
         keepEnded(round, said);
+        keepWords(round, said);
         const now = standing(inFront);
         if (now === "signed-in") return { state: "none" };
         if (now) return refused(now);
         if (leaving) return refused("busy");
         // (The record is another round's by now, or gone: nothing is said of this one, and nothing of the record is touched.)
-        if (roundOf(hands.tab)?.word !== round.word) return { state: "none" };
+        const kept = roundOf(hands.tab);
+        if (kept?.word !== round.word) return { state: "none" };
         if (said.is === "not-read") return refused("not-read-no-advice");
         if (said.is === "none") {
             // (The frame's word that there is no such round.)
@@ -358,8 +517,19 @@ export const enrollDesk = (hands: {
             return { state: "none" };
         }
         if (said.is === "cancelled") return cancelled(said.cause);
-        // (`active`: the chain's record of the name holds the two keys. Nothing else is done for it here: the state is said as often as it is asked.)
-        return { state: said.is, name: round.name, request, owner: said.owner, active: said.active };
+        const keys = { name: round.name, request, owner: said.owner, active: said.active };
+        // (`sent`, `active`: what the chain's record of the name says now. Nothing else is done for either here: the state is said as often as it is asked.)
+        if (said.is !== "made") return { state: said.is, ...keys };
+        // THE WORDS OF A FIRST TRANSACTION THAT WAS NOT APPLIED ARE SAID ONCE: those the frame says now, or those
+        // that waited with the record (the app was not told when the frame said them). They go from the record
+        // with the answer. (Where the tab did not keep them, the frame's are said from here all the same. WHERE THE
+        // TAB DOES NOT KEEP THE WRITE THAT LETS THEM GO, they wait with the record still, and are said with the next
+        // answer too.)
+        const words = said.words ?? kept.words;
+        if (words === undefined) return { state: "made", ...keys };
+        const { words: _said, ...rest } = kept;
+        keepRound(hands.tab, rest);
+        return { state: "made", ...keys, words };
     };
 
     /**
@@ -370,6 +540,9 @@ export const enrollDesk = (hands: {
      *   this tab holds that app's round, and a vault was made for it;
      *   the chain's record of the name does not hold the new account's two keys yet (where it does: `in-a-block`, as
      *   for one that was answered so: one was applied, and no further one goes);
+     *   no first transaction of the new account is begun and not yet said to have failed (`activate`; the record's
+     *   mark stands and the frame says `sent`: `not-made`. Where the frame says that it was not applied, `made` with
+     *   words, the mark goes, the words wait for the app's `enrollment`, and this one is looked at further);
      *   the bytes are ONE signed transaction, of at most 16,384 bytes, with exactly ONE action, whose service is the
      *   asking app's own account (sender, method, arguments, claim and proof are the app's);
      *   none of this tab's is on its way;
@@ -384,8 +557,10 @@ export const enrollDesk = (hands: {
         const round = leaving ? undefined : roundOf(hands.tab);
         if (!round || round.app !== app || round.ended) return unsent("not-made");
         const said = await became(round);
-        // (Why no vault was made is kept with the record, for the app's `enrollment`: `keepEnded`.)
+        // (Why no vault was made is kept with the record, for the app's `enrollment`: `keepEnded`. So are the words
+        // of a first transaction that was not applied: `keepWords`.)
         keepEnded(round, said);
+        keepWords(round, said);
         const now = standing(inFront);
         if (now) return of(now);
         const kept = leaving ? undefined : roundOf(hands.tab);
@@ -429,16 +604,17 @@ export const enrollDesk = (hands: {
 
     return {
         receive(event, app, inFront) {
-            const data = event.data as { dock?: unknown; type?: unknown; name?: unknown; request?: unknown; resume?: unknown; signed?: unknown } | null;
+            const data = event.data as { dock?: unknown; type?: unknown; name?: unknown; request?: unknown; resume?: unknown; signed?: unknown; method?: unknown; data?: unknown } | null;
             if (data?.dock !== 1 || event.ports.length !== 1) return false;
             const [port] = event.ports;
-            /** The one answer, on the one port. (`enroll`, where the round begins: none. The tab leaves.) */
+            /** The one answer, on the one port. (`enroll` and `activate`, where one begins: none. The tab leaves.) */
             const answer = (work: Promise<Refused | Enrollment | Sent | undefined>): true => {
                 void work.then((said) => (said === undefined ? undefined : port.postMessage(said))).finally(() => port.close());
                 return true;
             };
             if (data.type === "enroll") return answer(enroll(app, data, inFront));
             if (data.type === "enrollment") return answer(enrollment(app, inFront));
+            if (data.type === "activate") return answer(activate(app, data, inFront));
             // (NOT WHERE SOMEBODY IS SIGNED IN: that frame's message is not taken here. WHILE THE NETWORK HAS NOT SAID
             // WHO IS, nobody's transaction is sent, whoever they turn out to be: it is refused here as not read, with
             // that code, and the supervisor's frame is not asked.)

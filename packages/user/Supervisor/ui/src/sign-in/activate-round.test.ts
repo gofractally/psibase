@@ -6,6 +6,7 @@
 // the dock.
 import { describe, expect, it, vi } from "vitest";
 
+import { activateAddress } from "../../../../Home/ui/src/key-round";
 import { activationDigest } from "../activation-digest";
 import type { ActivationNote, EnrollOutcome } from "../enroll-note";
 import { type ActivateHands, type ActivateNamed, activateNamed, activateStep } from "./activate-round";
@@ -151,6 +152,15 @@ describe("the round an address names, and what it carries", () => {
 
     it("NO ARGUMENTS (`data=` with nothing after it) is a round too, with no bytes", () => {
         expect(named(WHOLE.replace(DATA_HEX, ""))).toEqual({ ...ROUND, data: new Uint8Array(0) });
+    });
+
+    it.each([
+        ["arguments of every byte value", Uint8Array.from({ length: 256 }, (_, i) => i)],
+        ["no arguments", new Uint8Array(0)],
+    ])("THE ADDRESS THE DOCK WRITES FOR A FIRST TRANSACTION (Home ui key-round.ts `activateAddress`) IS READ AS IT WAS WRITTEN, with %s: the round's word and name, the app, the action as it was given, and the arguments as their bytes", (_what, data) => {
+        const asked: ActivateNamed = { word: WORD, name: "alice", app: "shop", method: "Confirm_2", data };
+        const address = new URL(activateAddress("https://supervisor.net.example", PATH, asked.word, asked.name, asked.app, asked.method, asked.data));
+        expect(activateNamed(address.searchParams)).toEqual(asked);
     });
 
     it.each([

@@ -214,9 +214,10 @@ window.addEventListener("pageshow", (event) => {
 const hostFrame = oneHostFrame(originOf("supervisor", here));
 /**
  * A NEW ACCOUNT FOR A VISITOR (enroll.ts): what the host's sign-up app asks of the dock while nobody is signed in. A
- * round that makes the passkey, the vault and the keys for a new name; what became of it; and the app's one signed
- * transaction. What is handed in is the dock's own: who it shows, this tab's store, its one frame of the supervisor's
- * host, and the tab's way there and back. The rule is there, with its test.
+ * round that makes the passkey, the vault and the keys for a new name; what became of it; the beginning of the new
+ * account's first transaction; and the app's one signed transaction. What is handed in is the dock's own: who it
+ * shows, this tab's store, its one frame of the supervisor's host, and the tab's way there and back. The rule is
+ * there, with its test.
  */
 const enrolls = enrollDesk({
     who: () => knownWho(answered, who),
@@ -227,6 +228,8 @@ const enrolls = enrollDesk({
     random: (bytes) => crypto.getRandomValues(new Uint8Array(bytes)),
     // (The app's place as the dock's address has it: given without its fragment, which this tab keeps for the way back. kept-fragment.ts.)
     place: (there) => roundPlace(tabKeeper(), there, Date.now()),
+    // (The tab's address now, fragment and all: where the tab is at a round's place, the desk has that fragment kept for the way back from the first transaction.)
+    here: () => hereNow(),
     go: (address) => location.assign(address),
     send: forwardProof,
     hold: deferAutomaticReload,
