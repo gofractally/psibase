@@ -515,12 +515,13 @@ is with the owner; this is what is built until he says otherwise. Section 9.)
    other number is refused: `removing code states no size`. No row is written, so nothing is
    inflated or checked. (No bytes are not a stream: as CODE they are refused, which is the
    case "no bytes at all" of the vector file.)
-3. The sender is the account itself, or the account has consented to exactly this code,
-   type and version in this transaction with `authCode`, which names the hash of the
-   COMPRESSED bytes. A consent is given by the account itself or, for a numbered
-   sub-account, by its primary; it is used up by one `setCode`; and it cannot name the hash
-   of no code (`authCode names the hash of the code to be set`), so only the account itself
-   removes its code.
+3. The sender is the account's primary account (the account itself, unless it is a numbered
+   sub-account), or that primary has consented to exactly this code, type and version in
+   this transaction with `authCode`, which names the hash of the COMPRESSED bytes. A
+   sub-account's own send is not enough. A consent is given by a primary account alone, for
+   its own code or for that of one of its numbered sub-accounts; it is used up by one
+   `setCode`; and it cannot name the hash of no code (`authCode names the hash of the code
+   to be set`), so a `setCode` that removes an account's code is sent by its primary.
 4. Code that is stored already: the stated size is the stored one (above).
 
 Then: an account that already runs exactly this code under this type and version is left as

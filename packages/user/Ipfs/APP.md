@@ -403,9 +403,9 @@ carried, and served at its own path.
 
 ### How a code file becomes the hash that is authorised
 
-An account consents to its code by hash:
-`setcode.authCode(account, hash, 0, 0)`. **The hash is not the sha-256 of
-the file.** One function forms it,
+A primary account consents to its code, and to that of its sub-accounts,
+by hash: `setcode.authCode(account, hash, 0, 0)`. **The hash is not the
+sha-256 of the file.** One function forms it,
 `psibase::app_deploy::deployed_code_hash`:
 
 1. the file's bytes: the module as compiled;
@@ -1045,8 +1045,9 @@ that code.
    stated. If the account already runs that code, the file is skipped:
    nothing is set or billed, and no consent is needed. Otherwise
    `setcode.setCode(account, 0, 0, size, code)` is called, which uses the
-   consent the sender gave with `authCode` for exactly that code
-   (`psibase::app_deploy::deployed_code_hash` of the file), VM type 0 and
+   consent the sender's primary account gave with `authCode` for exactly
+   that code (for a primary sender that is the sender itself;
+   `psibase::app_deploy::deployed_code_hash` of the file), VM type 0 and
    version 0.
 3. With `site`: the folder itself becomes `/site` of the sender's files,
    as `setPath("/site", id)` does (nothing is copied: the same id under

@@ -82,9 +82,10 @@ namespace SystemService
    /// THE MERKLE EVENT OF A CHANGE OF CODE (gofractally/psibase#2482): its
    /// value, packed. Emitted by this service through the `merkle` service
    /// every time the code an account runs changes, whichever action changed
-   /// it (`setCode`, by the account or with its consent; `setCodeStaged`),
-   /// so nothing that sets code goes round it. Code that is set to what the
-   /// account already runs is no change and emits nothing.
+   /// it (`setCode`, by the account's primary account or with that primary's
+   /// consent; `setCodeStaged`), so nothing that sets code goes round it.
+   /// Code that is set to what the account already runs is no change and
+   /// emits nothing.
    ///
    /// The leaf is (emitter `setcode`, key, value): the key is the account,
    /// 8 bytes, little-endian (`codeSetKey`), so the latest event of an
@@ -145,12 +146,19 @@ namespace SystemService
 
       /// This action is called in order to upload compiled service code to the chain
       ///
-      /// Uploaded code is automatically uploaded to the account that calls the action.
+      /// THE CODE OF A SUB-ACCOUNT IS SET BY ITS PRIMARY ACCOUNT: the primary
+      /// sends, or it consented to exactly that code in the same transaction
+      /// (`authCode`). That is the rule chains run, in the service's Rust form,
+      /// the one that is built. This C++ form does not hold it yet: it still
+      /// takes a sub-account's own send and its own consent
+      /// (`TODO(cpp-catch-up)` in `SetCode.cpp`).
       ///
-      /// * `service`   - The account the code is for. Either the sender itself, or an
-      ///                 account that pre-authorised exactly this code, VM type and
-      ///                 version in this transaction (`authCode`); the authorisation
-      ///                 is used up.
+      /// * `service`   - The account the code is for. The sender is its primary
+      ///                 account (the account itself, unless it is a numbered
+      ///                 sub-account: `app` for `app+1`), or that primary
+      ///                 pre-authorised exactly this code, VM type and version in
+      ///                 this transaction (`authCode`); the authorisation is used
+      ///                 up. A sub-account's own send is not enough.
       /// * `vmType`    - Specifies the type of the WebAssembly VM. Currently must be equal to 0.
       /// * `vmVersion` - The execution policy version the code runs under until it is next
       ///                 deployed. 0 asks for the chain's default (see `defaultVmVersion`),
@@ -166,7 +174,7 @@ namespace SystemService
                    std::uint32_t          inflatedSize,
                    std::vector<char>      code);
 
-      /// An account's consent, for the rest of this transaction, to ONE `setCode`
+      /// A primary account's consent, for the rest of this transaction, to ONE `setCode`
       /// of `service` by any sender, with code whose SHA256 is `codeHash`, under
       /// exactly this `vmType` and `vmVersion` (gofractally/psibase#2482). The
       /// `setCode` that uses it removes it.
@@ -175,8 +183,9 @@ namespace SystemService
       /// default (`defaultVmVersion`), and so is 0 in `setCode`. A `setCode`
       /// under another type or version than the consent names is refused.
       ///
-      /// The sender must be `service` or, where `service` is a numbered
-      /// sub-account (`app+1`), its primary account (`app`).
+      /// The sender must be a primary account, and `service` the sender itself
+      /// or one of its numbered sub-accounts (`app` for `app+1`): a sub-account
+      /// consents to no code, not even its own.
       ///
       /// Nothing is stored: the consent is held in this service's memory, which
       /// lasts until the transaction ends and is never seen by another one. A
@@ -214,6 +223,10 @@ namespace SystemService
       void unstageCode(psibase::AccountNumber service, std::uint64_t id);
 
       /// Loads compiled service code that was previously uploaded by stageCode
+      ///
+      /// The sender is the account the code is for. A numbered sub-account
+      /// takes staged code only with its primary account's consent to exactly
+      /// that code (`authCode`) in the transaction, as for `setCode`.
       ///
       /// * `from`      - The account that staged the code
       /// * `id`        - The id that was passed to `stageCode`

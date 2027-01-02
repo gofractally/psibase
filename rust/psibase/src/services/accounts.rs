@@ -558,11 +558,11 @@ mod service {
     /// limit holds for it as for every transaction, and where a chain
     /// has a billing service, whether it is paid for is that service's
     /// to say (`setcode::removeAllCode` has the figures). (The code of
-    /// one name alone is removed by that name's own `setcode::setCode`
-    /// with no code. For a sub-account the owner makes that send by
-    /// `asOwner` of `transact::runAs`, which is refused for a
-    /// sub-account that has no row: the owner makes that one first,
-    /// `newAccount` through the entry.)
+    /// one name alone is removed by the account's own
+    /// `setcode::setCode` of that name with no code, which the owner
+    /// sends through the entry (`asOwner`): `setcode` takes the removal
+    /// of a sub-account's code from its primary account alone, whether
+    /// the sub-account was ever made or not.)
     ///
     /// In this order: it refuses a send that is not the owner's entry;
     /// then an account that runs code; then an account one of whose
