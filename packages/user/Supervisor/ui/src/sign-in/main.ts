@@ -56,6 +56,8 @@ import {
 } from "./handover-request";
 import { arrivedFrom } from "./arrived-from";
 import { nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt, takeRecorded, takeServed } from "./destination";
+import { keepOutcome, madeKept, takeNote } from "../enroll-note";
+import { enrollNamed, enrollStep } from "./enroll-round";
 import { sessionAccepted } from "./session-probe";
 import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
 import { logInLink, logInWords } from "./login-link";
@@ -2351,6 +2353,28 @@ const begin = async () => {
         // (`placing`: nothing to log in to again, the keys are placed on the way back in. `ordinary`: nothing of a key.)
         if (round.does === "says") noKey = round.account;
     }
+    // AN ENROLLMENT'S ROUND (enroll-round.ts): the dock sent the tab here to have a passkey and a vault made for a new
+    // name, or the tab is back from the vault's page with that. FROM HERE ON the round's step is all that runs for
+    // such an address, and it ends by sending the tab back to the dock: the step shows nothing of this page and signs
+    // nobody in. (What stands above has run by then, as for any address: an account that arrived on the vault's own
+    // page is taken up, the apps left elsewhere are, and the vault may be asked again to forget a key. And a load
+    // that left above never comes here: a round's last step, an address whose app is one of the node's own services,
+    // a hand-over that is resumed, `step=vault`, a key's round that sent the tab on.) Only in a tab of its own.
+    if (query.has("enroll") && window.top === window) {
+        const back = await takeReturn();
+        await forgetOtherNetwork();
+        return enrollStep(enrollNamed(query), back, {
+            going: { app: destination.app, path: destination.path },
+            note: () => takeNote(window.localStorage, Date.now()),
+            // (The app the note named goes with the tab's own record of the visit, and into no address.)
+            make: ({ name, word, app }) => makePasskey(name, { isNew: true, fresh: false }, { kind: "enroll", name, word, app }),
+            // (The new passkey's own session, as a sign-up's is made: `guestLogin`. It is the one thing this page
+            // hands the frame under the dock beside the outcome, which carries the new account's two public keys.)
+            session: async (unlocked) => saveGuestSession(await guestLogin(unlocked)),
+            keep: (outcome) => keepOutcome(window.localStorage, outcome),
+            home: async () => window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`),
+        });
+    }
     // Back from the vault's page, where a passkey was made or used: the
     // log-in goes on from here, and what it needs is started at once.
     if (query.has("pk_state") && query.has("pk")) warmForLogIn();
@@ -2448,7 +2472,10 @@ const begin = async () => {
         const intent = query.get("intent");
         const takingOver = step === "account" && (intent === "recover" || intent === "import");
         if (!device.accounts.length && !takingOver) {
-            clearGuestSession();
+            // (KEPT IN THIS BROWSER, and used for nothing of this page, while an enrollment's outcome says a vault
+            // was made for a new name: the frame under the dock reads the new account's record as that guest.
+            // ../enroll-note.ts `madeKept`. With the outcome gone it goes as any such session does.)
+            if (!madeKept(window.localStorage)) clearGuestSession();
             session = undefined;
         }
     }

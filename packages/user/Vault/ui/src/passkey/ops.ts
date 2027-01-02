@@ -67,7 +67,7 @@ import {
     listKey,
     listLocator,
     ownerSecret,
-    publicKeyHex,
+    publicKeyDer,
     signDigest,
     signText,
     vaultSecretOf,
@@ -123,20 +123,26 @@ const numberOf = (account: string): bigint => {
     return n;
 };
 
-/** The account's two public keys under what `kept` holds. */
-export const publicKeys = (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): { owner: KeySpec; active: KeySpec } => {
+/** The account's two public keys under what `kept` holds, each as the chain holds a key: its SubjectPublicKeyInfo bytes. */
+export const publicKeyBytes = (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): { owner: Uint8Array; active: Uint8Array } => {
     const n = numberOf(account);
     const owner = ownerSecret(kept.chainId, kept.root, n, ownerSeq);
     const active = activeSecret(kept.chainId, kept.root, n, ownerSeq, activeSeq);
     try {
-        return {
-            owner: { key: publicKeyHex(owner), seq: ownerSeq.toString() },
-            active: { key: publicKeyHex(active), seq: activeSeq.toString() },
-        };
+        return { owner: publicKeyDer(owner), active: publicKeyDer(active) };
     } finally {
         owner.fill(0);
         active.fill(0);
     }
+};
+
+/** The account's two public keys under what `kept` holds. */
+export const publicKeys = (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): { owner: KeySpec; active: KeySpec } => {
+    const { owner, active } = publicKeyBytes(kept, account, ownerSeq, activeSeq);
+    return {
+        owner: { key: bytesToHex(owner), seq: ownerSeq.toString() },
+        active: { key: bytesToHex(active), seq: activeSeq.toString() },
+    };
 };
 
 /**

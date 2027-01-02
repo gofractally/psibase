@@ -18,7 +18,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ASK_WAIT_MS, CARRIES, MESSAGE, NOT_CARRIED, NO_SIGNED_CALL, PROTOCOL, READY, REQUEST, carrier, startCarrier } from "./carry";
+import { ASK_WAIT_MS, CARRIES, MESSAGE, NOT_CARRIED, NO_SIGNED_CALL, PROTOCOL, READY, REQUEST, carrier, startCarrier, startHostFrame } from "./carry";
 import type { BackgroundAsked, BackgroundOver, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
 import { signedNotices } from "./signed-core";
 
@@ -234,7 +234,7 @@ describe("UNDER A SUPERVISOR THAT DOES NOT HAVE THE CALL YET: harmless", () => {
             listeners.length = 0;
             told.length = 0;
             frame.contentWindow.postMessage.mockClear();
-            const carry = startCarrier("https://supervisor.example", { parted: () => false, unpublished: () => undefined, tell: (_page, message) => void told.push(message as { payload: Record<string, unknown> }), who: () => "alice1", present: () => undefined, dismiss: () => undefined, serves: () => true, asks: () => true, device: () => undefined });
+            const carry = startCarrier(startHostFrame("https://supervisor.example"), { parted: () => false, unpublished: () => undefined, tell: (_page, message) => void told.push(message as { payload: Record<string, unknown> }), who: () => "alice1", present: () => undefined, dismiss: () => undefined, serves: () => true, asks: () => true, device: () => undefined });
             for (const hear of listeners) hear({ source: frame.contentWindow, origin: "https://supervisor.example", data: { type: READY, protocol: PROTOCOL, answers } });
             carry.from(3, "activity", { type: REQUEST, channel: "c1", action: "open" });
             carry.from(3, "activity", { type: REQUEST, channel: "c1", action: "signed", id: 5, as: "alice1" });
@@ -831,7 +831,7 @@ describe("WHAT THE FRAME'S HELLO DOES NOT NAME IS NOT SENT TO IT, and what it na
         const listeners: ((event: object) => void)[] = [];
         vi.stubGlobal("document", { createElement: () => frame, body: { append: () => undefined } });
         vi.stubGlobal("window", { addEventListener: (_type: string, hear: (event: object) => void) => void listeners.push(hear) });
-        const carry = startCarrier("https://supervisor.example", { parted: () => false, unpublished: () => undefined, tell: () => undefined, who: () => "alice1", present: () => undefined, dismiss: () => undefined, serves: () => true, asks: () => true, device: () => undefined });
+        const carry = startCarrier(startHostFrame("https://supervisor.example"), { parted: () => false, unpublished: () => undefined, tell: () => undefined, who: () => "alice1", present: () => undefined, dismiss: () => undefined, serves: () => true, asks: () => true, device: () => undefined });
         carry.backgroundList(() => undefined);
         carry.signedList(() => undefined);
         void carry.signedMissed();

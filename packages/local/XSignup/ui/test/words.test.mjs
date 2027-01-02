@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { api, beginErrorWords, createsAccounts, failedWords, hostLine, inviteErrorWords, noAccountsWords, providerErrorWords } from "../src/common.js";
+import { api, beginErrorWords, createsAccounts, failedWords, hostLine, noAccountsWords, providerErrorWords, whyClosedWords } from "../src/common.js";
 // The library's reader of the same answers, which these pages cannot import: held to the same words below.
 import { failedAnswer } from "../../../../user/CommonApi/common/packages/common-lib/src/refusal.ts";
 // The sign-in page's sentence where no account is made, which these pages cannot import either: held word for word below.
@@ -15,6 +15,10 @@ test("each way the provider can send the visitor back has its words; an unknown 
     assert.match(providerErrorWords("timeout"), /too long/);
     // The provider answered and said no: not a time-out, and not the visitor's doing.
     assert.equal(providerErrorWords("refused"), "The sign-in provider refused this request. The operator's provider settings may be wrong.");
+    assert.equal(providerErrorWords("used"), "This sign-up link was used already; start again here.");
+    assert.equal(providerErrorWords("closed"), "This host is not giving invitations right now.");
+    assert.equal(providerErrorWords("limit-identity"), "You have been given as many invitations as one sign-in gets for now. Come back later.");
+    assert.equal(providerErrorWords("limit-all"), "This host has given out all the invitations it gives for now. Come back later.");
     for (const other of ["", "something-new", "<b>x</b>", undefined, "constructor", "toString"]) assert.equal(providerErrorWords(other), "That sign-in did not complete. Try again.");
 });
 
@@ -26,20 +30,6 @@ test("a sign-up that could not be begun: closed, an unknown provider, and anythi
     assert.match(beginErrorWords(404, "x", "n"), /no longer offered/);
     assert.equal(beginErrorWords(500, "The service's own words", "n"), "The service's own words");
     assert.equal(beginErrorWords(500, undefined, "n"), "Something went wrong. Try again.");
-});
-
-test("an invitation that was not made: the service's words for what it knows, a plain line otherwise", () => {
-    // A limit the operator set, an identity that has its account, a network that was slow: the service's own words.
-    for (const code of ["limit-day", "limit-total", "limit-identity", "has-account", "not-confirmed", "closed", "not-verified"])
-        assert.equal(inviteErrorWords(code, "The service's own words.", "n"), "The service's own words.");
-    assert.equal(inviteErrorWords("other-browser", "x", "n"), providerErrorWords("other-browser"));
-    assert.equal(inviteErrorWords("ticket-expired", "x", "n"), "This sign-up ran out of time. Start again.");
-    assert.equal(inviteErrorWords("ticket-unknown", "x", "n"), "This sign-up ran out of time. Start again.");
-    // The network could not be reached: said as it is.
-    assert.equal(inviteErrorWords(undefined, "Could not reach the network. Try again.", "n"), "Could not reach the network. Try again.");
-    // A code nobody listed, words with no code, no words: one plain line that names the network.
-    for (const [code, said] of [["something-new", "<b>x</b>"], [undefined, "abort: internal"], ["limit-day", ""], ["constructor", "x"]])
-        assert.equal(inviteErrorWords(code, said, "net.example"), "net.example could not make your invitation. Try again.");
 });
 
 // A REQUEST THAT FAILED. A run of the service that aborts is answered by the
@@ -84,7 +74,7 @@ test("the service's own errors are read as before: its words, its code and its s
     assert.deepEqual(await asked(404, "not found"), { message: "Something went wrong. Try again.", status: 404, code: undefined });
     // The refusal's form under another status is not a refusal.
     assert.equal((await asked(400, ABORT)).message, "Something went wrong. Try again.");
-    // What the pages then show for it (how.js, name.js) is theirs: the status decides before the words.
+    // What the page then shows for it (how.js) is its own: the status decides before the words.
     assert.equal(beginErrorWords(403, "This sign-up was started in another browser.", "net.example"), "To get an account on net.example, ask its administrator.");
     assert.equal(beginErrorWords(500, (await asked(500, ABORT)).message, "n"), "the ticket is not known here");
     // An answer that is fine is the JSON it holds; one that is not JSON is nothing.
@@ -98,10 +88,10 @@ test("the words are the library's reader's words for a refusal", () => {
 
 test("the page offers an account only where the host says it is inviting and has a way to offer", () => {
     const way = { name: "dev", label: "Development sign-in" };
-    assert.equal(createsAccounts({ open: true, providers: [way], inviter: "signup", gift: "100" }), true);
+    assert.equal(createsAccounts({ open: true, providers: [way], inviter: "signup" }), true);
     // What a node says whose operator has not opened sign-up there (a node that joined a network).
     // (The fault: "Create an account" offered by a host that cannot make one.)
-    assert.equal(createsAccounts({ open: false, providers: [], inviter: "signup", gift: "100" }), false);
+    assert.equal(createsAccounts({ open: false, providers: [], inviter: "signup" }), false);
     // Inviting, with no way set up; ways listed by a host that is not inviting; and what is not an answer
     assert.equal(createsAccounts({ open: true, providers: [] }), false);
     assert.equal(createsAccounts({ open: false, providers: [way] }), false);
@@ -120,6 +110,14 @@ test("where no account is created the page says so in its heading, and under it 
     assert.doesNotMatch(`${words.title} ${words.lede}`, /invit/i);
     // (The fault: the words of a host that does create them.)
     assert.doesNotMatch(`${words.title} ${words.lede}`, /Create an account/);
+});
+
+test("where the host says why it makes no account now, the page has that sentence; where it says none, nothing", () => {
+    const why = "Sign-up by invitation is closed: this host has no campaign set to issue invitations for.";
+    assert.equal(whyClosedWords({ open: false, providers: [], why }), why);
+    assert.equal(whyClosedWords({ open: false, why: `  ${why}\n` }), why);
+    for (const none of [undefined, null, "closed", {}, { why: "" }, { why: "   " }, { why: 7 }, { why: null }, { why: ["x"] }, { why: "x".repeat(301) }])
+        assert.equal(whyClosedWords(none), undefined, JSON.stringify(none));
 });
 
 test("the line under the heading names the network's host, not this service's own address", () => {

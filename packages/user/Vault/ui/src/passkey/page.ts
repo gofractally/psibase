@@ -57,7 +57,10 @@
 // page with `pk=<handle>`: the name under which what the passkey unlocked
 // is kept here (held.ts). It means nothing to anyone but this origin, and
 // only Supervisor's own page can ask anything with it. A failure goes back
-// as `pk_error`.
+// as `pk_error`; where a NEW account's passkey was refused for its name,
+// one word beside it says why (`pk_cause`: `taken`, the name is an
+// account's; `not-read`, the chain did not say; `held`, this browser holds
+// the name already).
 import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { rootHost } from "../session";
 import { here } from "../place";
@@ -83,8 +86,9 @@ import { type Channel, inviteAddress, inviteOrigin, openChannel, readOutcome } f
 import { askCheckers, askHead, cannotSignHere, headReader, noNewPasskey } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
+import { askName } from "./name-asked";
 import { namedPasskey } from "./named-passkey";
-import { activeKeyOf, beginUnlock, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys, unlockBegins } from "./ops";
+import { activeKeyOf, beginUnlock, holdAndDescribe, keepActiveKey, openVaultWith, publicKeyBytes, publicKeys, unlockBegins } from "./ops";
 import { ownLoginText } from "./own-login";
 import {
     Cancelled,
@@ -471,12 +475,22 @@ const create = async () => {
     // cannot, no passkey and no vault is made, and the sign-in page says why, by the code. A check only.
     const stop = await noNewPasskey(isNew, askCheckers);
     if (stop) return leave(stop);
+    // NOR FOR A NAME THAT IS ALREADY AN ACCOUNT'S (name-asked.ts): a passkey made for a name takes the place of the
+    // one a passkey manager keeps for that name, so THE CHAIN IS ASKED BEFORE THE DEVICE IS. Only its plain "no such
+    // account" goes on. "It is an account's", and an answer that is neither (a read that failed is never "no
+    // account"), end the visit here: no passkey and no vault is made, and the visitor goes back with the failure mark,
+    // why (`pk_cause`) and this page's words. A passkey to take an existing account over (no `new`) asks nothing.
+    if (isNew) {
+        screen("One moment", `Asking the network about ${account}.`, true);
+        const name = await askName(account);
+        if (name === "taken") return leave({ pk_error: "failed", pk_cause: "taken", pk_message: `${account} is already an account.` });
+        if (name !== "free") return leave({ pk_error: "failed", pk_cause: "not-read", pk_message: `The network could not be asked about ${account}. No passkey was made.` });
+    }
     // AND NONE FOR A NAME THIS BROWSER ALREADY HOLDS (`heldHere`: its vault or its signing key is here; the look a
-    // sign-up with an invitation takes, `signUp`): a passkey made for a name takes the place of the one a passkey
-    // manager keeps for that name, and a name that is held here is not a new account's. Looked at BEFORE the device is
-    // asked: no passkey and no vault is made, and the visitor goes back with the failure mark alone, no words of this
-    // page's.
-    if (isNew && (await heldHere())) return leave({ pk_error: "failed" });
+    // sign-up with an invitation takes, `signUp`): a name that is held here is not a new account's. Looked at BEFORE
+    // the device is asked: no passkey and no vault is made, and the visitor goes back with the failure mark and why
+    // (`pk_cause`), no words of this page's.
+    if (isNew && (await heldHere())) return leave({ pk_error: "failed", pk_cause: "held" });
     const creating = () => screen("Creating your passkey", "Follow the prompt from your device.", true);
     creating();
     $("who").textContent = `For ${account} on ${rootName}`;
@@ -502,8 +516,29 @@ const create = async () => {
         // making that fails is not passed over: it ends the visit as every failure of this page does (`fail`), and so
         // does one that answers anything but "created" (a vault of the name was here and was opened, not made).
         // Nothing is held then, and no handle goes back.
-        const made = await openVaultWith(unlocked, account, false, begun, true, await mayStartAgain());
-        if (made !== "created") throw new Error(`This browser already has a vault for ${account}.`);
+        //
+        // A PASSKEY THAT MADE NO VAULT OPENS NOTHING: where the making fails, the password manager is told that the
+        // passkey made here is of no use, where the browser has a way to (`dropPasskey`; a secret key typed in a
+        // passkey's place made none). And a vault of the name that was found here all the same goes back as that
+        // (`pk_cause`), with this page's words.
+        //
+        // THE NEW ACCOUNT'S TWO PUBLIC KEYS ARE KEPT WITH THE VAULT while it carries the mark (store.ts
+        // `keepMadeKeys`), held to the count its making answered: a making that a lock in this storage overtook
+        // ends here, and no handle goes back. Nothing reads the keys kept there; the two that go back are in this
+        // page's word of what the passkey unlocked (`holdAndDescribe`).
+        const vault: { madeAt?: number } = {};
+        let found = false;
+        try {
+            // (The chain said, above, that the name is no account's: what a sign-up left here for it may go.)
+            const made = await openVaultWith(unlocked, account, false, { ...begun, made: (locks) => void (vault.madeAt = locks) }, true, await mayStartAgain(true));
+            found = made !== "created";
+            if (found) throw new Error(`This browser already has a vault for ${account}.`);
+            await store.keepMadeKeys(await idOf(account), vault.madeAt ?? 0, publicKeyBytes(unlocked, account, 0n, 0n));
+        } catch (e) {
+            if (!keyUsed) await dropPasskey(unlocked.credentialId);
+            if (!found) throw e;
+            return leave({ pk_error: "failed", pk_cause: "held", pk_message: (e as Error).message });
+        }
     }
     const described = await holdAndDescribe(unlocked, { passwordUsed, made: isNew ? account : undefined });
     await leaveWith(described.handle);
@@ -518,15 +553,22 @@ const create = async () => {
  * that far. Such a vault is the account's own unless the chain says there
  * is no such account: only then does it go, and the key with it. Where the
  * chain cannot be asked it stays, and is opened as any vault is.
+ *
+ * `saidNone`: the chain was asked already whether the name is an account's
+ * at all, and said it is none (`create`, which a new person reaches before
+ * the node takes them for anybody, so the account's record is not theirs to
+ * read): that answer stands and the record is not asked for.
  */
-const mayStartAgain = async (): Promise<boolean> => {
+const mayStartAgain = async (saidNone = false): Promise<boolean> => {
     if (!(await keepsAccountKey(account, epochs()))) return true;
     const record = await store.load(await idOf(account));
     if (!record?.provisional) return true;
-    const noSuchAccount = await readRecord(account).then(
-        (found) => found === undefined,
-        () => false,
-    );
+    const noSuchAccount =
+        saidNone ||
+        (await readRecord(account).then(
+            (found) => found === undefined,
+            () => false,
+        ));
     if (noSuchAccount) await forgetAccountKey(account);
     return noSuchAccount;
 };
