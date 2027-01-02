@@ -1,0 +1,20 @@
+if(NOT BOOK OR NOT IS_DIRECTORY "${BOOK}/html")
+    message(FATAL_ERROR "CheckBookFilled: -DBOOK=<the book's folder> must hold html/")
+endif()
+file(GLOB_RECURSE _pages "${BOOK}/html/*.html")
+set(_unfilled "")
+foreach(_page IN LISTS _pages)
+    file(READ "${_page}" _text)
+    string(FIND "${_text}" "{{#cpp-doc" _at)
+    if(NOT _at EQUAL -1)
+        file(RELATIVE_PATH _name "${BOOK}/html" "${_page}")
+        string(APPEND _unfilled "\n  ${_name}")
+    endif()
+endforeach()
+if(_unfilled)
+    file(REMOVE "${BOOK}/html/index.html")
+    message(FATAL_ERROR
+        "gen-cpp-doc did not fill these pages of the book: a {{#cpp-doc marker is still in them."
+        " mdbook skips a preprocessor that does not start (on macOS: libclang not found)."
+        "${_unfilled}")
+endif()
