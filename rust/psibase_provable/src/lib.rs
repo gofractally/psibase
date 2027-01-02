@@ -11,8 +11,10 @@
 //! Every input hashed begins with a byte of its own kind, so bytes of one
 //! kind are never read as another.
 
+#![no_std]
+extern crate alloc;
+use alloc::{collections::BTreeMap, vec, vec::Vec};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 
 /// The first 20 bytes of a SHA-256.
 pub type Hash = [u8; 20];
@@ -209,6 +211,12 @@ pub fn check(root: &Hash, path: &Hash, proof: &Proof) -> Option<Option<Hash>> {
     if proof.count == 0 {
         return (*root == EMPTY && *proof == Proof::default()).then_some(None);
     }
+    let top = top_from(path, proof)?;
+    (state_root(proof.count, &top) == *root).then(|| (proof.path == *path).then_some(proof.value))
+}
+
+// The top of the tree the proof leads to, if it is a proof about `path`
+fn top_from(path: &Hash, proof: &Proof) -> Option<Hash> {
     if proof.value == REMOVED {
         return None;
     }
@@ -228,10 +236,65 @@ pub fn check(root: &Hash, path: &Hash, proof: &Proof) -> Option<Option<Hash>> {
             fork(bit, &at, other)
         };
     }
-    if siblings.next().is_some() || state_root(proof.count, &at) != *root {
-        return None;
+    siblings.next().is_none().then_some(at)
+}
+
+impl Proof {
+    /// The bytes of a proof: the count (8, least significant first), the
+    /// path, the value's hash, the forks (20 each), and the siblings, as
+    /// many as the forks have bits.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = self.count.to_le_bytes().to_vec();
+        for hash in [&self.path, &self.value, &self.forks]
+            .into_iter()
+            .chain(&self.siblings)
+        {
+            out.extend_from_slice(hash);
+        }
+        out
     }
-    Some((proof.path == *path).then_some(proof.value))
+
+    /// `None`: not the bytes of a proof.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Proof> {
+        let (count, hashes) = bytes.split_first_chunk::<8>()?;
+        let (hashes, []) = hashes.as_chunks::<20>() else {
+            return None;
+        };
+        let (&[path, value, forks], siblings) = hashes.split_first_chunk()?;
+        let bits: u32 = forks.iter().map(|byte| byte.count_ones()).sum();
+        (siblings.len() == bits as usize).then(|| Proof {
+            count: u64::from_le_bytes(*count),
+            path,
+            value,
+            forks,
+            siblings: siblings.to_vec(),
+        })
+    }
+}
+
+/// WHAT A VERIFIER CALLS. Whether the block before the header with this
+/// `merkleRoot` left `key` of `account` with `value` (`None`: with none).
+/// `events`: the event root of that block. All but `proof` and `events` is
+/// what the verifier wants to know, never what a prover told it.
+pub fn state_holds(
+    merkle_root: &[u8; 32],
+    (kind, account, key): (Kind, u64, &[u8]),
+    value: Option<&[u8]>,
+    proof: &Proof,
+    events: &Hash,
+) -> bool {
+    let path = path(kind, account, key);
+    // The state root the proof leads to
+    let state = if proof.count == 0 {
+        EMPTY
+    } else {
+        match top_from(&path, proof) {
+            Some(top) => state_root(proof.count, &top),
+            None => return false,
+        }
+    };
+    self::merkle_root(&state, events) == *merkle_root
+        && check(&state, &path, proof) == Some(value.map(value_hash))
 }
 
 /// A tree over leaves in the order they came, left subtrees filled first.
@@ -286,6 +349,10 @@ impl Ordered {
         count: u64,
         siblings: &[Hash],
     ) -> bool {
+        self.root_from(leaf, index, count, siblings) == Some(*root)
+    }
+
+    fn root_from(self, leaf: &Hash, index: u64, count: u64, siblings: &[Hash]) -> Option<Hash> {
         fn top(leaf: &Hash, index: u64, count: u64, siblings: &[Hash]) -> Option<Hash> {
             if count == 1 {
                 return siblings.is_empty().then_some(*leaf);
@@ -298,10 +365,30 @@ impl Ordered {
                 inner(last, &top(leaf, index - left, count - left, rest)?)
             })
         }
-        index < count
-            && top(leaf, index, count, siblings)
-                .is_some_and(|top| counted(self as u8, count, &top) == *root)
+        if index >= count {
+            return None;
+        }
+        Some(counted(
+            self as u8,
+            count,
+            &top(leaf, index, count, siblings)?,
+        ))
     }
+}
+
+/// Whether the block before the header with this `merkleRoot` had this event
+/// at place `index` (from 0) of its `count`. `state`: the state root that
+/// block left.
+pub fn event_holds(
+    merkle_root: &[u8; 32],
+    (emitter, key, value): (u64, &[u8], &[u8]),
+    (index, count): (u64, u64),
+    siblings: &[Hash],
+    state: &Hash,
+) -> bool {
+    Ordered::Events
+        .root_from(&event(emitter, key, value), index, count, siblings)
+        .is_some_and(|events| self::merkle_root(state, &events) == *merkle_root)
 }
 
 /// The siblings of the leaf at `index`, from the leaf up. `index` is below

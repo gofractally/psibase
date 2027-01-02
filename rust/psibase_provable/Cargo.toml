@@ -11,4 +11,4 @@ license.workspace = true
 # A LEAF ON SHA-2 ALONE, like psibase_names outside the workspace-hack set: a
 # node, a service, a client plugin and another chain's verifier can link it.
 [dependencies]
-sha2 = "0.10"
+sha2 = { version = "0.10", default-features = false }

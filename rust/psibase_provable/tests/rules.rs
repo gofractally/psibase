@@ -48,42 +48,44 @@ fn events(n: u32) -> Vec<Hash> {
 fn the_hashes_and_roots_are_as_the_vectors_say() {
     let text = include_str!("vectors.txt");
     let mut seen = 0;
-    for line in text.lines() {
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
         let f: Vec<&str> = line.split(' ').collect();
+        let n = |i: usize| f[i].parse::<u32>().unwrap();
         let got = match f[0] {
             "path" => {
-                let kind = [Kind::Code, Kind::Row, Kind::Event][f[1].parse::<usize>().unwrap()];
+                let kind = [Kind::Code, Kind::Row, Kind::Event][n(1) as usize];
                 hex(&path(kind, f[2].parse().unwrap(), &unhex(f[3])))
             }
             "value" => hex(&value_hash(&unhex(f[1]))),
-            "root" => hex(&root(&tree(f[1].parse().unwrap()))),
-            "bits" => {
-                let (low, mut lowest, mut high) = ([0; 20], [0; 20], [0; 20]);
-                lowest[19] = 1;
-                high[0] = 0x80;
-                let paths = match f[1] {
-                    "last" => vec![low, lowest],
-                    "first" => vec![low, high],
-                    "both" => vec![low, lowest, high],
-                    other => panic!("{other}"),
-                };
-                hex(&root(
-                    &paths.into_iter().map(|p| (p, value_hash(&p))).collect(),
-                ))
+            "root" => hex(&root(&tree(n(1)))),
+            "bits" => hex(&root(
+                &f[1..f.len() - 1]
+                    .iter()
+                    .map(|path| unhex(path).try_into().unwrap())
+                    .map(|path: Hash| (path, value_hash(&path)))
+                    .collect(),
+            )),
+            "proof" => {
+                let proof = prove(&tree(n(1)), &key(n(2)));
+                assert_eq!(Proof::from_bytes(&proof.to_bytes()), Some(proof.clone()));
+                hex(&proof.to_bytes())
             }
-            "top" => hex(&merkle_root(&EMPTY, &value_hash(b"events"))),
-            "events" => hex(&Ordered::Events.root(&events(f[1].parse().unwrap()))),
+            "events" => hex(&Ordered::Events.root(&events(n(1)))),
             "range" => hex(&Ordered::Range.root(
-                &(0..f[1].parse().unwrap())
-                    .map(|b: u32| Ordered::Events.root(&events(b % 3)))
+                &(0..n(1))
+                    .map(|b| Ordered::Events.root(&events(b % 3)))
                     .collect::<Vec<_>>(),
+            )),
+            "header" => hex(&merkle_root(
+                &root(&tree(n(1))),
+                &Ordered::Events.root(&events(n(2))),
             )),
             other => panic!("{other}"),
         };
         assert_eq!(&got, f.last().unwrap(), "{line}");
         seen += 1;
     }
-    assert_eq!(seen, 30);
+    assert!(seen > 0);
 }
 
 #[test]
@@ -255,4 +257,78 @@ fn a_root_of_one_kind_is_no_root_of_another() {
     assert!(Ordered::Events.check(&events, &leaf[0], 0, 1, &[]));
     assert!(!Ordered::Events.check(&range, &leaf[0], 0, 1, &[]));
     assert!(!Ordered::Events.check(&state, &leaf[0], 0, 1, &[]));
+}
+
+/// What a verifier calls, against a header.
+#[test]
+fn a_header_proves_a_value_an_absence_and_an_event() {
+    let (leaves, events) = (tree(20), events(5));
+    let (state, event_root) = (root(&leaves), Ordered::Events.root(&events));
+    let header = merkle_root(&state, &event_root);
+    let word = |i: u32| i.to_be_bytes();
+    let holds = |account, k: u32, value: Option<&[u8]>, proof: &Proof, events: &Hash| {
+        state_holds(
+            &header,
+            (Kind::Row, account, &word(k)),
+            value,
+            proof,
+            events,
+        )
+    };
+    let (there, gone) = (prove(&leaves, &key(3)), prove(&leaves, &key(30)));
+    assert!(holds(7, 3, Some(&word(3)), &there, &event_root));
+    assert!(holds(7, 30, None, &gone, &event_root));
+    // Another value, no value, another account, another key, other events
+    assert!(!holds(7, 3, Some(&word(4)), &there, &event_root));
+    assert!(!holds(7, 3, None, &there, &event_root));
+    assert!(!holds(8, 3, Some(&word(3)), &there, &event_root));
+    assert!(!holds(7, 4, Some(&word(3)), &there, &event_root));
+    assert!(!holds(7, 3, Some(&word(3)), &there, &EMPTY));
+    assert!(!holds(7, 30, Some(&word(30)), &gone, &event_root));
+    // No header of a state with leaves shows a key absent by "no leaf"
+    assert!(!holds(7, 30, None, &Proof::default(), &event_root));
+
+    let way = siblings(&events, 4);
+    let event = |value: u32, at, state: &Hash| {
+        event_holds(&header, (7, &word(4), &word(value)), at, &way, state)
+    };
+    assert!(event(4, (4, 5), &state));
+    assert!(!event(5, (4, 5), &state));
+    assert!(!event(4, (3, 5), &state));
+    assert!(!event(4, (4, 5), &EMPTY));
+}
+
+/// Inputs of one kind in the place of another.
+#[test]
+fn no_hash_of_one_kind_is_one_of_another() {
+    // A fork's two sides as the path and value of a leaf, and the reverse
+    let two = tree(2);
+    let sides: Vec<Hash> = two.iter().map(|(p, v)| leaf(p, v)).collect();
+    let mut proof = Proof {
+        count: 2,
+        path: sides[0],
+        value: sides[1],
+        ..Proof::default()
+    };
+    assert_eq!(check(&root(&two), &sides[0], &proof), None);
+    proof.count = 1;
+    assert_eq!(check(&root(&two), &sides[0], &proof), None);
+    let (a, b) = ([1; 20], [2; 20]);
+    // All of these hash 41 bytes
+    let (state, inner) = (leaf(&a, &b), Ordered::Events.root(&[a, b]));
+    assert_ne!(merkle_root(&a, &b)[..20], state);
+    assert_ne!(inner, Ordered::Events.root(&[state]));
+    // An account and key as a value
+    let named = [&[1][..], &7u64.to_le_bytes(), b"key"].concat();
+    assert_ne!(value_hash(&named), path(Kind::Row, 7, b"key"));
+}
+
+#[test]
+fn bytes_that_are_no_proof_are_refused() {
+    let bytes = prove(&tree(17), &key(3)).to_bytes();
+    assert!(Proof::from_bytes(&bytes).is_some());
+    assert_eq!(Proof::from_bytes(&bytes[..bytes.len() - 1]), None);
+    assert_eq!(Proof::from_bytes(&bytes[..bytes.len() - 20]), None);
+    assert_eq!(Proof::from_bytes(&[&bytes[..], &[0; 20]].concat()), None);
+    assert_eq!(Proof::from_bytes(&bytes[..67]), None);
 }

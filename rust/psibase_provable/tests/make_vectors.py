@@ -42,22 +42,62 @@ def ordered(tree, leaves):
     return counted(tree, len(leaves), b"".join(level))
 
 
+def prove(leaves, at):
+    """The proof's bytes, by asking of each bit whether the leaves that agree
+    with `at` so far part there."""
+    inside, forks, siblings = dict(leaves), 0, []
+    for bit in range(160):
+        other = {b: v for b, v in inside.items() if b[bit] != at[bit]}
+        same = {b: v for b, v in inside.items() if b[bit] == at[bit]}
+        if other and same:
+            forks |= 1 << (159 - bit)
+            part = other
+            # a tree's hash does not depend on where it hangs
+            siblings.insert(0, top(part))
+            inside = same
+    # Nobody goes the same way at a bit all the others share: no fork there
+    ((found, value_hash),) = inside.items()
+    return (len(leaves).to_bytes(8, "little") + int(found, 2).to_bytes(20, "big") + value_hash
+            + forks.to_bytes(20, "big") + b"".join(siblings))
+
+
 bits = lambda p: format(int.from_bytes(p, "big"), "0160b")
+four = lambda i: i.to_bytes(4, "big")
+state = lambda n: {bits(path(1, 7, four(i))): value(four(i)) for i in range(n)}
+event = lambda i: h(b"\x52" + path(2, 7, four(i)) + value(four(i)))
+print("""# Written by make_vectors.py. Hashes and bytes in hex; "-": no bytes.
+# H(x): the first 20 bytes of SHA-256(x). Integers least significant byte first,
+# but for the keys and values below, which are 4 bytes, most significant first.
+# path KIND ACCOUNT KEY: H(50, kind 1 byte, account 8 bytes, key)
+# value VALUE: H(51, value)""")
 for kind, account, key in [(0, 256, b""), (1, 256, b""), (1, 0x0102030405060708, b"key"), (2, 1, b"k" * 100)]:
     print("path", kind, account, key.hex() or "-", path(kind, account, key).hex())
-for v in [b"", b"value", b"v" * 1000]:
+for v in [b"", b"value", b"v" * 200]:
     print("value", v.hex() or "-", value(v).hex())
+print("""# root N: the state root of N leaves: kind 1, account 7, for i from 0 to N - 1 the key i
+# and the value i. A leaf is H(52, path, value hash); a fork H(53, bit 1 byte, the side with 0
+# at that bit, the side with 1), bit 0 the highest of the path's first byte; a tree of one leaf
+# is the leaf; the root is H(57, N 8 bytes, tree), and 20 zero bytes for no leaf.""")
 for n in [0, 1, 2, 3, 17, 300]:
-    leaves = {bits(path(1, 7, i.to_bytes(4, "big"))): value(i.to_bytes(4, "big")) for i in range(n)}
-    print("root", n, root(leaves).hex())
-# Paths that part at the last bit, at the first, and at both
-low, lowest, high = bytes(20), bytes(19) + b"\x01", b"\x80" + bytes(19)
-for name, ps in [("last", [low, lowest]), ("first", [low, high]), ("both", [low, lowest, high])]:
-    print("bits", name, root({bits(p): value(p) for p in ps}).hex())
-print("top", sha256(b"\x55" + bytes(20) + value(b"events")).hexdigest())
-event = lambda i: h(b"\x52" + path(2, 7, i.to_bytes(4, "big")) + value(i.to_bytes(4, "big")))
+    print("root", n, root(state(n)).hex())
+print("""# bits PATH...: the state root of leaves with these paths, each with H(51, path) as value hash""")
+low, lowest, middle, high = bytes(20), bytes(19) + b"\x01", bytes(9) + b"\x10" + bytes(10), b"\x80" + bytes(19)
+for ps in [[low, lowest], [low, high], [low, middle], [low, lowest, middle, high]]:
+    print("bits", *(p.hex() for p in ps), root({bits(p): value(p) for p in ps}).hex())
+print("""# proof N KEY: the proof of key KEY (as for root) in the tree of root N: the count 8 bytes, the
+# path and the value hash of the leaf the key's bits lead to, the forks on the way (a set bit for
+# each, bit 0 the highest of the first byte), and the other side of each, from the leaf up.
+# Where the path is not the key's, the key has no leaf.""")
+for n, key in [(1, 0), (1, 9), (17, 3), (17, 40), (300, 299)]:
+    print("proof", n, key, prove(state(n), bits(path(1, 7, four(key)))).hex())
+print("""# events N: the event root of N events: emitter 7, key i, value i. A leaf is H(52, path of kind
+# 2, value hash). Level by level pairs are joined, H(56, left, right), and an odd last one goes up
+# as it is; the root is H(58, N 8 bytes, tree), and 20 zero bytes for none.""")
 for n in [0, 1, 2, 3, 5, 6, 7, 8, 300]:
     print("events", n, ordered(0x58, [event(i) for i in range(n)]).hex())
-# Every third block without events, the others with as many as their number
+print("""# range N: the same tree with 59 over N leaves, leaf b being the event root of b % 3 events""")
 for n in [1, 2, 3, 7]:
     print("range", n, ordered(0x59, [ordered(0x58, [event(i) for i in range(b % 3)]) for b in range(n)]).hex())
+print("""# header N M: merkleRoot over root N and events M: SHA-256(55, state root, event root), whole""")
+for n, m in [(0, 0), (17, 0), (0, 3), (17, 3)]:
+    print("header", n, m, sha256(b"\x55" + root(state(n)) + ordered(0x58, [event(i) for i in range(m)])).hexdigest())
