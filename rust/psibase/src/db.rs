@@ -1,5 +1,3 @@
-pub use crate::services::events::EventDb;
-
 /// Identify database to operate on
 ///
 /// Native functions expose a set of databases which serve
@@ -243,5 +241,27 @@ impl DbId {
     /// Whether the database is one of the node's records.
     pub fn is_node_record(self) -> bool {
         (self as u32) >= Self::BEGIN_NODE_RECORDS && (self as u32) < Self::END_NODE_RECORDS
+    }
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(transparent)]
+pub struct EventDb(u8);
+
+#[allow(non_upper_case_globals)]
+impl EventDb {
+    pub const HistoryEvent: EventDb = EventDb(0);
+    pub const MerkleEvent: EventDb = EventDb(1);
+    pub fn is_history(&self) -> bool {
+        self.0 == 0
     }
 }

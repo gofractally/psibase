@@ -806,8 +806,3 @@ mod service {
 }
 
 // TODO: inline functions in Transact.hpp
-
-#[test]
-fn verify_schema() {
-    crate::assert_schema_matches_package::<Wrapper>();
-}

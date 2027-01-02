@@ -66,8 +66,3 @@ pub struct BlockLogRange {
     pub first: u32,
     pub last: u32,
 }
-
-#[test]
-fn verify_schema() {
-    crate::assert_schema_matches_package::<Wrapper>();
-}

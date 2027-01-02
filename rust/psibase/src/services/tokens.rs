@@ -1,7 +1,7 @@
 #![allow(non_snake_case)]
 //! The token service of gofractally/psibase#2404, `tokens`, as other Rust
 //! code calls it. The service itself is `packages/user/Tokens`; this is
-//! its declaration only, and `verify_schema` below fails if the two stop
+//! its declaration only, and `tests/verify_schema.rs` fails if the two stop
 //! agreeing.
 //!
 //! Every amount of a token is at one address `{trustee, beneficiary,
@@ -1300,11 +1300,6 @@ pub mod Service {
     ) {
         unimplemented!()
     }
-}
-#[cfg(not(psibase_sdk))]
-#[test]
-fn verify_schema() {
-    crate::assert_schema_matches_package::<Wrapper>();
 }
 #[cfg(not(psibase_sdk))]
 /// WHAT A TOKEN'S ISSUER SERVICE IMPLEMENTS for the groups of actions its

@@ -243,10 +243,10 @@ fn names_of_services_the_smallest_set_left_out_are_reserved() {
     assert!(missing.is_empty(), "not reserved: {missing:?}");
 }
 
-/// Keep with rust/psibase/src/services/credentials.rs: while that wrapper
-/// names the account `credential`, the names file holds the name.
+/// `credential` was the account of a service that left the tree. The names
+/// file holds the name, so that no ordinary account takes it.
 #[test]
-fn the_name_a_kept_wrapper_names_is_reserved() {
+fn the_name_of_a_service_that_left_is_reserved() {
     let missing = not_reserved_by_the_names_file(&["credential", "credentia1", "credent1al"]);
     assert!(missing.is_empty(), "not reserved: {missing:?}");
 }
