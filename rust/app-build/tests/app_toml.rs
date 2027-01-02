@@ -396,7 +396,7 @@ mod real_projects {
             .contains("name = \"verify-k1-service\""));
     }
 
-    /// Pages and no code. The four policy lines make the site's policy
+    /// Pages and no code. The three policy lines make the site's policy
     /// the one a site with no policy file is served with, which is what
     /// this site has today: held to the node's own words.
     #[test]

@@ -115,8 +115,8 @@ pub const MAX_CSP: u64 = core::site_policy::MAX_SITE;
 /// `DEFAULT_CSP_HEADER` in `packages/user/Sites/src/Sites.cpp` (read there
 /// for why each part is as it is). `sites` is C++ and this is Rust, so the
 /// words are written twice; the test
-/// `a_site_in_ipfs_has_the_policy_sites_gives_by_default` asks `sites` for
-/// its default and holds the two equal.
+/// `an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_before_not_found`
+/// asks `sites` for its default and holds the two equal.
 pub const DEFAULT_CSP: &str = concat!(
     "default-src 'self';",
     "script-src 'self';",
@@ -125,7 +125,7 @@ pub const DEFAULT_CSP: &str = concat!(
     "font-src 'self';",
     "connect-src 'self' profiles.{{root}} tokens.{{root}};",
     "frame-src supervisor.{{root}};",
-    "frame-ancestors 'self';",
+    "frame-ancestors 'self' home.{{root}};",
     "base-uri 'none';",
     "form-action 'self';",
     "object-src 'none';",

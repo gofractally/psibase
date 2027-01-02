@@ -107,8 +107,8 @@ namespace SystemService
         frame-src:
           * only the supervisor may be embedded (hidden iframe used by apps)
         frame-ancestors:
-          * `'self'` blocks cross-origin embedding (clickjacking defense);
-            prompt pages override this to allow the supervisor
+          * the site itself and the dock (`home.{{root}}`, which shows an app's
+            page in a frame); prompt pages override this to allow the supervisor
       */
       const std::string DEFAULT_CSP_HEADER =                //
           "default-src 'self';"                             //
@@ -118,7 +118,7 @@ namespace SystemService
           "font-src 'self';"                                //
           "connect-src 'self' profiles.{{root}} tokens.{{root}};"  //
           "frame-src supervisor.{{root}};"                  //
-          "frame-ancestors 'self';"                         //
+          "frame-ancestors 'self' home.{{root}};"           //
           "base-uri 'none';"                                //
           "form-action 'self';"                             //
           "object-src 'none';"                              //

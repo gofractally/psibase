@@ -312,9 +312,11 @@ address like any other: a browser tab that opens
 `<account>.<network>/<path>` is sent to the same place in the dock
 (`home.<network>/@<account>/<path>`), unless the account said that it
 offers a page at its own address (`setOwnAddress(true)` on the http
-service, sent by the account). A site that is to be read at its own
-address says so; the default policy lets no other host frame a site's
-page, so the dock cannot show such a site in its frame. A frame's load, a
+service, sent by the account). The default policy lets the site itself
+and the dock frame a site's page (`frame-ancestors 'self' home.{{root}}`),
+so the dock shows a site that keeps it. A site whose own `_csp` shuts the
+dock out cannot be shown there: it says that it has a page at its own
+address. A frame's load, a
 script's request and a client that does not say it loads a tab's document
 are served the site's files as before, and the http service adds
 `Sec-Fetch-Dest` to the `Vary` of every such `GET` reply. The whole rule:

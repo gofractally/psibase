@@ -115,7 +115,8 @@ export const ofThisNetwork = (origin: string, mine: string = window.origin): boo
 // is drawn inside somebody else's page can be covered, shrunk or shown out
 // of context so that a press meant for one thing lands on another
 // (clickjacking), and the address bar names the other site. The node's
-// default policy already refuses to be framed (`frame-ancestors 'self'`),
+// default policy lets only the site itself and the dock frame a page
+// (`frame-ancestors 'self' home.{{root}}`),
 // but that policy is the app's own to set; the supervisor does not rely on
 // each app having kept it.
 //
