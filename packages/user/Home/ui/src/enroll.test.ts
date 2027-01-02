@@ -520,15 +520,22 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
 });
 
 describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction, sent with nobody asked", () => {
-    it.each([
-        ["somebody is signed in", "alice"],
-        ["the network has not said who is signed in", undefined],
-    ])("(a) ONLY A VISITOR'S IS TAKEN HERE (%s): not taken, nothing is asked and nothing is sent", async (_what, who) => {
+    it("(a) SOMEBODY IS SIGNED IN: not taken here, nothing is asked and nothing is sent", async () => {
         const d = await begun();
-        d.facts.who = who;
+        d.facts.who = "alice";
         const before = d.frames();
         const { took, said } = await d.says(submitOf());
         expect([took, said, d.frames() - before, d.sends]).toEqual([false, [], 0, []]);
+    });
+
+    it("(a) THE NETWORK HAS NOT SAID WHO IS SIGNED IN: taken here and refused as not read, with that code; the supervisor's frame is not asked and nothing is sent. ONCE IT HAS SAID THAT SOMEBODY IS, that frame's next one is not taken here", async () => {
+        const d = await begun();
+        d.facts.who = undefined;
+        const before = d.frames();
+        const early = await d.says(submitOf());
+        d.facts.who = "alice";
+        const later = await d.says(submitOf());
+        expect([early.took, early.said, later.took, later.said, d.frames() - before, d.sends]).toEqual([true, [unsent("not-read", "The network could not be asked. Try again.")], false, [], 0, []]);
     });
 
     it("(a) A SIGNED-IN FRAME'S `submit-signed` REACHES THE DESK OF THE SIGNED-IN ROAD AS IT DID: the person is asked, and the bytes go on as that app's and that person's", async () => {

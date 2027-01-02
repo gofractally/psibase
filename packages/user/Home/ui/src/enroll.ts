@@ -307,6 +307,7 @@ export const enrollDesk = (hands: {
 
     /**
      * A VISITOR'S `submit-signed`: sent only where ALL of this holds, looked at in this order; else refused in words.
+     *   the network has said that nobody is signed in (while it has not said who is: `not-read`);
      *   the frame is in front;
      *   it is the host's sign-up app's (another app's, or where the host names none: `sign-in`, as any guest's);
      *   this tab holds that app's round, and a vault was made for it and the chain's record does not name its keys yet;
@@ -367,8 +368,10 @@ export const enrollDesk = (hands: {
             };
             if (data.type === "enroll") return answer(enroll(app, data, inFront));
             if (data.type === "enrollment") return answer(enrollment(app, inFront));
-            // (ONLY A VISITOR'S: where somebody is signed in, or the network has not said who is, the message is not taken here.)
-            if (data.type === "submit-signed" && hands.who() === null) return answer(submit(app, data.signed, inFront));
+            // (NOT WHERE SOMEBODY IS SIGNED IN: that frame's message is not taken here. WHILE THE NETWORK HAS NOT SAID
+            // WHO IS, nobody's transaction is sent, whoever they turn out to be: it is refused here as not read, with
+            // that code, and the supervisor's frame is not asked.)
+            if (data.type === "submit-signed" && typeof hands.who() !== "string") return answer(submit(app, data.signed, inFront));
             return false;
         },
         shown() {
