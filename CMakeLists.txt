@@ -855,6 +855,22 @@ function(ADD_BOOK_FILES path extension)
     set(doc-src ${doc-src} ${DOC_FILES} PARENT_SCOPE)
 endfunction()
 
+set(GEN_CPP_DOC_ENV "")
+if(APPLE)
+    get_filename_component(_doc_cxx "${CMAKE_CXX_COMPILER}" REALPATH)
+    get_filename_component(_doc_cxx_dir "${_doc_cxx}" DIRECTORY)
+    find_library(GEN_CPP_DOC_LIBCLANG
+        NAMES clang
+        HINTS ENV LIBCLANG_PATH "${_doc_cxx_dir}/../lib"
+        PATHS /opt/homebrew/opt/llvm/lib /usr/local/opt/llvm/lib
+              /Library/Developer/CommandLineTools/usr/lib
+              /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib
+        NO_DEFAULT_PATH)
+    if(GEN_CPP_DOC_LIBCLANG)
+        get_filename_component(_doc_libclang_dir "${GEN_CPP_DOC_LIBCLANG}" DIRECTORY)
+        set(GEN_CPP_DOC_ENV " DYLD_FALLBACK_LIBRARY_PATH=${_doc_libclang_dir}")
+    endif()
+endif()
 configure_file(doc/book.toml.in doc/book.toml)
 configure_file(doc/theme/index.hbs doc/theme/index.hbs)
 ADD_BOOK_FILES("/doc/theme/js/" "js")
@@ -875,8 +891,11 @@ add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
     BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/book/html
     DEPENDS gen-cpp-doc ${doc-src} ${doc-cpp} ${doc-cmake} ${doc-headers} ${doc-service-headers}
+            ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBookFilled.cmake
     COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_CURRENT_BINARY_DIR}/book
     COMMAND mdbook build -d ${CMAKE_CURRENT_BINARY_DIR}/book ${CMAKE_CURRENT_BINARY_DIR}/doc
+    COMMAND ${CMAKE_COMMAND} -DBOOK=${CMAKE_CURRENT_BINARY_DIR}/book
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBookFilled.cmake
     COMMAND find ${CMAKE_CURRENT_BINARY_DIR}/book "(" -name ".*" -o -name "*~" ")" -delete
     VERBATIM
 )
