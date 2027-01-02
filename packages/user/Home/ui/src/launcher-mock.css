@@ -24,3 +24,7 @@ body[data-width="narrow"] #mock-foot b { display: none; }
 .mock-frame { display: none; justify-items: center; gap: 12px; }
 .mock-frame.on { display: grid; }
 .mock-page { margin: 0; color: var(--dim); }
+/* The states of stored actions shown (show-rows-mock.ts): the strip has their own presses and no other, on two lines at a phone's width. */
+body[data-mock-shows] #mock-foot > button:not(.mock-show), body[data-mock-shows] #mock-foot > .grow { display: none; }
+body[data-mock-shows][data-width="narrow"] { --mock-h: calc(76px + env(safe-area-inset-bottom, 0px)); }
+body[data-mock-shows][data-width="narrow"] #mock-foot { flex-wrap: wrap; align-content: center; row-gap: 6px; }

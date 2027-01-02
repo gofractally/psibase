@@ -66,7 +66,7 @@ export type Goes = { blocks: string[]; allowed: string[]; offer: boolean; refuse
  * The rule, for one app, by what the dock knows. WITH NO ROLE IN USE THERE IS NO STACK TO CONFIRM: its services are
  * known, and there are none (the frame's word is not waited for, so "not confirmed" would be "not known" for good).
  */
-const framingOf = (app: string, known: Known): Framing =>
+export const framingOf = (app: string, known: Known): Framing =>
     framing({ app, inDock: known.inDock(app), sessionAuth: known.sessionAuth, stackAuth: !known.stack.inUse ? [] : known.stack.confirmed ? known.stack.auth : undefined, networksOwn: known.networksOwn(app) });
 
 /**
@@ -85,7 +85,7 @@ const ofStackConfirmedAgain = (app: string, known: Known): boolean => known.stac
  * CONFIRMED was made by that confirmation, and is decided at the next one. (Otherwise the page of an app the person
  * removed would go on running for as long as the accounts service cannot be asked.)
  */
-const frameGoes = (app: string, known: Known): boolean => {
+export const frameGoes = (app: string, known: Known): boolean => {
     const now = framingOf(app, known);
     return now === "may-not" || (now === "not-known" && !ofStackConfirmedAgain(app, known));
 };

@@ -88,7 +88,7 @@ import { signedSwitchesWhileShown } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysNotHere, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
-import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
+import { forgetFragment, fragmentNow, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { enrollDesk } from "./enroll";
 import { fromHex, toHex } from "./hex";
 import { keyNote, keyRound } from "./key-round";
@@ -4510,10 +4510,15 @@ window.addEventListener("message", (event: MessageEvent) => {
                 draw();
             }
             save();
+            // WHAT THIS TAB KEEPS FOR A PLACE FOLLOWS THAT PLACE'S PAGE, IN FRONT OR NOT: a fragment the page took out of
+            // its own address is taken out of what is kept too. The address made for a page begins with the page's own
+            // app (`/@<app>/`), so a page changes what is kept only for a place of its own app; what is too old, from a
+            // later time, or not a record, is removed at any page's word. kept-fragment.ts
+            const url = placeOf(app, m.path);
+            fragmentNow(tabKeeper(), url, Date.now());
             if (app === active) {
-                // The frame's own moves are the tab's history already (a frame's entries are the tab's): this
-                // entry's address is brought in line, and nothing is added.
-                const url = placeOf(app, m.path);
+                // ONLY THE APP IN FRONT SAYS ANYTHING OF THE TAB'S ADDRESS. The frame's own moves are the tab's history
+                // already (a frame's entries are the tab's): this entry's address is brought in line, and nothing is added.
                 if (url !== `${location.pathname}${location.search}${location.hash}`) history.replaceState(null, "", url);
                 draw();
             }
