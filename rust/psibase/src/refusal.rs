@@ -291,7 +291,7 @@ mod tests {
     const WORDS_HEX: &str = "696e73756666696369656e742062616c616e6365";
 
     // THE FOUR ANSWERS of doc/consensus/host-api.md, section 16, as
-    // RTransact is to send them.
+    // RTransact is to send them (the fourth: tests/push_reply_refusal.rs).
 
     #[test]
     fn one_a_services_abort_in_the_second_action() {
@@ -365,33 +365,6 @@ mod tests {
             (refusal.words().as_str(), refusal.step()),
             ("duplicate transaction", None)
         );
-    }
-
-    #[test]
-    fn four_a_failed_trials_reply_holds_the_same_object_in_json_and_packed() {
-        let id = "ab".repeat(32);
-        let object = format!(
-            r#"{{"cause":"service","error":{{"trxId":"{id}","actionIndex":1,"service":"tokens","method":"transfer","bytes":"{WORDS_HEX}"}},"text":"insufficient balance"}}"#
-        );
-        let json = format!(
-            r#"{{"level":"none","outcome":"trial_failed","id":"{id}","error":"insufficient balance","refusal":{object}}}"#
-        );
-        let reply: crate::PushReply = serde_json::from_str(&json).unwrap();
-        assert_eq!(reply.error.as_deref(), Some("insufficient balance"));
-        // The same reader as the 500's body, and the same refusal.
-        let read = Refusal::of(reply.refusal.clone().unwrap()).unwrap();
-        assert_eq!(read, Refusal::read(&object).unwrap());
-        // Packed (this client's `Accept`): the trailing optional member.
-        let packed: crate::PushReply = psio::from_pssz(&psio::to_pssz(&reply)).unwrap();
-        assert_eq!(Refusal::of(packed.refusal.unwrap()).unwrap(), read);
-        // The trial passed: the member is absent (or null).
-        for rest in ["", r#","refusal":null"#] {
-            let passed: crate::PushReply = serde_json::from_str(&format!(
-                r#"{{"level":"block","outcome":"ok","id":"{id}"{rest}}}"#
-            ))
-            .unwrap();
-            assert!(passed.refusal.is_none());
-        }
     }
 
     #[test]
@@ -589,11 +562,6 @@ mod tests {
     const REAL_NODE: &str = r#"{"cause":"node","error":{"trxId":"a53465ce787260e30eb5dddb7d6fd3a885abcb3167dc11a95d9c4e8879f54c1c","actionIndex":1,"service":"alice","method":"nop","bytes":"0a000000"},"text":"unknown service account: alice"}"#;
     const REAL_SEQUENCE: &str = r#"{"cause":"service","error":{"trxId":"cff91f2a6cddd6aeb1026305e5bf00cc44ca150edf593b1e83f504f96e59a22a","actionIndex":null,"service":null,"method":null,"bytes":"7472616e73616374696f6e2073657175656e6365203439206973206e6f742061626f766520746865206c617374206f6620616c6963652c2035393a2074686973206f722061206c61746572207472616e73616374696f6e206f6620746865206163636f756e7420776173206170706c696564"},"text":"transaction sequence 49 is not above the last of alice, 59: this or a later transaction of the account was applied"}"#;
     const REAL_PROOFS: &str = r#"{"cause":"service","error":{"trxId":"def61367323d408456c7e7cb34b9e3f3ee83fd8c344317d86f837e5ed6763391","actionIndex":null,"service":null,"method":null,"bytes":"70726f6f667320616e6420636c61696d73206d75737420686176652073616d652073697a65"},"text":"proofs and claims must have same size"}"#;
-    /// A failed trial (status 200); of its trace, which the report cut, only the end is here.
-    const REAL_TRIAL: &str = r#"{"level":"speculative","outcome":"trial_failed","id":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","head":{"number":38,"id":"00000026d571afdcd6216b2cc17dc35a1eb0ee6eb53b5e62237f26717553f863"},"block":null,"trace":{"actionTraces":[],"error":"account already exists","cause":0},"error":"account already exists","refusal":{"cause":"service","error":{"trxId":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","actionIndex":1,"service":"accounts","method":"newaccount","bytes":"6163636f756e7420616c726561647920657869737473"},"text":"account already exists"}}"#;
-    const REAL_DUPLICATE: &str = r#"{"level":"speculative","outcome":"trial_failed","id":"a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf","head":null,"block":null,"trace":null,"error":"duplicate transaction","refusal":{"cause":"service","error":{"trxId":"a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf","actionIndex":null,"service":null,"method":null,"bytes":"6475706c6963617465207472616e73616374696f6e"},"text":"duplicate transaction"}}"#;
-    /// The reply of REAL_DUPLICATE packed, as the C++ RTransact's maker gave it (321 bytes).
-    const REAL_DUPLICATE_PACKED: &str = "20000000200000002b00000037000000770000007700000077000000770000008d00000073706563756c6174697665747269616c5f6661696c656461306131613261336134613561366137613861396161616261636164616561666230623162326233623462356236623762386239626162626263626462656266016475706c6963617465207472616e73616374696f6e0c0000000c0000001300000097000000736572766963651400000014000000540000005400000055000000560000006130613161326133613461356136613761386139616161626163616461656166623062316232623362346235623662376238623962616262626362646265626600003634373537303663363936333631373436353230373437323631366537333631363337343639366636656475706c6963617465207472616e73616374696f6e";
 
     #[test]
     fn the_real_bodies_of_a_status_500_are_read() {
@@ -632,34 +600,5 @@ mod tests {
             Refusal::read(REAL_PROOFS).unwrap().words(),
             "proofs and claims must have same size"
         );
-    }
-
-    #[test]
-    fn the_real_replies_of_a_failed_trial_are_read_in_json_and_packed() {
-        let trial: crate::PushReply = serde_json::from_str(REAL_TRIAL).unwrap();
-        assert_eq!(
-            Refusal::of(trial.refusal.unwrap()).unwrap(),
-            Refusal::read(REAL_ABORT).unwrap()
-        );
-        let duplicate: crate::PushReply = serde_json::from_str(REAL_DUPLICATE).unwrap();
-        assert!(duplicate.head.is_none() && duplicate.trace.is_none());
-        let read = Refusal::of(duplicate.refusal.unwrap()).unwrap();
-        assert_eq!(
-            (read.words().as_str(), read.step(), read.trx_id[0]),
-            ("duplicate transaction", None, 0xa0)
-        );
-        // The same reply packed, byte for byte what RTransact's maker wrote.
-        let bytes = from_hex(REAL_DUPLICATE_PACKED, "fixture").unwrap();
-        assert_eq!(bytes.len(), 321);
-        let packed: crate::PushReply = psio::from_pssz(&bytes).unwrap();
-        assert_eq!(
-            (
-                packed.level.as_str(),
-                packed.outcome.as_str(),
-                packed.error.as_deref()
-            ),
-            ("speculative", "trial_failed", Some("duplicate transaction"))
-        );
-        assert_eq!(Refusal::of(packed.refusal.unwrap()).unwrap(), read);
     }
 }

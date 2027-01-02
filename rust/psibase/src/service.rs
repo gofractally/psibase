@@ -1,5 +1,4 @@
-use crate::services::transact::ServiceMethod;
-use crate::{AccountNumber, Action, MethodNumber};
+use crate::{AccountNumber, Action, MethodNumber, ServiceMethod};
 use psio::interface::Method;
 use serde::de::DeserializeOwned;
 use serde::Serialize;

@@ -3967,7 +3967,7 @@ fn the_largest_upgrade_is_made_at_the_floors(chain: psibase::Chain) -> Result<()
     let all_run = |n: usize| -> bool {
         releases[n - 1].accounts.0.iter().all(|of| {
             let code = of.code.0.iter().all(|file| {
-                let target = psibase::app_folder::code_account(of.account, file.sub);
+                let target = psibase::code_account(of.account, file.sub);
                 code_of(&chain, target) == Some(file.hash)
             });
             code && pages_of(&chain, of.account) == Some(of.folder)
