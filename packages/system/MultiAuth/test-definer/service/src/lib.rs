@@ -311,6 +311,12 @@ pub mod service {
         }
     }
 
+    #[action]
+    #[allow(unused_variables)]
+    fn canActAsSys(child: AccountNumber, parent: AccountNumber) -> bool {
+        true
+    }
+
     /// Sets what `roleInfo` says waits for anybody at `role`.
     #[action]
     fn setWaiting(role: AccountNumber, waiting: u32, ready: u32) {

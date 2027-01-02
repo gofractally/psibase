@@ -20,7 +20,7 @@ The defaults are immutable Git revisions:
 
 | Name | Revision | Acquisition boundary |
 | --- | --- | --- |
-| psio | `b6a7453902fbbc880d37caaf597a9978f761ae7c` | Sources by FetchContent; the maintained upstream CMake project is added by `psibase_acquire_dependency` |
+| psio | `1bfcab53b6790cb61852403293948770614ce07d` | Sources by FetchContent; the maintained upstream CMake project is added by `psibase_acquire_dependency` |
 | psitri | `0fd4723128f47e9445419f9043a20fe02d3f1306` | Sources only |
 | ucc | `d79166da0290fdf9d1f9d5880d4dfb45b2822cf3` | Sources only |
 | psizam | `3c32f0bf49c1cea30d8e9923db2ba62f2f9346d5` | Sources only |
@@ -132,6 +132,12 @@ path and never runs that clone/update operation on a pre-existing directory:
 - Explicit source overrides remain developer input. The storage adapter's
   strict source hashes still apply, and the standalone consumer records actual
   source/HEAD/status rather than assuming the configured pin was consumed.
+  An override stays in the build folder's cache, so every configure says
+  where the checkout stands: a warning where it is at another commit than
+  the declared one, is not a Git checkout, or has uncommitted changes at
+  the declared commit, with the command that removes the override
+  (`cmake -UFETCHCONTENT_SOURCE_DIR_<NAME> <build folder>`); one status
+  line where it is clean at the declared commit.
 
 Each build records acquisition mode, actual source/HEAD, winning repository/pin
 and explicit override in `psibase-dependencies/<name>-source.txt`. Verified reuse

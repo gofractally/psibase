@@ -25,7 +25,7 @@ use psibase::services::{ipfs, setcode};
 use std::collections::HashSet;
 
 /// What a send as an account its owner froze is refused with.
-fn frozen(account: AccountNumber) -> String {
+pub(super) fn frozen(account: AccountNumber) -> String {
     format!("{account} is frozen by its owner")
 }
 
@@ -45,7 +45,7 @@ pub(super) fn is_frozen(chain: &Chain, account: AccountNumber) -> bool {
 
 /// The auth service, the `authSequence` and the state in the row of
 /// `account`.
-fn row_of(chain: &Chain, account: AccountNumber) -> (AccountNumber, u64, u8) {
+pub(super) fn row_of(chain: &Chain, account: AccountNumber) -> (AccountNumber, u64, u8) {
     let row = accounts::Wrapper::push_from(chain, ASKER)
         .getAccount(account)
         .get()
@@ -54,7 +54,7 @@ fn row_of(chain: &Chain, account: AccountNumber) -> (AccountNumber, u64, u8) {
     (row.authService, row.authSequence, row.state)
 }
 
-fn decider_of(chain: &Chain, account: AccountNumber) -> AccountNumber {
+pub(super) fn decider_of(chain: &Chain, account: AccountNumber) -> AccountNumber {
     accounts::Wrapper::push_from(chain, ASKER)
         .decider(account)
         .get()
@@ -63,7 +63,7 @@ fn decider_of(chain: &Chain, account: AccountNumber) -> AccountNumber {
 
 /// `account`, which is on `auth-any` and has no owner, takes `key` as its
 /// owner.
-fn open_account_takes_owner(chain: &Chain, account: AccountNumber, key: &SigningKey) {
+pub(super) fn open_account_takes_owner(chain: &Chain, account: AccountNumber, key: &SigningKey) {
     ok(push(
         chain,
         vec![accounts::Wrapper::pack_from(account).claimOwner(claim(chain, key))],
@@ -478,7 +478,7 @@ fn a_frozen_account_decides_for_nobody_and_nobody_for_it(
 
 /// `account` is given the test service's module by its manager's key:
 /// code that sends what its caller names, as the account (`relay`).
-fn given_code(chain: &Chain, account: AccountNumber, manager: &SigningKey) {
+pub(super) fn given_code(chain: &Chain, account: AccountNumber, manager: &SigningKey) {
     let module = module_of(chain, DEFINER);
     let code = psibase::compress_code_quick(&module);
     ok(push(
@@ -496,7 +496,7 @@ fn given_code(chain: &Chain, account: AccountNumber, manager: &SigningKey) {
 }
 
 /// Anybody has the code `account` runs send `action` as the account.
-fn by_its_code(account: AccountNumber, action: Action) -> Action {
+pub(super) fn by_its_code(account: AccountNumber, action: Action) -> Action {
     t_definer::Wrapper::pack_from_to(ASKER, account).relay(action, false)
 }
 
@@ -504,7 +504,7 @@ fn by_its_code(account: AccountNumber, action: Action) -> Action {
 const NO_CODE: &str = "service account";
 /// What `setcode` refuses a sender with that is not the account and has
 /// no consent of it.
-const NOT_THE_ACCOUNT: &str = "sender must match service account";
+pub(super) const NOT_THE_ACCOUNT: &str = "sender must match service account";
 
 /// What the freeze of `account` is refused with while it runs code.
 fn runs_code(account: AccountNumber) -> String {
@@ -856,9 +856,9 @@ fn the_code_an_account_ran_gives_it_no_code_after_the_freeze(
 //   reads the bit.
 // - what this service does for the account as the sender is the same
 //   after the freeze as before it: `setAuthServ` (here: the bit stays),
-//   `signOut`, a sub-account made, named, or let act as her (`setActAs`
-//   reads the hold and not the freeze, and what such a sub-account then
-//   sends as her, `transact` refuses).
+//   `signOut`, a sub-account made, named, or let act as her (each of her
+//   sub-accounts is frozen with her: nothing is sent as one, and none is
+//   given code).
 // - what the freeze ends is her requests, and the code she ran makes
 //   none: `changeOwner`, `cancelRequest` and `ownerFreeze` are for the
 //   owner's entry (`as_its_owner`), which a service's call is not (here);
@@ -1097,7 +1097,11 @@ fn the_accounts_service_itself_runs_an_action_as_a_frozen_account(
 /// `who` signs in at the node's door with `keys`: the transaction of a
 /// sign-in, which names no block, with the claim and the proof of each
 /// key. The token, or what the door said.
-fn signs_in(chain: &Chain, who: AccountNumber, keys: &[&SigningKey]) -> Result<String, String> {
+pub(super) fn signs_in(
+    chain: &Chain,
+    who: AccountNumber,
+    keys: &[&SigningKey],
+) -> Result<String, String> {
     static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let nonce = 1000 + MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let now = std::time::SystemTime::now()

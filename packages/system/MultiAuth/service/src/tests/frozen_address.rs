@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 const HOST: &str = "psibase.io";
 
-fn request(account: AccountNumber, method: &str, target: &str) -> HttpRequest {
+pub(super) fn request(account: AccountNumber, method: &str, target: &str) -> HttpRequest {
     HttpRequest {
         host: format!("{account}.{HOST}"),
         method: method.into(),

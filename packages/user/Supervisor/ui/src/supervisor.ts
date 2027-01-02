@@ -1648,6 +1648,7 @@ export class Supervisor implements AppInterface {
     };
     private signing: Signing | undefined;
     private finishing = false;
+    private finishPosted = false;
 
     /** A signing begins: its head is not read yet (it is read where the signer first asks for it, inside `finish-tx`). */
     private beginSigning(): void {
@@ -1675,8 +1676,22 @@ export class Supervisor implements AppInterface {
         return { status: 200, headers: [{ key: "content-type", value: "application/octet-stream" }], body: { tag: "bytes", val: read.packed.slice() } };
     }
 
+    // An older page's transaction has no hostTx. Only the final post from
+    // Supervisor → transact:admin → host:http may leave during finishTx.
+    // A signer or a plugin called by the signer is not that post.
+    takeFinishingPush(): boolean {
+        const stack = this.context?.stack;
+        if (!this.finishing || this.finishPosted || stack?.peek(0)?.service !== "host" ||
+            stack.peek(1)?.service !== "transact" || stack.peek(2)?.service !== "supervisor") return false;
+        if (!underDock() && !(this.parentOrigination?.app === DOCK_APP &&
+            window.parent !== window && window.parent === window.top)) return false;
+        this.finishPosted = true;
+        return true;
+    }
+
     /** The legacy plugin's `finish-tx`: the one stretch in which a signing is in hand. */
     private finishTx(): any {
+        this.finishPosted = false;
         this.finishing = true;
         try {
             return this.supervisorCall(getCallArgs("transact", "admin", "admin", "finish-tx", []));

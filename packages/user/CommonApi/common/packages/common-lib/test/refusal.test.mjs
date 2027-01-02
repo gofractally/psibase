@@ -319,7 +319,16 @@ for (const [name, ask] of Object.entries(HELPERS)) {
     });
 }
 
-test("a refused push says the node's words too, where the node gave any", async () => {
+test("a browser page must ask Home instead of posting signed bytes directly", async (t) => {
+    const fetch = t.mock.method(globalThis, "fetch", async () => { throw Error("unexpected post"); });
+    await assert.rejects(rpc.pushPackedSignedTransactionToBlock("https://tokens.psibase.test/", new Uint8Array(1)), /dock.submitSigned/);
+    assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("a refused native push says the node's words too, where the node gave any", async (t) => {
+    const browser = globalThis.window;
+    delete globalThis.window;
+    t.after(() => { globalThis.window = browser; });
     const pushed = (status, body) => answering(status, body, () => rpc.pushPackedSignedTransactionToBlock("https://tokens.psibase.test/", new Uint8Array(1)));
     // Status 500: the node's cause with its text, which the page used to drop for its own sentence.
     const node = await pushed(500, REAL_NODE);

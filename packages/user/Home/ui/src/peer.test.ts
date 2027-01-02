@@ -41,10 +41,16 @@ const clock = () => {
 const node = () => {
     const sockets: { account: string; instance: string; labels: string[]; delivery(d: Delivery): void }[] = [];
     const sent: { from: string; to: string; app: string; kind: number; data: Uint8Array; instance?: string }[] = [];
+    /** The accounts their owners froze (the test says which, and when): asked at each `send`, as the node asks it. */
+    const frozen = new Set<string>();
+    /** `slow.wait`: the node's word for a `send` comes only once the test lets it. (None set: no send waits a turn.) */
+    const slow = { wait: undefined as Promise<void> | undefined };
     let made = 0;
     return {
         sent,
         sockets,
+        frozen,
+        slow,
         link: (account: string, delivery: (d: Delivery) => void, opened?: (instance: string) => void): Link => {
             // (As the node does: an instance id for each connection, new each time.)
             const mine = { account, instance: (++made).toString(16).padStart(16, "0"), labels: [] as string[], delivery };
@@ -54,6 +60,10 @@ const node = () => {
                 cost: { sent: 0, received: 0, messagesOut: 0, messagesIn: 0, opened: 1 },
                 labels: (apps) => void (mine.labels = apps),
                 send: async (to, app, kind, data, instance): Promise<Status> => {
+                    if (slow.wait) await slow.wait;
+                    // (A frozen account sends nothing, whatever it is: asked before the label and the instance are
+                    // looked at; nothing is passed on and nothing is noted as sent.)
+                    if (frozen.has(account)) return "frozen";
                     if (!mine.labels.includes(app)) return "not-present";
                     const targets = sockets.filter((other) => other !== mine && other.account === to && other.labels.includes(app) && (instance === undefined || other.instance === instance));
                     if (instance !== undefined && targets.length === 0) return "no-instance";
@@ -886,5 +896,85 @@ describe("instances and calls", () => {
         alice.say(1, "chat", { op: "call", id: 5, account: "bob", data: envelope("chat", "knock", { id: 1n }) });
         await long();
         expect(alice.replies(1).at(-1)).toMatchObject({ id: 5, ok: false, code: "rate" });
+    });
+});
+
+// AN ACCOUNT ITS OWNER FROZE SENDS NOTHING: the node answers its every `send` "frozen" (the introducer's status 6,
+// asked at each send, so a connection opened before the freeze is answered so too). The page that asked is told so
+// in words of its own, whichever of the three it asked for. Alice is frozen here; she and bob are each other's
+// contacts, and both have a chat page that is present. THE WORDS NAME THE FROZEN ACCOUNT, which is the dock's own
+// (alice), and never the account the page named (bob: every case here names him, and he is not frozen).
+describe("an account its owner froze: what its page is told of what the node did not send", () => {
+    /** What alice's page is told, as a page reads it: the code, and the words, written out. */
+    const refusal = (id: number) => ({ dock: 1, type: "peer-reply", id, ok: false, code: "frozen", message: "alice is frozen by its owner: it sends nothing" });
+    const told = (dock: ReturnType<typeof dockOf>, ...ids: number[]) => dock.replies(1).filter((reply) => ids.includes(reply.id));
+
+    // FAULT: the branch for "frozen" out of what the node said of a `send` (peer.ts): the page is told "unavailable"
+    // and "the node did not take it", as for a status the dock has no words for. FAULT, for whose name the words
+    // say, in this case and the two after it: the account the page named put into them: "bob is frozen by its owner".
+    it("A PAGE'S `send`: it fails with the code \"frozen\" and the words that say whose account is frozen (the dock's own) and by whom", async () => {
+        const { net, alice } = strictPair();
+        net.frozen.add("alice");
+        alice.say(1, "chat", { op: "send", id: 2, account: "bob", data: envelope("chat", "knock") });
+        await long();
+        expect(told(alice, 2)).toEqual([refusal(2)]);
+    });
+
+    // FAULT, for what the page is told: the same branch out ("unavailable" and the old words). FAULT, for the call
+    // being closed: the refusal said to the page and the call left waiting (the branch answers the page itself and
+    // does not go through what ends a call that was not sent): the same call asked again is refused "rate" (a call
+    // with that id waits already), and the first call's time running out says a second thing of it (over, 0 heard).
+    it("A PAGE'S `call`: it fails the same, AND ITS CALL IS CLOSED: the same call may be asked again at once, and the first one's time running out says nothing more of it", async () => {
+        const { time, net, alice } = strictPair();
+        net.frozen.add("alice");
+        alice.say(1, "chat", { op: "call", id: 2, account: "bob", data: envelope("chat", "knock", { id: 7n }) });
+        await long();
+        const refused = told(alice, 2);
+        // (Frozen no longer, WHICH IS THE TEST'S OWN DEVICE: on the chain no action clears an owner's freeze. It is
+        // what lets the call's own id, 7, be asked again: it is taken only where the first call is over.)
+        net.frozen.delete("alice");
+        alice.say(1, "chat", { op: "call", id: 3, account: "bob", data: envelope("chat", "knock", { id: 7n }) });
+        await long();
+        const again = told(alice, 3);
+        // (A call's time, for both had the first been left waiting: the second is over with nothing heard.)
+        time.pass(CALL_MS);
+        expect({ refused, again, afterTheTime: told(alice, 2, 3) }).toEqual({
+            refused: [refusal(2)],
+            again: [],
+            afterTheTime: [refusal(2), { dock: 1, type: "peer-reply", id: 3, ok: true, value: 0 }],
+        });
+    });
+
+    // FAULT, for "at once": "frozen" left out of what the node said of the question (peer.ts): nothing is said until
+    // the time is out, and then "not here" ({ ok: true, value: false }). FAULT, for "nothing more": the refusal said
+    // and the question left waiting with its timer: the time running out answers it a second time, "not here".
+    it("THE QUESTION \"is bob here for this app?\": refused AT ONCE with the same code and words, before its time is out, and the time running out later says nothing more", async () => {
+        const { time, net, alice } = strictPair();
+        net.frozen.add("alice");
+        alice.say(1, "chat", { op: "is-present", id: 2, account: "bob" });
+        await long();
+        const atOnce = told(alice, 2);
+        time.pass(ASK_MS);
+        expect({ atOnce, afterTheTime: told(alice, 2) }).toEqual({ atOnce: [refusal(2)], afterTheTime: [refusal(2)] });
+    });
+
+    // THE LIMIT OF "AT ONCE": the node's word is the refusal only while the question still waits. Here the node is
+    // slow, and says "frozen" after the question's time. (`atTheTime` is "not here" and not the refusal: so the word
+    // was indeed held back until after it.)
+    // FAULT: the guard that the question still waits out of what the node said of it (peer.ts, `asking.delete(key)`
+    // beside the two statuses): the late word answers a question that is over, a second reply, the refusal.
+    it("THE NODE'S \"frozen\" COMES AFTER THE QUESTION'S TIME: the page was told \"not here\" once, when the time was out, and the late word says nothing more", async () => {
+        const { time, net, alice } = strictPair();
+        net.frozen.add("alice");
+        let answer = () => undefined as void;
+        net.slow.wait = new Promise<void>((go) => (answer = go));
+        alice.say(1, "chat", { op: "is-present", id: 2, account: "bob" });
+        await long();
+        time.pass(ASK_MS);
+        const atTheTime = told(alice, 2);
+        answer();
+        await long();
+        const notHere = { dock: 1, type: "peer-reply", id: 2, ok: true, value: false };
+        expect({ atTheTime, afterTheWord: told(alice, 2) }).toEqual({ atTheTime: [notHere], afterTheWord: [notHere] });
     });
 });

@@ -6,11 +6,9 @@ mod policy;
 use policy::{register_hook, ConnectionPin};
 
 const ACTIONS: &str = "actions";
-const CLAIMS: &str = "claims";
 const EVIDENCE: &str = "evidence";
 const LATCH_SENDER: &str = "latch-sender";
 const LATCH_ACTIONS: &str = "latch-actions";
-const SENDER_HOOK: &str = "sender-hook";
 const PRE_PUBLISH_HOOKS: &str = "pre-publish-hooks";
 const PUBLICATION_STARTED: &str = "publication-started";
 const CONNECTION: &str = "connection";
@@ -102,18 +100,6 @@ impl OpenTx {
         actions
     }
 
-    pub(crate) fn add_claim(claim: Claim) {
-        let mut claims: Vec<Claim> = load(CLAIMS).unwrap_or_default();
-        claims.push(claim);
-        store(CLAIMS, &claims);
-    }
-
-    pub(crate) fn take_claims() -> Vec<Claim> {
-        let claims = load(CLAIMS).unwrap_or_default();
-        open_tx_table().delete(CLAIMS);
-        claims
-    }
-
     pub(crate) fn add_evidence(claim: Claim, proof: Vec<u8>) -> Result<(), &'static str> {
         if Self::publication_started() {
             return Err("cannot add evidence during publication");
@@ -197,17 +183,5 @@ impl OpenTx {
             rawData: packed,
         });
         Ok(())
-    }
-
-    pub(crate) fn set_sender_hook(plugin: String) {
-        store(SENDER_HOOK, &plugin);
-    }
-
-    pub(crate) fn sender_hook() -> Option<String> {
-        load(SENDER_HOOK)
-    }
-
-    pub(crate) fn clear_sender_hook() {
-        open_tx_table().delete(SENDER_HOOK);
     }
 }

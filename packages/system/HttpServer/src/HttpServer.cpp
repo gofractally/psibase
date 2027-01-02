@@ -10,6 +10,7 @@
 #include <psio/pssz_view.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/system/Accounts.hpp>
+#include <services/system/BrowserSubmission.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
@@ -524,6 +525,23 @@ namespace SystemService
       constexpr auto transactService   = AccountNumber{"transact"};
       constexpr auto signInPath        = "/sign-in.html";
 
+      bool isPush(AccountNumber service, std::optional<AccountNumber> server, const HttpRequest& req)
+      {
+         return req.method == "POST" &&
+                (service == transactService || server == RTransact::service) &&
+                req.path() == "/push_transaction";
+      }
+
+      HttpReply submitRefusal()
+      {
+         constexpr std::string_view msg =
+             R"({"error":"Submit transactions through Home and Supervisor"})";
+         return {.status      = HttpStatus::forbidden,
+                 .contentType = "application/json",
+                 .body        = std::vector(msg.begin(), msg.end()),
+                 .headers     = {{"Cache-Control", "no-store"}}};
+      }
+
       // Requests that must work with no session, or nobody could get one.
       bool gateExempt(AccountNumber service, const HttpRequest& req)
       {
@@ -535,24 +553,6 @@ namespace SystemService
             return true;
          // Shared library, root-domain lookup and the cookie-install endpoint.
          if (service == HttpServer::commonApiService)
-            return true;
-         // A SIGNED TRANSACTION PUSHED THROUGH AN APP'S OWN HOST
-         // (`POST /proxy/transact/push_transaction`) is the request that is
-         // exempt at `transact`'s own host, below, for the same reason: it
-         // carries its own signature, which `transact` verifies, and the
-         // signer pays. A page does not ask another app's host
-         // (gofractally/psibase#2328), so a page with a transaction to send
-         // for somebody who is signed in to NOTHING has only this address
-         // for it: an invite's accept page, whose visitor has no account,
-         // no session and maybe no billing identity, and whose transaction
-         // is signed by the invite's key (packages/user/Invite/ui/src/
-         // accept.ts). Without this, `servedSignedOut` refused it with every
-         // other `/proxy/…` and an invite could not be accepted on a network
-         // that gates (2026-12-10; proved on the gate chain,
-         // demo/e2e/gate-walk.mjs). NOTHING ELSE OF `/proxy/` IS LET
-         // THROUGH: this one service, this one path, a POST. It exposes
-         // nothing that the same request at `transact`'s host did not.
-         if (req.method == "POST" && req.path() == "/proxy/transact/push_transaction")
             return true;
          if (service == transactService)
          {
@@ -1577,6 +1577,20 @@ namespace SystemService
 
       // First check the registered server
       auto                     registered = getServer(service);
+      if (isPush(service, registered, req))
+      {
+         auto from = [&](std::string_view account)
+         {
+            auto url = getSiblingUrl(req, std::optional{sock}, AccountNumber{account}, false);
+            url.pop_back();
+            return url;
+         };
+         if (!http_detail::maySubmit(req, proxied, root.empty(), from))
+         {
+            sendReplyImpl(HttpServer::service, sock, submitRefusal(), via());
+            return;
+         }
+      }
       std::optional<HttpReply> result;
       psibase::AccountNumber   server;
 
@@ -1761,6 +1775,8 @@ namespace SystemService
 
       std::optional<HttpReply> result;
       auto                     registered = getServer(service);
+      if (isPush(service, registered, req))
+         return submitRefusal();
       if (registered)
       {
          // The virtual `/graphql` of a service that answers pql, as in serve

@@ -7,7 +7,7 @@ Each row links to the page with the details.
 
 | Page                                  | Covers                                       |
 | ------------------------------------- | -------------------------------------------- |
-| [Browser host](browser-status.md)     | frames, session state, receipts and consent  |
+| [Browser host](browser-status.md)     | frames, session state, submission, receipts and consent  |
 | [Terminal client](terminal-status.md) | commands, sign-in, files and networks        |
 | [Shared terminal process](process.md) | attachment, isolation and tests              |
 | [Query transport](transport.md)       | compiled queries, compatibility and fallback |

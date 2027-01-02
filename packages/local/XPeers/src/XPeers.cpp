@@ -7,6 +7,7 @@
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/local/XTimer.hpp>
+#include <services/system/Accounts.hpp>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 
@@ -494,20 +495,16 @@ namespace
          auto session = to<RTransact>().getSession(req);
          user         = http_detail::nodeSessionUser(session.user, session.bearer, req);
       }
-      bool okay;
+      bool listed;
+      bool anybody;
       PSIBASE_SUBJECTIVE_TX
       {
-         okay = false;
-         if (user && XPeers{}.open<PeerUsernameTable>().get(*user))
-            okay = true;
-         else
-         {
-            auto options = to<XAdmin>().options();
-            if (options.p2p)
-               okay = true;
-         }
+         listed  = user && XPeers{}.open<PeerUsernameTable>().get(*user).has_value();
+         anybody = to<XAdmin>().options().p2p;
       }
-      if (okay)
+      // SAFETY: asked as each link is made: the list lets in no account
+      // that its owner froze.
+      if (anybody || (listed && !frozenByItsOwner(*user)))
          return {};
       return error(user ? HttpStatus::forbidden : HttpStatus::unauthorized, "Not authorized");
    }

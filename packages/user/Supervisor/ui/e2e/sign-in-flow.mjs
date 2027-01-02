@@ -81,8 +81,8 @@ const C = process.argv[5] ?? readableName("fc1");
 // A SIGN-UP ENDS IN ANOTHER WINDOW: the vault's, which goes on to Home. The visitor's page is `p.page` afterwards,
 // not the page the step began with. And a passkey opens its account only in the window it was made in (signin-lib.mjs
 // `openVault`): the order of the steps below keeps every later log-in in that window.
-/** The request by which the invite's page creates the account: the creating transaction, sent from that page. */
-const CREATION = (u) => u.host === `invite.${root}` && u.pathname === "/proxy/transact/push_transaction";
+/** Supervisor sends the account creation transaction on behalf of the invite page. */
+const CREATION = (u) => u.host === `transact.${root}` && u.pathname === "/push_transaction";
 // (In the Safari storage mode too an account's first entry into the app takes no passkey, for an account chosen for
 // the app a moment after it was made and at the end of a sign-up that goes on to the app: the vault's own page hands
 // its frame under the sign-in pages the account's signing key, gofractally/psibase#3252. No check is open for it.)
@@ -618,7 +618,7 @@ await step(g, `${G} is created on the chain but neither window hears so: coming 
     await toNameScreen(g, g.handle);
     await page.fill(`${NAME_FORM} #handle`, G);
     await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), G, { timeout: T });
-    // The invite's page sends the creating transaction, and the node's answer never reaches it: so the vault's
+    // Supervisor sends the creating transaction, and the node's answer never reaches it: so the vault's
     // window, which waits for the invite's page, never hears either.
     await page.route(CREATION, async (route) => {
         await route.fetch().catch(() => undefined);
@@ -686,8 +686,8 @@ await step(h, `a passkey made for ${H}, which went to somebody else: in a browse
     await page.fill(`${NAME_FORM} #handle`, H);
     await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), H, { timeout: T });
     // The passkey is made for a name that is free, in the vault's window. Somebody else takes the name in the
-    // instant between that and the account being created: here, while the creating transaction, which the invite's
-    // page sends when the vault's window has told it the keys, is held.
+    // instant between that and the account being created: here, while the creating transaction, which
+    // Supervisor sends when the vault's window has told it the keys, is held.
     let held = 0;
     await page.route(CREATION, async (route) => {
         if (held++ === 0) {

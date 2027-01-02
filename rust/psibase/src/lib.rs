@@ -143,6 +143,7 @@ pub use semver::*;
 pub use serve_http::*;
 pub use service::*;
 pub use service_entry::*;
+pub use services::packages::{Meta, PackageExport, PackageRef};
 pub use sha256::*;
 #[cfg(not(target_family = "wasm"))]
 pub use site_files::{files_stored, files_tiers};

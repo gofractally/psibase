@@ -147,11 +147,11 @@ The macro generates a `Wrapper`, the `action_structs` and a schema from the serv
 | For | Artifact | Kept in step by |
 |---|---|---|
 | Any Rust crate | The service crate itself (`myapp::Wrapper`) | Being the definition |
-| System code that cannot depend on the crate | A hand-written mirror in `rust/psibase/src/services/` | Its `verify_schema` test |
+| System code that cannot depend on the crate | A hand-written mirror in `rust/psibase/src/services/` | Its name in `rust/psibase/tests/verify_schema.rs` |
 | C++ | A hand-written header in `include/services/user/` | `CHECK_SCHEMA(MyApp)` in a C++ test |
 | Tools, the CLI, other languages | The schema inside the package, served at `packages.<root>/schema?service=myapp` | Generated at build |
 
-For a C++ service the header with `PSIO_REFLECT` is the definition, and the Rust mirror carries the `verify_schema` test.
+For a C++ service the header with `PSIO_REFLECT` is the definition, and the Rust mirror is named in `rust/psibase/tests/verify_schema.rs`.
 
 **A mirror without its schema test is a bug waiting to happen.** Add the test in the same change as the mirror.
 

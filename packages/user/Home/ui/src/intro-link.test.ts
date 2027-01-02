@@ -155,6 +155,17 @@ describe("the dock's connection to the introducer", () => {
         expect(t.got).toEqual([{ type: "delivery", from: "bob", app: "chat", kind: 0, data: new Uint8Array([9]), instance: "0000000000000def" }]);
     });
 
+    // FAULT: "frozen" left out of `STATUS` (intro-wire.ts): the number has no name, and the send resolves with "unknown".
+    it("THE NODE ANSWERS A SEND WITH STATUS 6 (the owner of the account froze it: it sends nothing): the send resolves with that word, \"frozen\"", async () => {
+        const t = setup();
+        t.link.labels(["chat"]);
+        await settle();
+        t.node(0, hello("alice"));
+        const sent = t.link.send("bob", "chat", KIND.blob, new Uint8Array(1));
+        t.node(0, result(1, 6));
+        expect(await sent).toBe("frozen");
+    });
+
     it("rejects what waits when the node does not answer or the connection drops, and opens it again while there are labels", async () => {
         const t = setup();
         t.link.labels(["chat"]);

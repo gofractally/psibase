@@ -1,5 +1,6 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
+use crate::services::packages::{Meta, PackageExport, PackageRef};
 use crate::services::{
     brotli_svc::brotli_impl, dyn_ld, http_server, ipfs, packages, producers, setcode, sites,
     transact, x_sites,
@@ -11,7 +12,7 @@ use crate::{
     preapprove_action, reg_server, remove_code_action, solve_dependencies, version_match,
     AccountName, AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow, GenesisService,
     MethodNumber, NullSchemaFetcher, PackageDisposition, PackageOp, PackagePreference,
-    SchemaFetcher, ServiceSchema, ServiceWrapper, Version,
+    SchemaFetcher, SchemaMap, ServiceSchema, ServiceWrapper, Version,
 };
 use anyhow::{anyhow, Context};
 use async_trait::async_trait;
@@ -99,67 +100,6 @@ pub fn compress_content(
     } else {
         (content.to_vec(), None)
     }
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::PsszView,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub struct PackageRef {
-    pub name: String,
-    pub version: String,
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::PsszView,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub struct PackageExport {
-    pub name: String,
-    pub service: AccountNumber,
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Default,
-    PartialEq,
-    Eq,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub struct Meta {
-    pub name: String,
-    pub version: String,
-    pub scope: String,
-    pub description: String,
-    pub depends: Vec<PackageRef>,
-    pub accounts: Vec<AccountNumber>,
-    pub services: Vec<AccountNumber>,
-    pub exports: Vec<PackageExport>,
 }
 
 impl Meta {
@@ -487,10 +427,6 @@ fn set_code_of(account: AccountNumber, module: &[u8], code: Vec<u8>) -> Action {
     let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
     setcode::Wrapper::pack_from(account).setCode(account, 0, 0, inflated_size, code.into())
 }
-
-/// The schemas of services by account. A schema is shared (`Arc`): a map
-/// is cloned to hand it to the schema-driven codec's handlers.
-pub type SchemaMap = HashMap<AccountNumber, std::sync::Arc<ServiceSchema>>;
 
 /// An action as a person writes it (`postinstall.json`, the CLI): `data`
 /// holds the arguments as JSON, packed with the schema of `service`;
