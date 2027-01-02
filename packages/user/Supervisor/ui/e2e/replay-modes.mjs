@@ -22,7 +22,7 @@
 //      "Another transaction of <account> was signed elsewhere a moment
 //      ago: try again." They press again and it is applied;
 //   6  the owner key's transaction from the sign-in pages ("Change it to
-//      your passkey": sequenced) on an account of its own.
+//      your passkey") is NOT sequenced: the account's `txSequence` stays.
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem \
 //   CHAIN_DIR=<chain directory> PSIBASE=<path to the psibase client> \
@@ -360,14 +360,13 @@ await step("5", `device B's push is held while device A sends, twice: B's person
     return `B signed ${b.signed.slice(bi).map((s) => s[0]).join(", ")}; A took ${a1} and ${a2}; B read "${shown}"; the retry, ${third}, was applied`;
 });
 
-await step("6", `the owner key's transaction from the sign-in pages (${O}: "Change it to your passkey") is sequenced: the account's txSequence is the head's time`, null, async () => {
+await step("6", `the owner key's transaction from the sign-in pages (${O}: "Change it to your passkey") is NOT sequenced: the signing key is replaced, and the account's txSequence is what it was`, null, async () => {
     const owner = heldByKeyFile(O);
     const c = await device("C");
     await importKey(c, O, owner);
     const page = c.page;
     await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${O}`);
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
-    const at = Number((await head(c)).headTime);
     const before = await txSequence(c, O);
     await page.click("text=Change it to your passkey");
     await page.waitForSelector("#import-key", { timeout: T });
@@ -377,9 +376,9 @@ await step("6", `the owner key's transaction from the sign-in pages (${O}: "Chan
     const r = await record(c, O);
     check(String(r.active.seq) === "1", `the signing key was not replaced: ${JSON.stringify(r)}`);
     const chain = await txSequence(c, O);
-    check(chain > before && chain >= at && chain <= at + 120, `txSequence went from ${before} to ${chain}; the head's time was ${at}`);
+    check(chain === before, `txSequence went from ${before} to ${chain}: a transaction of ${O} used a sequence`);
     await snap(c, "owner-key");
-    return `txSequence ${before} -> ${chain}; the head's time was ${at}`;
+    return `the signing key replaced; txSequence ${before} before and after`;
 });
 
 // THE SIGN-UP WITH A PASSKEY. The account is created by the node's sign-up
