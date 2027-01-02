@@ -12,7 +12,8 @@
 //     goes to the desk of that road as it did.
 //
 // WHAT IS PLAYED: the supervisor's frame (what it is asked, in order, and what it answers), the tab's stores, the
-// port of a frame's message, and the hand that sends the signed bytes. WHAT IS REAL: the desk, its table of
+// port of a frame's message, and the hand that sends the signed bytes (the real one, proved-send.ts `forwardProof`,
+// in the cases that say so: the supervisor's frame is played under it there). WHAT IS REAL: the desk, its table of
 // sentences, the address (key-round.ts `enrollAddress`), the keeping of the fragment (kept-fragment.ts), the reader
 // of the signed bytes and the desk of the signed-in road (proved-send.ts), and the supervisor's own rule for a
 // round's word (Supervisor ui enroll-note.ts `isWord`). THE CHAIN'S RULE FOR A NAME'S NUMBER IS PLAYED where the desk
@@ -31,7 +32,7 @@ import { isWord } from "../../../Supervisor/ui/src/enroll-note";
 import { mayBeAccount } from "./arrive";
 import { ROUND_KEY, SAID, enrollDesk } from "./enroll";
 import { FRAGMENT_KEY, type Keeper, placeForRound, takeFragment } from "./kept-fragment";
-import { NOT_SENT, NO_CONFIRMATION, proofDesk } from "./proved-send";
+import { NOT_SENT, NO_CONFIRMATION, forwardProof, proofDesk } from "./proved-send";
 
 const SUPERVISOR = "https://supervisor.example";
 const NOW = 1_800_000_000_000;
@@ -68,15 +69,15 @@ const submitOf = (bytes: unknown = signed()) => ({ dock: 1, type: "submit-signed
 
 type Result = { status: number; applied?: boolean; error?: string };
 
-/** THE DESK, with the dock's facts as the test sets them; what was asked of the supervisor's frame, where the tab was taken, and what was handed over to be sent. */
-const dock = (given: { keeper?: Keeper; who?: string | null; front?: boolean; signUp?: unknown; begin?: unknown; became?: unknown; sent?: Result; waits?: string[]; fails?: boolean } = {}) => {
+/** THE DESK, with the dock's facts as the test sets them; what was asked of the supervisor's frame, where the tab was taken, and what was handed over to be sent. `send`: the hand that sends, where a case brings the real one; played otherwise. */
+const dock = (given: { keeper?: Keeper; who?: string | null; front?: boolean; signUp?: unknown; begin?: unknown; became?: unknown; sent?: Result; waits?: string[]; fails?: boolean; send?: typeof forwardProof } = {}) => {
     const facts = { who: null as string | null | undefined, front: true, signUp: { asked: true, app: "shop" } as unknown, begin: { ok: true } as unknown, became: { is: "made", owner: OWNER, active: ACTIVE } as unknown, sent: { status: 200, applied: true } as Result, waits: [] as string[], fails: false, ...given };
     const keeper = given.keeper ?? tab();
     const fragments = tab();
     const asked: Record<string, unknown>[] = [];
     const releases: (() => void)[] = [];
     const went: string[] = [];
-    const sends: { args: unknown[]; alive: () => boolean; signal: AbortSignal }[] = [];
+    const sends: { args: unknown[]; alive: (at: "send" | "answer") => boolean; signal: AbortSignal }[] = [];
     const held: AbortSignal[] = [];
     let frames = 0;
     let rounds = 0;
@@ -103,6 +104,7 @@ const dock = (given: { keeper?: Keeper; who?: string | null; front?: boolean; si
         go: (address) => void went.push(address),
         send: (...args) => {
             sends.push({ args, alive: args[2], signal: args[3] });
+            if (given.send) return given.send(...args);
             return facts.waits.includes("send") ? new Promise((done) => sendings.push(done)) : Promise.resolve(facts.sent);
         },
         hold: (signal) => void held.push(signal),
@@ -479,8 +481,11 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
         expect([(await asked).said, next.said, d.record()?.name]).toEqual([[refusal("busy", "A new account is already being set up in this tab.")], [], "carol"]);
     });
 
-    it("WHILE THE FRAME WAS ASKED, THE TAB'S RECORD BECAME ANOTHER ROUND'S: none is said of the round asked about, and that record is not touched", async () => {
-        const d = await begun({ became: { is: "none" } });
+    it.each([
+        ["the vault made for the name is there no more", { is: "none" }],
+        ["no vault was made, and why", { is: "cancelled", cause: "taken" }],
+    ])("WHILE THE FRAME WAS ASKED, THE TAB'S RECORD BECAME ANOTHER ROUND'S (the frame's word: %s): none is said of the round asked about, and that record is not touched", async (_what, became) => {
+        const d = await begun({ became });
         d.facts.waits = ["dock/enrollment"];
         const asked = d.says(ENROLLMENT);
         await settle();
@@ -501,6 +506,31 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
         change(d.facts);
         d.release();
         expect([(await asked).said, d.record()?.word]).toEqual([[answer], WORD]);
+    });
+
+    it.each([
+        ["somebody signed in: none", (facts: ReturnType<typeof dock>["facts"]) => void (facts.who = "bob"), { state: "none" }],
+        ["the app left the front", (facts: ReturnType<typeof dock>["facts"]) => void (facts.front = false), refusal("not-in-front", "This app is not the one in front.")],
+    ])("WHILE THE FRAME WAS ASKED WHAT BECAME OF THE ROUND, %s, AND THE FRAME'S WORD IS THAT NO VAULT WAS MADE, which it says once: answered by how things stand when its word comes, AND THE CAUSE IS KEPT WITH THE RECORD. The next asking, in front with nobody signed in, is told it in its sentence, once, and the frame is not asked about that round again", async (_what, change, answer) => {
+        const d = await begun({ became: { is: "cancelled", cause: "held" } });
+        d.facts.waits = ["dock/enrollment"];
+        const asked = d.says(ENROLLMENT);
+        await settle();
+        change(d.facts);
+        d.release();
+        const then = (await asked).said;
+        const kept = d.record()?.ended;
+        // (What the frame would say of that round from now on: it has no outcome of it any more.)
+        Object.assign(d.facts, { who: null, front: true, waits: [], became: { is: "cancelled", cause: "not-made" } });
+        d.asked.length = 0;
+        const [first, second] = [await d.says(ENROLLMENT), await d.says(ENROLLMENT)];
+        expect([then, kept, first.said, second.said, d.types()]).toEqual([
+            [answer],
+            "held",
+            [{ state: "cancelled", name: "alice", request: REQUEST, words: "This browser already has a vault for alice." }],
+            [{ state: "none" }],
+            ["dock/sign-up-app", "dock/sign-up-app"],
+        ]);
     });
 
     it.each([
@@ -687,23 +717,57 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         expect([first.said, second.said, d.sends.length]).toEqual([[answer], [{ status: 200, applied: true }], 2]);
     });
 
-    it("WHAT IS HANDED OVER TO BE SENT: the app, the bytes as they came, and NO PERSON; it is alive only while nobody is signed in and the app is in front; and the page is held from loading anew by itself until the answer is in", async () => {
+    it("WHAT IS HANDED OVER TO BE SENT: the app, the bytes as they came, and NO PERSON; BEFORE THE BYTES LEAVE it is alive only while nobody is signed in and the app is in front, and FOR THE FRAME'S ANSWER it is alive however things stand; and the page is held from loading anew by itself until the answer is in", async () => {
         const d = await begun({ waits: ["send"] });
         const bytes = signed();
         const answered = d.says(submitOf(bytes));
         await settle();
         const { args, alive, signal } = d.sends[0];
-        const lives = [alive()];
+        const lives = [[alive("send"), alive("answer")]];
         d.facts.front = false;
-        lives.push(alive());
+        lives.push([alive("send"), alive("answer")]);
         d.facts.front = true;
         d.facts.who = "bob";
-        lives.push(alive());
+        lives.push([alive("send"), alive("answer")]);
         d.facts.who = null;
         const during = [d.held[0] === signal, signal.aborted];
         d.sendings[0]({ status: 200, applied: true });
         await answered;
-        expect([args.length, args[0], args[1] === bytes, lives, during, signal.aborted]).toEqual([4, "shop", true, [true, false, false], [true, false], true]);
+        expect([args.length, args[0], args[1] === bytes, lives, during, signal.aborted]).toEqual([4, "shop", true, [[true, true], [false, true], [false, true]], [true, false], true]);
+    });
+
+    it.each([
+        ["the app left the front", (facts: ReturnType<typeof dock>["facts"]) => void (facts.front = false)],
+        ["somebody signed in", (facts: ReturnType<typeof dock>["facts"]) => void (facts.who = "bob")],
+    ])("(g) AN ANSWER \"IN A BLOCK\" THAT ARRIVES AFTER %s STILL MARKS THE ROUND, AND THE APP IS ANSWERED WHAT THE FRAME ANSWERED: through the real hand that sends (proved-send.ts `forwardProof`), with the supervisor's frame played under it. A further one is refused as in a block, and the frame was posted to once", async (_what, change) => {
+        /** The port the hand listens on for the frame's answer, and the frame it posts to. */
+        const reply = { onmessage: (_event: { data: unknown }) => {}, close() {} };
+        const postMessage = vi.fn();
+        class Frame {
+            src = "https://supervisor.example.test/host.html";
+            contentWindow = { postMessage };
+            dataset = { ready: "1" };
+        }
+        vi.stubGlobal("window", globalThis);
+        vi.stubGlobal("location", new URL("https://home.example.test/"));
+        vi.stubGlobal("HTMLIFrameElement", Frame);
+        vi.stubGlobal("document", { body: {}, getElementById: () => new Frame() });
+        vi.stubGlobal("MutationObserver", class { observe() {} disconnect() {} });
+        vi.stubGlobal("MessageChannel", class { port1 = reply; port2 = { close() {} }; });
+        try {
+            const d = await begun({ send: forwardProof });
+            const first = d.says(submitOf());
+            await settle();
+            change(d.facts);
+            reply.onmessage({ data: { status: 200, applied: true } });
+            const answered = await first;
+            const marked = d.record()?.inBlock;
+            Object.assign(d.facts, { who: null, front: true });
+            const second = await d.says(submitOf());
+            expect([answered.said, marked, second.said, postMessage.mock.calls.length]).toEqual([[{ status: 200, applied: true, error: "" }], true, [unsent("in-a-block", "The network already has this new account's request.")], 1]);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it("IN THEIR TURN: in front, the host's sign-up app, a vault made, the bytes, on its way, in a block; each is refused while what comes before it stands", async () => {
@@ -757,6 +821,27 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         const kept = d.record();
         d.release();
         expect([((await asked).said[0] as { why: string }).why, d.record(), d.sends]).toEqual([why, kept, []]);
+    });
+
+    it("WHILE THE FRAME WAS ASKED WHAT BECAME OF THE ROUND, THE APP LEFT THE FRONT, AND THE FRAME'S WORD IS THAT NO VAULT WAS MADE, which it says once: refused as not in front, nothing is sent, AND THE CAUSE IS KEPT WITH THE RECORD; the app's next `enrollment` is told it in its sentence, once, and the frame is not asked about that round again", async () => {
+        const d = await begun({ became: { is: "cancelled", cause: "no-secret" } });
+        d.facts.waits = ["dock/enrollment"];
+        const asked = d.says(submitOf());
+        await settle();
+        d.facts.front = false;
+        d.release();
+        const then = (await asked).said;
+        // (What the frame would say of that round from now on: it has no outcome of it any more.)
+        Object.assign(d.facts, { front: true, waits: [], became: { is: "cancelled", cause: "not-made" } });
+        d.asked.length = 0;
+        const [first, second] = [await d.says(ENROLLMENT), await d.says(ENROLLMENT)];
+        expect([then, first.said, second.said, d.types(), d.sends]).toEqual([
+            [unsent("not-in-front", "This app is not the one in front.")],
+            [{ state: "cancelled", name: "alice", request: REQUEST, words: "This device made a passkey, but it can't produce the secret this network derives your keys from." }],
+            [{ state: "none" }],
+            ["dock/sign-up-app", "dock/sign-up-app"],
+            [],
+        ]);
     });
 
     it("A BLOCK'S MARK IS WRITTEN ONLY ON THE RECORD OF THE ROUND THE TRANSACTION WAS SENT FOR: where the tab's record is another round's when the answer comes, that record is not marked", async () => {

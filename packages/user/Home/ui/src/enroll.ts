@@ -20,7 +20,8 @@
 //
 // NOTHING IS READ BUT WHEN A FRAME ASKS: no clock runs here, and nothing is asked again by itself. What became of a
 // round is asked of the supervisor's frame each time (`dock/enrollment`): it alone sees the vault and the chain's
-// record of the name.
+// record of the name. (But for why no vault was made, which that frame says once: where the app was not told then,
+// the cause waits with the tab's record, and is said from there: `keepEnded`.)
 //
 // THE TAB'S RECORD (`ROUND_KEY`) is a record of a request and no permission: the app, the name, the app's own value
 // for the round (`request`, as text: the tab's store holds text), the place to come back to, and the round's word,
@@ -58,9 +59,10 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *                           makes no accounts or did not answer the sign-in page; the making failed; the tab came
  *                           back with no outcome; or the new passkey's session could not be made, where the passkey
  *                           and a vault that is not yet an account's are left in this browser.
- *   kept-apart              one sentence for the three ends it stands for (Supervisor ui host/enroll.ts): nobody
- *                           took the frame's note, where nothing was made; and a vault was made whose keys the
- *                           frame cannot be given, where a passkey is left.
+ *   kept-apart              one sentence for the ends it stands for (Supervisor ui host/enroll.ts, and
+ *                           sign-in/enroll-round.ts): nobody took the frame's note, or the sign-in page took it and
+ *                           did not find the round's word in its database, where nothing was made; and a vault was
+ *                           made whose keys the frame cannot be given, where a passkey is left.
  */
 export const SAID = {
     refused: {
@@ -118,8 +120,9 @@ export const ROUND_KEY = "psibase-home-enroll";
 /**
  * THE RECORD. `request`: the app's value, as text (hex.ts). `resume`: the app's place, WITHOUT ITS FRAGMENT (a place's
  * fragment has one keeper, kept-fragment.ts). `inBlock`: this round's signed transaction was answered "in a block";
- * it is not said to the app. `ended`: the supervisor's frame said, while a signed transaction was asked for, that the
- * round made no vault and why; it says that once, so the cause waits here for the app's `enrollment`.
+ * it is not said to the app. `ended`: the supervisor's frame said that the round made no vault and why, and the app
+ * was not told then (a signed transaction was asked for, or the app was not in front as the frame's word came); the
+ * frame says that once, so the cause waits here for the app's `enrollment`.
  */
 type Round = { app: string; name: string; request: string; resume: string; word: string; inBlock?: true; ended?: Cause };
 
@@ -179,8 +182,8 @@ export const enrollDesk = (hands: {
     place(there: string): string;
     /** The tab is taken to `address`. */
     go(address: string): void;
-    /** The signed bytes are handed to the supervisor's frame for `app` (proved-send.ts `forwardProof`). NO PERSON IS NAMED WITH THEM HERE: there is none. */
-    send(app: string, bytes: Uint8Array, alive: () => boolean, signal: AbortSignal, person?: string): Promise<{ status: number; applied?: boolean; error?: string }>;
+    /** The signed bytes are handed to the supervisor's frame for `app` (proved-send.ts `forwardProof`, which says when `alive` is asked). NO PERSON IS NAMED WITH THEM HERE: there is none. */
+    send(app: string, bytes: Uint8Array, alive: (at: "send" | "answer") => boolean, signal: AbortSignal, person?: string): Promise<{ status: number; applied?: boolean; error?: string }>;
     /** This page is not loaded anew by itself while `signal` lives (worker-updates.ts `deferAutomaticReload`). */
     hold(signal: AbortSignal): void;
 }): { receive(event: MessageEvent, app: string, inFront: () => boolean): boolean; shown(): void } => {
@@ -232,6 +235,19 @@ export const enrollDesk = (hands: {
         if (said?.is === "cancelled" && isCause(said.cause)) return { is: "cancelled", cause: said.cause };
         if ((said?.is === "made" || said?.is === "active") && said.owner instanceof Uint8Array && said.active instanceof Uint8Array) return { is: said.is, owner: said.owner, active: said.active };
         return { is: "not-read" };
+    };
+
+    /**
+     * THE FRAME SAYS ONCE WHY A ROUND MADE NO VAULT: it ends the outcome as it answers, and a later asking is told
+     * only that none was made. So the cause is kept with the round's record AS THE FRAME'S WORD COMES, before who is
+     * signed in and what is in front are looked at again: an app that is not in front by then is refused, and its
+     * next `enrollment` is told the cause from the record. Only on the record of this round (another's by now, or
+     * none: nothing is touched).
+     */
+    const keepEnded = (round: Round, said: Became): void => {
+        if (said.is !== "cancelled") return;
+        const kept = roundOf(hands.tab);
+        if (kept?.word === round.word) keepRound(hands.tab, { ...kept, ended: said.cause });
     };
 
     const enroll = async (app: string, asked: { name?: unknown; request?: unknown; resume?: unknown }, inFront: () => boolean): Promise<Refused | undefined> => {
@@ -288,6 +304,7 @@ export const enrollDesk = (hands: {
         };
         if (round.ended) return cancelled(round.ended);
         const said = await became(round);
+        keepEnded(round, said);
         const now = standing(inFront);
         if (now === "signed-in") return { state: "none" };
         if (now) return refused(now);
@@ -325,14 +342,14 @@ export const enrollDesk = (hands: {
         const round = leaving ? undefined : roundOf(hands.tab);
         if (!round || round.app !== app || round.ended) return unsent("not-made");
         const said = await became(round);
+        // (Why no vault was made is kept with the record, for the app's `enrollment`: `keepEnded`.)
+        keepEnded(round, said);
         const now = standing(inFront);
         if (now) return of(now);
         const kept = leaving ? undefined : roundOf(hands.tab);
         if (kept?.word !== round.word) return unsent("not-made");
         if (said.is === "not-read") return unsent("not-read");
         if (said.is === "none") dropRound(hands.tab);
-        // (The frame says why no vault was made once: kept with the record, for the app's `enrollment`.)
-        if (said.is === "cancelled") keepRound(hands.tab, { ...kept, ended: said.cause });
         if (said.is !== "made") return unsent("not-made");
         const actions = readProof(signed);
         if (!actions || actions.length !== 1 || actions[0].to !== app) return unsent("bad-transaction");
@@ -342,7 +359,11 @@ export const enrollDesk = (hands: {
         const lifetime = new AbortController();
         hands.hold(lifetime.signal);
         try {
-            const result = await hands.send(app, signed as Uint8Array, () => hands.who() === null && inFront(), lifetime.signal);
+            // THE BYTES LEAVE THIS PAGE ONLY WHILE NOBODY IS SIGNED IN AND THE APP IS IN FRONT. WHAT THE FRAME THEN
+            // ANSWERS IS TAKEN HOWEVER THINGS STAND BY THEN (the tab hidden, a panel or a question of the dock open,
+            // somebody signed in): the transaction has left, the answer is about that one transaction, the round's
+            // mark is written by it, and the app has no other place to learn what became of it.
+            const result = await hands.send(app, signed as Uint8Array, (at) => at === "answer" || (hands.who() === null && inFront()), lifetime.signal);
             if (!result.status) return unsent(result.error === NOT_SENT ? "not-sent" : "no-answer");
             if (result.applied === true) {
                 // (THE ROUND'S ONE MARK: its transaction is in a block. Only on the record of this round.)
