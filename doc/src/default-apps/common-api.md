@@ -95,9 +95,11 @@ What the answer does not say: who holds the name, or that it is an app. An accou
 published nothing answers `true`.
 
 The answer is there for a page to ask before it offers to enter an app of that name. No page
-asks it yet: the pages' half of
+asks it for that yet: the pages' half of
 [gofractally/psibase#3443](https://github.com/gofractally/psibase/issues/3443) follows in its
-own commits.
+own commits. One page asks it today, for a new account: the Vault's page for a new account's
+passkey asks whether the name is already an account's before the device is asked for a passkey,
+and has none made for a name that is one (Vault `ui/src/passkey/name-asked.ts`).
 
 The node goes by the same rule itself. The three requests that set a host's session
 (`POST /common/enter`, `POST /common/accept-session`, and `POST /common/set-host-cookie` for

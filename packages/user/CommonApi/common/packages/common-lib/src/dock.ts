@@ -162,6 +162,8 @@ const ENROLL_CAUSES = ["taken", "held", "not-read", "no-secret", "not-made", "ke
  * Why a round made no vault, as the dock names it (`DockEnrollment`'s `cause`). NOT A REFUSAL'S `why`: `not-read`
  * and `not-made` name refusals too (`DockEnrollWhy`; a refused `submitSigned`), and stand for other things there.
  * A CAUSE THIS LIBRARY DOES NOT KNOW REACHES THE APP AS `not-made`, with the dock's own words (`dock.enrollment`).
+ * `kept-apart` IS ALSO GIVEN WHERE THE SIGN-IN PAGE NEVER CAME TO TAKE THE REQUEST and no page of its origin has left
+ * its mark in this browser yet, with nothing kept apart: an app adds no advice of its own by it.
  */
 export type DockEnrollCause = (typeof ENROLL_CAUSES)[number];
 
@@ -1323,12 +1325,12 @@ export const dock = {
         const signed = new Uint8Array(proof);
         const target = dockOrigin();
         if (!target || window.parent !== window.top || window === window.top || !(await start()))
-            throw Error("Open this app in Home and sign in.");
+            throw Error("Open this app in Home.");
         return new Promise((resolve, reject) => {
             const { port1, port2 } = new MessageChannel();
             const timer = setTimeout(() => {
                 port1.close();
-                reject(Error("No confirmation. Check Activity before trying again."));
+                reject(Error("No confirmation. It may still have gone through: look before trying again."));
             }, 100000);
             port1.onmessage = ({ data }) => {
                 clearTimeout(timer);

@@ -141,7 +141,7 @@ test("a standalone page cannot ask for independent submission", async () => {
     const top = windowOf({ framed: false, ancestors: [] });
     top.w.top = top.w;
     use(top);
-    await assert.rejects(dock.submitSigned(Uint8Array.of(1)), /Open this app in Home/);
+    await assert.rejects(dock.submitSigned(Uint8Array.of(1)), (e) => e.message === "Open this app in Home.");
     assert.equal(top.posted.length, 0);
 });
 
