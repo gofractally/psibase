@@ -121,9 +121,11 @@ pub fn set_auth_service_action(account: AccountNumber, auth_service: AccountNumb
 /// `setCode` of `account` with the module `wasm` as it was built: the
 /// module is compressed here and its length stated. (A package holds its
 /// modules as they were built: whoever forms the upload compresses.)
+/// Sent by [`crate::code_sender`]: `setcode` takes a sub-account's code
+/// from its primary account.
 pub fn set_code_action(account: AccountNumber, wasm: Vec<u8>) -> Action {
     let inflated_size = u32::try_from(wasm.len()).expect("a module is under 4 GiB");
-    setcode::Wrapper::pack_from(account).setCode(
+    setcode::Wrapper::pack_from(crate::code_sender(account)).setCode(
         account,
         0,
         0,
@@ -133,8 +135,15 @@ pub fn set_code_action(account: AccountNumber, wasm: Vec<u8>) -> Action {
 }
 
 /// `setCode` of `account` that removes its code: no bytes, and no size.
+/// Sent by [`crate::code_sender`], as [`set_code_action`] is.
 pub fn remove_code_action(account: AccountNumber) -> Action {
-    setcode::Wrapper::pack_from(account).setCode(account, 0, 0, 0, Vec::new().into())
+    setcode::Wrapper::pack_from(crate::code_sender(account)).setCode(
+        account,
+        0,
+        0,
+        0,
+        Vec::new().into(),
+    )
 }
 
 pub fn reg_server(service: AccountNumber, server_service: AccountNumber) -> Action {

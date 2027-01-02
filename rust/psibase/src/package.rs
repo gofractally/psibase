@@ -422,10 +422,17 @@ impl CodeOfModules {
 }
 
 /// `setCode` of `account` with code that is made already: `code` is the
-/// module compressed, and the size stated is the module's own.
+/// module compressed, and the size stated is the module's own. Sent by
+/// [`crate::code_sender`].
 fn set_code_of(account: AccountNumber, module: &[u8], code: Vec<u8>) -> Action {
     let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
-    setcode::Wrapper::pack_from(account).setCode(account, 0, 0, inflated_size, code.into())
+    setcode::Wrapper::pack_from(crate::code_sender(account)).setCode(
+        account,
+        0,
+        0,
+        inflated_size,
+        code.into(),
+    )
 }
 
 /// An action as a person writes it (`postinstall.json`, the CLI): `data`
@@ -1234,6 +1241,15 @@ impl<R: Read + Seek> PackagedService<R> {
                         inflated_size,
                         code.into(),
                     ));
+                let code_sender = crate::code_sender(*account);
+                if code_sender != *account {
+                    group.push(setcode::Wrapper::pack_from(code_sender).authCode(
+                        *account,
+                        code_hash.into(),
+                        0,
+                        0,
+                    ));
+                }
                 group.push(setcode::Wrapper::pack_from(*account).setCodeStaged(
                     uploader.sender,
                     uploader.id.clone(),
