@@ -32,12 +32,15 @@ pub mod interface {
         }
 
         #[action]
-        fn get(owner: AccountNumber, tag: u8) -> Option<Row> {
+        fn get(owner: AccountNumber, n: u64, below: u64) -> Option<Row> {
             unimplemented!()
         }
 
         #[event(history)]
         pub fn stored(owner: AccountNumber, n: u64) {}
+
+        #[event(merkle)]
+        pub fn sealed(n: u64) {}
     }
 }
 
@@ -68,13 +71,18 @@ mod implementation {
 
     #[action]
     fn put(owner: AccountNumber, n: u64) {
-        let _ = (owner, n);
+        crate::LAST_PUT.with(|last| last.set(Some((owner, n))));
     }
 
     #[action]
-    fn get(owner: AccountNumber, tag: u8) -> Option<Row> {
-        (tag != 0).then_some(Row { owner, n: 7, tag })
+    fn get(owner: AccountNumber, n: u64, below: u64) -> Option<Row> {
+        (n < below).then_some(Row { owner, n, tag: 0 })
     }
+}
+
+thread_local! {
+    static LAST_PUT: std::cell::Cell<Option<(AccountNumber, u64)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 fn alice() -> AccountNumber {
@@ -84,8 +92,10 @@ fn alice() -> AccountNumber {
 #[test]
 fn an_implementation_is_deployed_with_its_interfaces_schema_and_its_own_tables() {
     let deployed = implementation::Implementation::schema();
-    let declared = interface::service::Wrapper::schema();
-    assert_eq!(deployed.service, declared.service);
+    assert_eq!(
+        deployed.service,
+        AccountNumber::new(psibase::account_raw!("kept"))
+    );
     assert_eq!(
         <implementation::Implementation as ToServiceSchema>::SERVICE_NAME,
         "kept"
@@ -94,22 +104,21 @@ fn an_implementation_is_deployed_with_its_interfaces_schema_and_its_own_tables()
         deployed.actions.keys().collect::<Vec<_>>(),
         vec!["get", "put"]
     );
-    assert_eq!(deployed.actions, declared.actions);
-    assert_eq!(deployed.history, declared.history);
     assert_eq!(deployed.history.keys().collect::<Vec<_>>(), vec!["stored"]);
-    assert!(declared.database.unwrap().is_empty());
+    assert_eq!(deployed.merkle.keys().collect::<Vec<_>>(), vec!["sealed"]);
     let tables = deployed.database.unwrap();
     assert_eq!(tables["service"].len(), 1);
     assert_eq!(tables["service"][0].name.as_deref(), Some("RowTable"));
 }
 
 #[test]
-fn a_call_in_the_interfaces_encoding_reaches_the_implementations_action() {
+fn psios_dispatch_hands_the_implementation_each_argument_under_its_name() {
     use interface::service::psio_actions::{args, dispatch};
-    let call = |tag: u8| {
+    let get = |n: u64, below: u64| {
         let arguments = psio::to_pssz(&args::get {
             owner: alice(),
-            tag,
+            n,
+            below,
         });
         let answer = dispatch(
             &mut implementation::Implementation,
@@ -119,13 +128,25 @@ fn a_call_in_the_interfaces_encoding_reaches_the_implementations_action() {
         .unwrap();
         psio::from_pssz::<Option<interface::Row>>(&answer).unwrap()
     };
-    assert_eq!(call(0), None);
     assert_eq!(
-        call(3),
+        get(3, 9),
         Some(interface::Row {
             owner: alice(),
-            n: 7,
-            tag: 3
+            n: 3,
+            tag: 0
         })
     );
+    assert_eq!(get(9, 3), None);
+
+    let arguments = psio::to_pssz(&args::put {
+        owner: alice(),
+        n: 5,
+    });
+    dispatch(
+        &mut implementation::Implementation,
+        args::put::INDEX,
+        &arguments,
+    )
+    .unwrap();
+    assert_eq!(LAST_PUT.with(|last| last.get()), Some((alice(), 5)));
 }

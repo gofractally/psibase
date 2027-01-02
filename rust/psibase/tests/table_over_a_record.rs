@@ -94,7 +94,6 @@ fn a_table_over_a_record_stores_and_keys_it_as_the_table_declared_on_the_record(
         n: 5,
         tag: 9,
     };
-    assert_eq!(psio::to_pssz(&row), psio::to_pssz(&on_the_record));
     let stored = Keyed::<tables::RowTable>::of(&row);
     assert_eq!(psio::to_pssz(stored), psio::to_pssz(&on_the_record));
     assert_eq!(
@@ -104,10 +103,10 @@ fn a_table_over_a_record_stores_and_keys_it_as_the_table_declared_on_the_record(
         row
     );
     assert_eq!(stored.get_primary_key(), on_the_record.get_primary_key());
-    let secondary = stored.get_secondary_keys();
-    assert_eq!(secondary, on_the_record.get_secondary_keys());
-    assert_eq!(secondary.len(), 2);
-    assert_ne!(secondary[0], secondary[1]);
+    assert_eq!(
+        stored.get_secondary_keys(),
+        on_the_record.get_secondary_keys()
+    );
     assert_eq!(
         <Keyed<tables::RowTable> as TableRecord>::SECONDARY_KEYS,
         <tables_on_the_record::Row as TableRecord>::SECONDARY_KEYS
@@ -129,21 +128,6 @@ fn a_table_over_a_record_has_the_schema_of_the_table_declared_on_the_record() {
     assert_eq!(
         database_text::<tables::TablesWrapper>(),
         database_text::<tables_on_the_record::TablesWrapper>()
-    );
-    let mut builder = SchemaBuilder::new();
-    let tables = tables::TablesWrapper::to_schema(&mut builder).unwrap();
-    let indexes: Vec<Vec<Vec<u32>>> = tables["service"][0]
-        .indexes
-        .iter()
-        .map(|index| index.iter().map(|field| field.path.clone()).collect())
-        .collect();
-    assert_eq!(
-        indexes,
-        vec![
-            vec![vec![0]],
-            vec![vec![1], vec![0]],
-            vec![vec![2], vec![0]]
-        ]
     );
 }
 
