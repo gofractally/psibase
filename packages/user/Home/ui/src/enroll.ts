@@ -82,7 +82,9 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *   no-enrollment           the tab's record is none, another app's, one whose cause waits to be said, or one of
  *                           another request value than the app hands in; or the supervisor's frame says that it
  *                           leaves no note: it keeps no outcome that says a vault was made for the round's word, its
- *                           name and the app.
+ *                           name and the app. THAT IS ALSO SO OF A ROUND WHOSE VAULT WAS MADE, in each end that
+ *                           `other-keys` or `not-made` is said of such a round in (below): the sentence, which says
+ *                           that no account was made for the request, is then said of one a vault was made for.
  *
  * `cancelled`: by why the round ended, for the new name.
  *   taken                   in the dock's own words: the vault's page was told by the chain that the name is an

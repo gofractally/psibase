@@ -173,8 +173,8 @@ export type DockEnrollCause = (typeof ENROLL_CAUSES)[number];
  * WHAT BECAME OF A NEW ACCOUNT'S ROUND (`dock.enrollment`). `none`: no round of this app is open in this tab.
  * `made`: a passkey, a vault and the keys exist for `name`, and no first transaction of the new account is under way
  * (`dock.activate`): none was begun, or the one that was begun was not applied. WITH `words`: one was not applied,
- * and `words` say so, for the person. The dock gives them with ONE answer (with a later one too only where the tab's
- * store did not take the write that lets them go). `sent`: the first transaction was begun, and the chain's record
+ * and `words` say so, for the person. The dock gives them with ONE answer (with a later one too only where a write
+ * that lets them go was not taken). `sent`: the first transaction was begun, and the chain's record
  * of the name does not hold the two keys. `active`: it holds them. `cancelled`: this round ended and gives the app no
  * account to finish. In nearly every end no vault was made; the ends where one was are in DOCK-APPS.md, section 16;
  * `cause` names why, for the app, and `words` say it, for the person; said once, and `none` after it. `request`: the

@@ -42,8 +42,10 @@
 //                        THE LOG-IN SAYS THAT THE ACCOUNT IS THE PERSON'S CHOICE FOR THE DOCK (passkey.ts
 //                        `personChose`: an account they made) ONLY ON THIS PAGE'S OWN RECORD OF THE SIGN-UP
 //                        (`madeHere`): the outcome kept for the round's word and name says a vault was made, for the
-//                        app the address carries as its service, with the two keys this log-in uses. With any other
-//                        outcome, or none, the log-in goes on as one nobody pressed for: nothing is refused and
+//                        app the address carries as its service, with the two keys the step has in hand: the vault's
+//                        for the name, each the first of its kind. (The chain's record is not looked at for that: the
+//                        log-in opens on its own read of it, where one key of the passkey's is enough.) With any
+//                        other outcome, or none, the log-in goes on as one nobody pressed for: nothing is refused and
 //                        nothing is said, and the vault's own page, where the entry goes by it, asks what it asks.
 //
 // THIS TAB'S NOTE OF A QUIET ROUND (./quiet.ts) IS ENDED WHERE THE STEP TAKES THE ROUND UP, on this page's own
@@ -146,8 +148,10 @@ const holdsFirst = (held: ChainKey, key: AccountKeys["owner"]): boolean => held.
  *   it says a vault was made, for this very word and name;
  *   the app it names is the service the address carries (`round.app`): the address is compared with the record, and
  *   is never read in its place;
- *   its two keys are the two the log-in uses, byte for byte: the passkey's own for the name, each the first of its
- *   kind (`keys`, from the vault).
+ *   its two keys are the two the step has in hand, byte for byte: the vault's for the name under what the passkey
+ *   unlocked, each the first of its kind (`keys`).
+ * THE CHAIN'S RECORD IS NOT LOOKED AT HERE. The log-in opens the account on its own read of it, where one key of the
+ * passkey's is enough, made with the numbers that record holds (device.ts `claimByName`, `keysFor`).
  */
 const madeHere = (outcome: EnrollOutcome<Uint8Array, string> | undefined, round: ActivateNamed, keys: AccountKeys): boolean =>
     outcome?.is === "made" &&

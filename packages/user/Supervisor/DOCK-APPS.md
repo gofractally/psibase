@@ -1003,7 +1003,7 @@ with the record. From then on the chain is read no more, until
 | `state` | What it says |
 |---|---|
 | `none` | No round of this app is open in this tab. (Also the answer while somebody is signed in: the new account itself too, once the sign-in page has signed the person in as it.) |
-| `made` | A passkey, a vault and the keys exist for `name`, and no first transaction of the new account is under way: none was begun, or the one that was begun was not applied. Answered from what the sign-in page kept of the round: the chain is not read for it. WITH `words`: one was begun and not applied, and these are the words it was said in. They come with ONE answer (with a later one too only where the tab's store did not take the write that lets them go). |
+| `made` | A passkey, a vault and the keys exist for `name`. WITHOUT `words`: the tab's record has no mark that a first transaction was begun: none was begun, or the mark went as the dock was told that one was not applied. WITH `words`: one that was begun was not applied, and these are the words it was said in. They come with ONE answer (with a later one too only where a write that lets them go was not taken: the tab's store's, or the Supervisor frame's on what the sign-in page kept: limit 10). EITHER WAY it is answered from what the sign-in page kept of the round, and the chain is not read for it: `made` DOES NOT SAY THAT NO FIRST TRANSACTION OF THE ROUND WAS APPLIED (limit 16). |
 | `sent` | The tab's record says that a first transaction was begun, and the chain's record of the name, read for this answer, does not hold the two keys, each as the first of its kind. SAID OF MORE THAN A TRANSACTION ON ITS WAY: limit 9. |
 | `active` | The tab's record says that a first transaction was begun, and the chain's record of the name, read for this answer, holds the two keys, each as the first of its kind. Said as often as it is asked, for as long as the round's outcome is kept (see the ends below). |
 | `cancelled` | The round ended, and the app is given no account to finish. In nearly every end no vault was made; the ends where one was are named below. `cause` names why, for the app; `words` say it, for the person. SAID ONCE: `none` after it. |
@@ -1043,6 +1043,11 @@ ends below, and `not-made` in each of the others:
    page's write, or the tab reached the dock again without the sign-in
    page having taken its return as this round's.
 
+IN EACH OF THE FIVE, where the round's tab asks `activate` and is
+refused `no-enrollment`, that code's sentence says of the request that
+no account was made for it: a passkey and a vault WERE made for that
+request in this tab.
+
 In 2 the setting up was completed, and the dock's sentence for
 `not-made`, which says that it was not, is said of it all the same. What
 the earlier round made stands there where the later round was for
@@ -1059,7 +1064,8 @@ round's tab is answered in 2, by how far its round had come:
 The dock looks at no mark of its own before it answers so: where a
 transaction was applied, its sentence for `not-made` is said of an
 account that exists, and, where that was the first transaction, of an
-account that is under its passkey's two keys.
+account that is under its passkey's two keys. So is its sentence for
+`no-enrollment`, to an `activate` that is asked then.
 
 **A visitor's `dock.submitSigned(bytes)`.** The app's one signed
 transaction for the new account, sent through the Supervisor frame WITH
@@ -1213,7 +1219,13 @@ What the tab does:
    person's choice for the dock ONLY ON THE SIGN-IN PAGE'S OWN RECORD OF
    THIS SIGN-UP: the outcome it keeps for the round's word and name says
    that a vault was made, for the app the address carries, with the two
-   keys the log-in uses. With any other outcome, or none, the log-in
+   keys the step has in hand: the Vault's two for the name under what
+   the passkey unlocked, each the first of its kind. THE CHAIN'S RECORD
+   IS NOT LOOKED AT FOR THAT. The log-in itself opens on its own read
+   of the record, as the first end above says: one key of the
+   passkey's is enough for it, and that key need not be the first of
+   its kind (the log-in makes the passkey's keys with the numbers the
+   record itself holds). With any other outcome, or none, the log-in
    goes on as one nobody pressed for: nothing is refused and nothing is
    said, and the Vault's own page, where the entry goes by it, asks what
    it asks.
@@ -1237,7 +1249,7 @@ does not know), `message` the dock's sentence.
 | `bad-method` | `activate`: `method` is not an action's name by the sender's rule. A name of that form that the app's service does not have is not refused here: the dock does not ask the service which actions it has |
 | `bad-data` | `activate`: `data` is not bytes, or is more than 1024 bytes |
 | `busy` | an `enroll` or an `activate` taken in this tab has not left yet; for `enroll` and `activate`, also while this tab's signed transaction is on its way |
-| `no-enrollment` | `activate`: this tab has no round that a first transaction can be begun for. Its record is none, another app's, one whose cause waits to be said, or one of another `request` than the app hands in; or the Supervisor frame says that it leaves no note: it leaves one only where it keeps an outcome that says a vault was made for the round's word, its name and this app |
+| `no-enrollment` | `activate`: this tab has no round that a first transaction can be begun for. Its record is none, another app's, one whose cause waits to be said, or one of another `request` than the app hands in; or the Supervisor frame says that it leaves no note: it leaves one only where it keeps an outcome that says a vault was made for the round's word, its name and this app. ITS SENTENCE IS SAID OF A ROUND WHOSE VAULT WAS MADE TOO: in each of the ends named under the states above the frame keeps no such outcome |
 | `not-read` | it could not be checked: ONE CODE WITH FOUR SENTENCES |
 
 `not-read` comes with one of four sentences, and the code does not say
@@ -1292,7 +1304,10 @@ person.
 THE `words` THAT COME WITH `made` ARE NOT THE DOCK'S, and are in no
 table: they are the words a first transaction was not applied in, as
 the sign-in page caught them: the node's own, of a refusal, or those of
-whatever else failed on that page.
+whatever else failed on that page. THEY ARE HANDED ON AS THEY CAME,
+WITH NO BOUND ON THEIR LENGTH AND NOT LOOKED INTO: by the sign-in page,
+the Supervisor frame, the dock and the library alike. AN APP SHOWS THEM
+AS TEXT AND AS NOTHING ELSE.
 
 ### What this does not do
 
@@ -1428,8 +1443,11 @@ whatever else failed on that page.
    after it wrote the mark and the tab's store did not take the write
    that puts the record back.
 10. THE WORDS OF A FIRST TRANSACTION THAT WAS NOT APPLIED ARE SAID
-    ONCE, AND CAN BE LOST. The Supervisor frame takes them off the
-    outcome as it answers the dock. Where that answer does not reach
+    ONCE, AND CAN BE LOST, OR SAID AGAIN. The Supervisor frame takes
+    them off the outcome as it answers the dock. WHERE THE BROWSER DOES
+    NOT TAKE THAT WRITE, they stay on the outcome, and the frame says
+    them again when it is next asked what became of the round. Where
+    the write is taken and the frame's answer does not reach
     the dock's page, they are said to nobody, and the round is answered
     from the chain's record from then on (`sent`, where it does not
     hold the two keys). Where the app was not told when the frame said
@@ -1476,6 +1494,42 @@ whatever else failed on that page.
     what became of a round of its word that has no outcome. It is
     handed on only within a minute of its leaving, and only to a page
     whose address names its round. So at `enroll` as at `activate`.
+15. WHICH PASSKEY IS IN HAND IS NOT HELD AGAINST THE ROUND'S KEYS BEFORE
+    THE TRANSACTION IS SIGNED. The sign-in page works with what the
+    Vault holds under this tab's handle of a passkey's last use, or,
+    where that hold is gone, with whichever passkey the person uses on
+    the Vault's page, which is told the name and not which passkey.
+    The chain's record is compared with THAT passkey's two keys for the
+    name, each the first of its kind (step 4 of `activate`). The two
+    keys the round's outcome names are looked at only after that, for
+    the log-in's choice (step 6). Where the passkey in hand is not the
+    one the round made:
+    - WITH NO RECORD ON THE CHAIN, the first transaction is signed with
+      that passkey's owner key, and names its two keys. Whether the
+      chain applies it is for the auth service the account is under
+      until then to say.
+    - WHERE THE CHAIN HOLDS THE ROUND'S OWN TWO KEYS, the round is ended
+      `cancelled`, `other-keys`, and the dock's sentence for that cause
+      is then said of an account that is made and is the person's.
+16. A SECOND FIRST TRANSACTION CAN BE SIGNED FOR ONE ROUND, AND `made`
+    CAN THEN BE SAID OF AN ACCOUNT THAT IS UNDER ITS TWO KEYS. An
+    `activate` is taken again for a round whose first transaction was
+    begun, and the sign-in page has one signed wherever its read shows
+    no record of the name: also while an earlier one, whose answer did
+    not come, can still be applied. THE CHAIN APPLIES AT MOST ONE OF
+    THE TWO: each carries `setKeys`, which the auth service refuses for
+    an account that already uses it, as the account does once one of
+    the two was applied; and a transaction one of whose actions is
+    refused is not applied. Where the earlier one is applied and the
+    later one is refused, the later one's words are set on the outcome
+    the sign-in page keeps for the round, where it keeps one that says
+    a vault was made, and the app is answered `made` with those
+    `words`, of an account that is under its two keys. The mark goes
+    with that answer, where the tab's store takes the write: `made` is
+    answered from then on, and the chain is not read for it. The next
+    `activate`, with the round's own passkey in hand, finds the two
+    keys on the chain: nothing is signed, and it goes on to the entry
+    (step 4).
 
 ## Rules that do not change
 
