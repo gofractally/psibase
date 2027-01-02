@@ -1,12 +1,3 @@
-//! The parts of a service's interface as its module carries them
-//! (`psibase::ModuleInterface`): what a caller needs, the tables, and the
-//! schema of the packed queries.
-//!
-//! One service is declared three times: as it is, with another table
-//! record, and with another action argument. The record and the actions
-//! share types that have no name of their own (`Vec<u64>`,
-//! `Option<String>`), which a schema numbers in the order it meets them.
-
 #![allow(non_snake_case)]
 
 use psibase::{
@@ -115,7 +106,6 @@ mod another_argument {
     }
 }
 
-/// A service with no table and a query root that has the packed form.
 mod asked_packed {
     #[psibase::service(name = "asked", dispatch = false, query = "Query")]
     pub mod service {
@@ -134,7 +124,6 @@ mod asked_packed {
     }
 }
 
-/// The same with a query root that has none.
 mod asked_as_text {
     #[psibase::service(name = "asked", dispatch = false, query = "Query")]
     pub mod service {

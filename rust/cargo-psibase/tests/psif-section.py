@@ -48,7 +48,6 @@ import os
 import subprocess
 import sys
 
-# name, what it is here for, manifest, package (-p) or None, module
 TABLE = [
     ('cpu-limit', 'a small service',
      'packages/system/CpuLimit/service-rs/Cargo.toml', None, 'cpu-limit-service.wasm'),
@@ -96,7 +95,6 @@ def leb(data, at):
 
 
 def sections(module):
-    """(id, custom name or None, where the section begins, its contents) in order."""
     if module[:8] != b'\0asm\x01\0\0\0':
         raise Wrong('not a wasm module of version 1')
     out = []
@@ -119,9 +117,6 @@ def sections(module):
 
 
 def memory(found):
-    """What the module's data segments put in memory, each at its place, with zeros between
-    them (the packer leaves the zeros of a segment out and splits it there); then each
-    segment that has no place."""
     image = bytearray()
     unplaced = []
     for kind, _, _, body in found:
@@ -151,7 +146,6 @@ def memory(found):
 
 
 def carried(module, magic):
-    """The contents of each interface section of a module, by name."""
     found = sections(module)
     customs = [name for kind, name, _, _ in found if kind == 0]
     if SERVICE not in customs or customs != [name for name in SECTIONS if name in customs]:
@@ -180,7 +174,6 @@ def carried(module, magic):
 
 
 def tool(psif, arguments, cwd, fails=False):
-    """What `psif` writes to standard output; or, where it is to fail, what it says."""
     done = subprocess.run([psif] + arguments, cwd=cwd, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE)
     said = done.stderr.decode('utf-8', 'replace').strip()
@@ -199,7 +192,6 @@ def read(path):
 
 
 def through_the_tool(psif, module, parts, out, cwd):
-    """The JSON text of each part the module has, by name, and the query's GraphQL text."""
     texts = {}
     os.makedirs(out, exist_ok=True)
     every = os.path.join(out, 'every') + os.sep
@@ -252,7 +244,6 @@ def through_the_tool(psif, module, parts, out, cwd):
 
 
 def beside(texts, graphql, stem):
-    """Holds the three files beside a module to what its sections say."""
     schema, ui_events, query = (read(stem + ending) for ending in
                                 ('.schema.json', '.ui-events.json', '.query.graphql'))
     service = json.loads(texts[SERVICE])

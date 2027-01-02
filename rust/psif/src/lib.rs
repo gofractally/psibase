@@ -207,8 +207,6 @@ fn line(mut text: String) -> String {
     text
 }
 
-/// One part of a module as the file `out` is to hold it: the section's
-/// contents, or the text form the name's ending asks for.
 fn extracted(module: &[u8], part: Part, out: &str, file: &str) -> Result<Vec<u8>, String> {
     let section = part.section();
     let contents = ModuleInterface::section_of(module, section)

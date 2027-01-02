@@ -381,9 +381,6 @@ where
     }
 }
 
-/// The actions and the events of a service, entered in `builder` in the
-/// order every schema of the service enters them: before its tables, so
-/// that no table changes the name of a type an action or an event reaches.
 fn calls<T: ToServiceSchema + ?Sized>(
     builder: &mut SchemaBuilder,
 ) -> (ActionMap, EventMap, EventMap) {
