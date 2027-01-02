@@ -248,9 +248,8 @@ def beside(texts, graphql, stem):
                                 ('.schema.json', '.ui-events.json', '.query.graphql'))
     service = json.loads(texts[SERVICE])
     whole = service['schema']
-    if whole['database'] is not None:
+    if whole['database']:
         raise Wrong('the schema of %s names tables' % SERVICE)
-    whole['database'] = {}
     if TABLES in texts:
         tables = json.loads(texts[TABLES])
         own = set(entry['name'] for entry in whole['types']['types'])

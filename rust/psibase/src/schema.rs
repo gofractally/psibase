@@ -828,8 +828,9 @@ pub struct ServiceInterface {
     /// number of a long name does not give the name back, so the name of
     /// such an account is never empty.
     pub name: String,
-    /// The actions, and the history and merkle events. Its `database` is
-    /// `None`.
+    /// The service's schema without its tables: the actions, and the
+    /// history and merkle events. Its `database` names no table: it is
+    /// empty, or `None` where the service's whole schema has none.
     pub schema: ServiceSchema,
     /// The UI events the service declares, when it declares any.
     pub ui_events: Option<UiEventsSchema>,
@@ -1055,7 +1056,8 @@ impl ServiceInterface {
                 self.name
             ));
         }
-        if self.schema.database.is_some() {
+        let database = self.schema.database.as_ref();
+        if database.is_some_and(|database| !database.is_empty()) {
             return Err("it names tables, which a service's interface does not".to_string());
         }
         match &self.ui_events {
@@ -1081,7 +1083,6 @@ impl ServiceInterface {
     /// files take it: the actions and events, and the tables of `tables`.
     pub fn schema_with(&self, tables: Option<&TablesSchema>) -> ServiceSchema {
         let mut schema = self.schema.clone();
-        let mut database = DatabaseMap::new();
         if let Some(tables) = tables {
             let own: HashSet<&str> = self
                 .schema
@@ -1096,9 +1097,8 @@ impl ServiceInterface {
                     .filter(|entry| !own.contains(entry.name.as_str()))
                     .cloned(),
             );
-            database = tables.database.clone();
+            schema.database = Some(tables.database.clone());
         }
-        schema.database = Some(database);
         schema
     }
 
@@ -1289,7 +1289,7 @@ impl ModuleInterface {
             actions,
             history,
             merkle,
-            database: None,
+            database: whole.database.as_ref().map(|_| DatabaseMap::new()),
         };
         let table = tables_of(&whole, schema.types.types.len());
         let query = T::query_pql().map(|packed| match QuerySchema::from_pssz(&packed) {

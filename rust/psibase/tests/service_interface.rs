@@ -170,7 +170,7 @@ fn parts_give_back<T: ToServiceSchema>() {
     assert_eq!(interface.schema_json(), psio::to_ijson(&whole));
 
     let calls = &interface.service.schema;
-    assert_eq!(calls.database, None);
+    assert_eq!(calls.database, Some(Default::default()));
     assert_eq!(calls.actions, whole.actions);
     assert_eq!(
         calls.types.types,
@@ -287,17 +287,71 @@ fn a_module_carries_each_part_in_the_section_of_its_name() {
          interface"
     );
 
-    let mut with_tables = ModuleInterface::of::<AsItIs>().service;
-    with_tables.schema.database = Some(Default::default());
+    let as_it_is = ModuleInterface::of::<AsItIs>();
+    let mut with_tables = as_it_is.service;
+    with_tables.schema.database = as_it_is.table.map(|tables| tables.database);
     let mut with_tables = Psif::Service(with_tables);
     assert!(Psif::from_pssz(&with_tables.to_pssz())
         .unwrap_err()
         .to_string()
         .ends_with("it names tables, which a service's interface does not"));
-    if let Psif::Service(service) = &mut with_tables {
-        service.schema.database = None;
+    for without in [Some(Default::default()), None] {
+        if let Psif::Service(service) = &mut with_tables {
+            service.schema.database = without;
+        }
+        assert_eq!(
+            Psif::from_pssz(&with_tables.to_pssz()).as_ref(),
+            Ok(&with_tables)
+        );
     }
-    assert_eq!(Psif::from_pssz(&with_tables.to_pssz()), Ok(with_tables));
+}
+
+struct NoDatabase;
+
+impl psibase::ToDatabaseSchema for NoDatabase {
+    fn to_schema(
+        _builder: &mut psio::pssz::schema_ir::SchemaBuilder,
+    ) -> Option<psibase::DatabaseMap> {
+        None
+    }
+}
+
+struct WithoutDatabase;
+
+impl ToServiceSchema for WithoutDatabase {
+    type HistoryEvents = <AsItIs as ToServiceSchema>::HistoryEvents;
+    type MerkleEvents = <AsItIs as ToServiceSchema>::MerkleEvents;
+    type Actions = <AsItIs as ToServiceSchema>::Actions;
+    type Database = NoDatabase;
+    type UiEvents = <AsItIs as ToServiceSchema>::UiEvents;
+    const SERVICE: psibase::AccountNumber = <AsItIs as ToServiceSchema>::SERVICE;
+}
+
+#[test]
+fn the_interface_says_whether_the_schema_has_a_database() {
+    let database_in = |json: String| {
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["database"].clone()
+    };
+
+    let whole = WithoutDatabase::schema();
+    assert_eq!(whole.database, None);
+    let interface = ModuleInterface::of::<WithoutDatabase>();
+    assert_eq!(interface.table, None);
+    assert_eq!(interface.service.schema.database, None);
+    assert_eq!(interface.schema(), whole);
+    assert_eq!(
+        database_in(interface.schema_json()),
+        serde_json::Value::Null
+    );
+
+    type NoTable = asked_packed::service::Wrapper;
+    let whole = NoTable::schema();
+    assert_eq!(whole.database, Some(Default::default()));
+    let interface = ModuleInterface::of::<NoTable>();
+    assert_eq!(interface.table, None);
+    assert_eq!(interface.service.schema.database, whole.database);
+    assert_eq!(interface.schema(), whole);
+    assert_eq!(database_in(interface.schema_json()), serde_json::json!({}));
 }
 
 #[test]
