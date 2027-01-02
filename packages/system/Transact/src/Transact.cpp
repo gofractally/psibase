@@ -1693,7 +1693,7 @@ namespace SystemService
          // at the same size, of a row that is read anyway.
          SystemStorage sys;
          firstAuthService = to<Accounts>().useTxSeq(
-             trxSender.value(), static_cast<std::uint32_t>(sequenceOf(tapos)));
+             trxSender.value(), static_cast<std::uint64_t>(sequenceOf(tapos)));
       }
       else if (!startBlockTrx)
       {

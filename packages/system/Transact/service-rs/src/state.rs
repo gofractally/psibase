@@ -1277,7 +1277,7 @@ pub fn process_transaction(
         // it, and answers with the auth service.
         let _system = SystemStorage::begin();
         first_auth_service =
-            Some(accounts().useTxSeq(trx_sender, tapos.expiration.since_epoch().ticks() as u32));
+            Some(accounts().useTxSeq(trx_sender, tapos.expiration.since_epoch().ticks() as u64));
     } else if !start_block {
         let _system = SystemStorage::begin();
         record_applied(&id, tapos);
