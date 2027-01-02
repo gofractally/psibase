@@ -376,4 +376,80 @@ mod tests {
             "schema emission should follow source declaration order"
         );
     }
+
+    fn declared_in_the_service_module(written: proc_macro2::TokenStream) -> Vec<String> {
+        let file: syn::File = syn::parse2(written).unwrap();
+        let module = file
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Mod(module) if module.ident == "service" => module.content.as_ref(),
+                _ => None,
+            })
+            .expect("the service module");
+        module
+            .1
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Struct(item) => Some(format!("struct {}", item.ident)),
+                syn::Item::Mod(item) => Some(format!("mod {}", item.ident)),
+                syn::Item::Trait(item) => Some(format!("trait {}", item.ident)),
+                syn::Item::Const(item) => Some(format!("const {}", item.ident)),
+                syn::Item::Impl(item) => {
+                    let of = item.trait_.as_ref()?.1.segments.last()?.ident.to_string();
+                    let ty = &item.self_ty;
+                    Some(format!("impl {} for {}", of, quote::quote!(#ty)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_implementation_declares_its_actions_and_nothing_a_caller_uses() {
+        use quote::quote;
+
+        let module = quote! {
+            mod service {
+                #[action]
+                fn add(a: i32, b: i32) -> i32 {
+                    a + b
+                }
+            }
+        };
+        let of_a_caller = [
+            "struct Wrapper",
+            "struct Actions",
+            "mod action_structs",
+            "mod psio_actions",
+            "trait PsioActions__sums",
+            "const SERVICE",
+        ];
+
+        let declares_it_all = declared_in_the_service_module(service_macro_impl(
+            quote! { name = "sums" },
+            module.clone(),
+            &method_number,
+        ));
+        for item in of_a_caller {
+            assert!(declares_it_all.iter().any(|declared| declared == item));
+        }
+
+        let implementation = declared_in_the_service_module(service_macro_impl(
+            quote! { name = "sums", interface = "sums_interface::service" },
+            module,
+            &method_number,
+        ));
+        for item in of_a_caller {
+            assert!(!implementation.iter().any(|declared| declared == item));
+        }
+        for held in [
+            "struct Implementation",
+            "impl PsioActions__sums for Implementation",
+            "impl ToServiceSchema for Implementation",
+            "mod service_wasm_interface",
+        ] {
+            assert!(implementation.iter().any(|declared| declared == held));
+        }
+    }
 }

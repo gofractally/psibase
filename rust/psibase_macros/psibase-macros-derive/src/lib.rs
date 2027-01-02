@@ -367,6 +367,51 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// If the `CARGO_PSIBASE_TEST` environment variable is set, then the macro
 /// forces `dispatch` to false. `cargo psibase test` sets `CARGO_PSIBASE_TEST`
 /// to prevent tests from having service entry points.
+///
+/// # An implementation held to its interface
+///
+/// `interface = "nft_interface::service"` says that the module implements
+/// a service which another module declares: the module named, which is
+/// in the service's interface crate, has `dispatch = false` and bodies
+/// that never run.
+///
+/// ```ignore
+/// #[psibase::service(
+///     name = "nft",
+///     interface = "nft_interface::service",
+///     tables = "::nft_tables::tables",
+/// )]
+/// mod service {
+///     #[action]
+///     fn mint(nftId: Option<NID>) -> NID {
+///         ..
+///     }
+/// }
+/// ```
+///
+/// The module then holds the actions as they run and nothing a caller
+/// uses: no `Wrapper`, `Actions`, `action_structs`, `SERVICE` or event of
+/// its own. Callers, and the implementation itself, take those from the
+/// interface.
+///
+/// The compiler holds the module to the interface. An action the
+/// interface declares and the module lacks, an action the interface does
+/// not declare, a parameter of another type or of another name,
+/// parameters in another order, and another result are each a compile
+/// error that names the action. The arguments of a call are decoded with
+/// the interface's argument records, and the schema the service is
+/// deployed with (`Implementation`) is the interface's actions and events
+/// with the tables the `tables` option names.
+///
+/// `name` is the account the interface declares. `interface` is the path
+/// of the interface's module from the root of its crate (`crate::..` for
+/// a module of this crate). `tables` with a leading `::` (or `crate::`)
+/// is the path of a tables module likewise: tables in a crate of their
+/// own, which say themselves whose they are
+/// (`#[psibase::service_tables(service = "..")]`). `recursive`,
+/// `ui_events` and `query` are options of the implementation. Events,
+/// the annotations of an action and every option that names a generated
+/// item belong to the interface.
 #[proc_macro_error]
 #[proc_macro_attribute]
 pub fn service(attr: TokenStream, item: TokenStream) -> TokenStream {

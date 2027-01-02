@@ -30,6 +30,7 @@ pub struct Options {
     /// The root of the service's GraphQL queries: the type its `serveSys`
     /// gives `serve_graphql`, made by `Default`.
     pub query: Option<String>,
+    pub interface: Option<String>,
 }
 
 impl Default for Options {
@@ -51,6 +52,7 @@ impl Default for Options {
             tables: None,
             ui_events: None,
             query: None,
+            interface: None,
         }
     }
 }
@@ -85,7 +87,7 @@ pub fn process_action_args(
 }
 
 /// The parameters of an action as its caller declares them: without `mut`.
-fn caller_inputs(f: &ItemFn) -> proc_macro2::TokenStream {
+pub(super) fn caller_inputs(f: &ItemFn) -> proc_macro2::TokenStream {
     let params = f.sig.inputs.iter().filter_map(|input| match input {
         FnArg::Receiver(_) => None,
         FnArg::Typed(pat_type) => match &*pat_type.pat {
@@ -172,7 +174,7 @@ pub fn process_action_schema(
 /// An attribute of an action that annotates its PSIO declaration:
 /// `#[pssz(max_dynamic_data = N)]` (the cap of the argument list),
 /// `#[psio(...)]`.
-fn is_psio_annotation(attr: &syn::Attribute) -> bool {
+pub(super) fn is_psio_annotation(attr: &syn::Attribute) -> bool {
     attr.meta.path().is_ident("pssz") || attr.meta.path().is_ident("psio")
 }
 

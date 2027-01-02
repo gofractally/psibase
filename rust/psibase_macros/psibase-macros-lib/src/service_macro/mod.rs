@@ -2,6 +2,7 @@ mod actions;
 mod dispatch;
 mod events;
 mod graphql;
+mod implementation;
 
 use actions::{
     add_pre_action_call_if_not_excluded, check_for_pre_action, check_method_number,
@@ -85,6 +86,9 @@ fn process_mod(
     mut impl_mod: ItemMod,
     method_number: &dyn Fn(&str) -> u64,
 ) -> TokenStream {
+    if let Some(interface) = &options.interface {
+        return implementation::process_implementation(options, psibase_mod, impl_mod, interface);
+    }
     let service_account = &options.name;
     let constant = proc_macro2::TokenStream::from_str(&options.constant).unwrap();
     let actions = proc_macro2::TokenStream::from_str(&options.actions).unwrap();
@@ -95,18 +99,7 @@ fn process_mod(
         Some(path) => proc_macro2::TokenStream::from_str(path).unwrap(),
         None => quote! { #psibase_mod::NoUiEvents },
     };
-    // (the declared root's schema text, for the package: never called by
-    // the service itself)
-    let query_sdl = options.query.as_ref().map(|path| {
-        let root = proc_macro2::TokenStream::from_str(path).unwrap();
-        quote! {
-            fn query_sdl() -> Option<String> {
-                #[allow(unused_imports)]
-                use #psibase_mod::{GraphqlRootSdl as _, PqlRootSdl as _};
-                Some((&#psibase_mod::DeclaredRoot::<#root>::new()).sdl())
-            }
-        }
-    });
+    let query_sdl = query_sdl(options, psibase_mod);
     let wrapper = proc_macro2::TokenStream::from_str(&options.wrapper).unwrap();
     let structs = proc_macro2::TokenStream::from_str(&options.structs).unwrap();
     let mut tables = options
@@ -188,7 +181,7 @@ fn process_mod(
                 process_dispatch_body(
                     psibase_mod,
                     &psio_attr,
-                    &structs,
+                    &quote! { super::#structs },
                     f,
                     &mut dispatch_body,
                     invoke_struct_args,
@@ -648,13 +641,18 @@ fn process_mod(
                     &mut event_structs,
                 )
             }
+            let union = if options.gql {
+                quote! { pub use #event_module_name::#event_name; }
+            } else {
+                quote! {}
+            };
             event_structs_decls.push(quote! {
                 pub mod #event_module_name {
                     use super::super::*;
                     pub use super::super::#psio_event_module::args::*;
                     #event_structs
                 }
-                pub use #event_module_name::#event_name;
+                #union
             });
         }
 
@@ -680,73 +678,14 @@ fn process_mod(
                 }
             }
         });
-        let begin_protection = if options.recursive {
-            quote! {}
-        } else {
-            // (the flag is the SDK's, so that an action can lift it:
-            // `psibase::recurse()`)
-            quote! {
-                #psibase_mod::dispatch_enter();
-            }
-        };
-        let end_protection = if options.recursive {
-            quote! {}
-        } else {
-            quote! {
-                #psibase_mod::dispatch_leave();
-            }
-        };
         if options.dispatch.unwrap() {
-            items.push(parse_quote! {
-                #[cfg(not(test))]
-                #[automatically_derived]
-                #[cfg(target_family = "wasm")]
-                pub mod service_wasm_interface {
-                    use super::super::*;
-                    pub use #psibase_mod as psibase;
-                    pub use psibase_service;
-                    pub use super::#wrapper as Wrapper;
-                    #[allow(unused_variables)]
-                    fn dispatch(method: #psibase_mod::MethodNumber, raw_data: &[u8]) -> #psio_attr::pssz::PsszResult<()> {
-                        #dispatch_body
-                        Ok(())
-                    }
-
-                    /// The node's entry: the action's three words, and its
-                    /// arguments where the node placed them through
-                    /// `psibase_alloc`.
-                    pub unsafe fn called(sender: u64, service: u64, method: u64, args: *mut u8, args_len: u32) {
-                        #begin_protection
-                        // Handles the db service grants are kept until the
-                        // outermost dispatch of this instance returns (the
-                        // handles of the service's own range of the service
-                        // database for as long as the instance lives)
-                        psibase_service::kv_open_dispatch_enter();
-                        let prev = #psibase_mod::get_sender();
-                        #psibase_mod::set_sender(#psibase_mod::AccountNumber::new(sender));
-                        {
-                            let _running = #psibase_mod::enter_action(sender, service, method, args, args_len);
-                            #psibase_mod::with_current_action(|_, _, method, raw_data| {
-                                // (the text of the C++ dispatch; the detail is the codec's)
-                                dispatch(method, raw_data).unwrap_or_else(|e| {
-                                    #psibase_mod::abort_message(&format!(
-                                        "invalid argument encoding for {}: {}",
-                                        method, e
-                                    ))
-                                });
-                            });
-                        }
-                        #psibase_mod::set_sender(prev);
-                        psibase_service::kv_open_dispatch_leave();
-                        #end_protection
-                    }
-
-                    pub unsafe fn start(this_service: u64) {
-                        #psibase_mod::set_service(#psibase_mod::AccountNumber::new(this_service));
-                        #psibase_mod::service_start();
-                    }
-                }
-            });
+            items.push(service_wasm_interface(
+                psibase_mod,
+                &psio_attr,
+                &quote! { super::#wrapper },
+                &dispatch_body,
+                options.recursive,
+            ));
         }
         if let Some(tables) = tables {
             items.push(parse_quote! {
@@ -827,6 +766,99 @@ fn process_mod(
     }
     .into()
 } // process_mod
+
+// (the declared root's schema text, for the package: never called by
+// the service itself)
+fn query_sdl(
+    options: &Options,
+    psibase_mod: &proc_macro2::TokenStream,
+) -> Option<proc_macro2::TokenStream> {
+    options.query.as_ref().map(|path| {
+        let root = proc_macro2::TokenStream::from_str(path).unwrap();
+        quote! {
+            fn query_sdl() -> Option<String> {
+                #[allow(unused_imports)]
+                use #psibase_mod::{GraphqlRootSdl as _, PqlRootSdl as _};
+                Some((&#psibase_mod::DeclaredRoot::<#root>::new()).sdl())
+            }
+        }
+    })
+}
+
+fn service_wasm_interface(
+    psibase_mod: &proc_macro2::TokenStream,
+    psio_attr: &proc_macro2::TokenStream,
+    schema_root: &proc_macro2::TokenStream,
+    dispatch_body: &proc_macro2::TokenStream,
+    recursive: bool,
+) -> Item {
+    let begin_protection = if recursive {
+        quote! {}
+    } else {
+        // (the flag is the SDK's, so that an action can lift it:
+        // `psibase::recurse()`)
+        quote! {
+            #psibase_mod::dispatch_enter();
+        }
+    };
+    let end_protection = if recursive {
+        quote! {}
+    } else {
+        quote! {
+            #psibase_mod::dispatch_leave();
+        }
+    };
+    parse_quote! {
+        #[cfg(not(test))]
+        #[automatically_derived]
+        #[cfg(target_family = "wasm")]
+        pub mod service_wasm_interface {
+            use super::super::*;
+            pub use #psibase_mod as psibase;
+            pub use psibase_service;
+            pub use #schema_root as Wrapper;
+            #[allow(unused_variables)]
+            fn dispatch(method: #psibase_mod::MethodNumber, raw_data: &[u8]) -> #psio_attr::pssz::PsszResult<()> {
+                #dispatch_body
+                Ok(())
+            }
+
+            /// The node's entry: the action's three words, and its
+            /// arguments where the node placed them through
+            /// `psibase_alloc`.
+            pub unsafe fn called(sender: u64, service: u64, method: u64, args: *mut u8, args_len: u32) {
+                #begin_protection
+                // Handles the db service grants are kept until the
+                // outermost dispatch of this instance returns (the
+                // handles of the service's own range of the service
+                // database for as long as the instance lives)
+                psibase_service::kv_open_dispatch_enter();
+                let prev = #psibase_mod::get_sender();
+                #psibase_mod::set_sender(#psibase_mod::AccountNumber::new(sender));
+                {
+                    let _running = #psibase_mod::enter_action(sender, service, method, args, args_len);
+                    #psibase_mod::with_current_action(|_, _, method, raw_data| {
+                        // (the text of the C++ dispatch; the detail is the codec's)
+                        dispatch(method, raw_data).unwrap_or_else(|e| {
+                            #psibase_mod::abort_message(&format!(
+                                "invalid argument encoding for {}: {}",
+                                method, e
+                            ))
+                        });
+                    });
+                }
+                #psibase_mod::set_sender(prev);
+                psibase_service::kv_open_dispatch_leave();
+                #end_protection
+            }
+
+            pub unsafe fn start(this_service: u64) {
+                #psibase_mod::set_service(#psibase_mod::AccountNumber::new(this_service));
+                #psibase_mod::service_start();
+            }
+        }
+    }
+}
 
 fn gen_polyfill(psibase_mod: &proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     quote! {
