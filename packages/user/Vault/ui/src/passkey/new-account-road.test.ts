@@ -451,6 +451,32 @@ describe("a NEW account (`new=1`): ITS TWO PUBLIC KEYS ARE KEPT WITH THE VAULT W
         await store.keepMadeKeys(ID, store.locksOf(record()), await madeNow());
         expect(record()).toStrictEqual(before);
     });
+
+    it("THE VAULT'S COUNT MOVED BETWEEN THE MAKING AND THE KEEPING (stood in for: as the page is about to read the vault its making has just left open, the record is left as a lock elsewhere in this browser leaves it, locked and one lock more counted): such a record is written no keys, no address carries a handle, nothing is held, the tab goes back once with the failure mark and the words of a lock that overtook, AND THE PASSWORD MANAGER IS TOLD THAT THE PASSKEY MADE HERE IS OF NO USE", { timeout: 60_000 }, async () => {
+        let moved = false;
+        // (This document's own database, over the same rows, with the one thing that happens elsewhere: once, at the
+        // first read of alice's record after this visit's making wrote its last, the opening, which is the read of
+        // the writer that keeps the keys.)
+        vi.stubGlobal(
+            "indexedDB",
+            fakeIndexedDBOver(rows, (id) => {
+                const there = record();
+                if (id !== ID || moved || !there?.provisional || there.cache === undefined) return;
+                moved = true;
+                const { cache: _open, proved: _proved, ...rest } = there;
+                rows.set(ID, { ...rest, locks: (there.locks ?? 0) + 1 });
+            }),
+        );
+        await visit(true);
+        expect({ moved, keys: record()?.madeKeys, left: left(), prompts, holds: holds(), dropped }).toEqual({
+            moved: true,
+            keys: undefined,
+            left: [{ ...BACK, marks: { ...AS_IT_CAME, pk_error: "failed", pk_message: LOCKED_MEANWHILE } }],
+            prompts: 1,
+            holds: 0,
+            dropped: [MADE_ID],
+        });
+    });
 });
 
 describe("a NEW account (`new=1`), and a vault of the name here that this visit does not make", () => {
