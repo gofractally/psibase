@@ -500,7 +500,7 @@ namespace
       void giveCode(AccountNumber account)
       {
          const auto stated = notCompressed(readWholeFile("Nop.wasm"));
-         REQUIRE(t.from(account)
+         REQUIRE(t.from(account.base())
                      .to<SetCode>()
                      .setCode(account, 0, 0, stated.inflatedSize, stated.code)
                      .succeeded());
@@ -508,7 +508,7 @@ namespace
 
       void removeCode(AccountNumber account)
       {
-         REQUIRE(t.from(account)
+         REQUIRE(t.from(account.base())
                      .to<SetCode>()
                      .setCode(account, 0, 0, 0, std::vector<char>{})
                      .succeeded());

@@ -422,10 +422,17 @@ impl CodeOfModules {
 }
 
 /// `setCode` of `account` with code that is made already: `code` is the
-/// module compressed, and the size stated is the module's own.
+/// module compressed, and the size stated is the module's own. Sent by
+/// [`crate::code_sender`].
 fn set_code_of(account: AccountNumber, module: &[u8], code: Vec<u8>) -> Action {
     let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
-    setcode::Wrapper::pack_from(account).setCode(account, 0, 0, inflated_size, code.into())
+    setcode::Wrapper::pack_from(crate::code_sender(account)).setCode(
+        account,
+        0,
+        0,
+        inflated_size,
+        code.into(),
+    )
 }
 
 /// An action as a person writes it (`postinstall.json`, the CLI): `data`
@@ -1234,6 +1241,15 @@ impl<R: Read + Seek> PackagedService<R> {
                         inflated_size,
                         code.into(),
                     ));
+                let code_sender = crate::code_sender(*account);
+                if code_sender != *account {
+                    group.push(setcode::Wrapper::pack_from(code_sender).authCode(
+                        *account,
+                        code_hash.into(),
+                        0,
+                        0,
+                    ));
+                }
                 group.push(setcode::Wrapper::pack_from(*account).setCodeStaged(
                     uploader.sender,
                     uploader.id.clone(),
@@ -3087,6 +3103,123 @@ mod order_tests {
             refusal(&[page, spa, ("_routes.br", &b"\x0b\x01\x80/@\n\x03"[..])]),
             "Dock: the _routes of the site of dock would give it no routes at all: it is carried compressed (_routes.br), and the node reads it only as it is stored."
         );
+    }
+
+    #[test]
+    fn the_code_of_a_packages_sub_account_is_sent_or_consented_to_by_its_primary() {
+        use crate::services::setcode::action_structs as args;
+        let [app, query, root] =
+            ["app", "app+1", "root"].map(|name| AccountNumber::from_str(name).unwrap());
+        let package = || {
+            packaged_with(
+                "App",
+                &[],
+                &["app", "app+1"],
+                &["app", "app+1"],
+                &["service/app.wasm", "service/app/1.wasm"],
+            )
+        };
+        let method = |name: &str| MethodNumber::from(name);
+        let of_setcode = |actions: &[Action]| -> Vec<Action> {
+            actions
+                .iter()
+                .filter(|action| action.service == setcode::SERVICE)
+                .cloned()
+                .collect()
+        };
+        let sets = |actions: &[Action]| -> Vec<(AccountNumber, MethodNumber, AccountNumber)> {
+            of_setcode(actions)
+                .iter()
+                .map(|action| {
+                    let set = psio::from_pssz::<args::setCode>(&action.rawData).unwrap();
+                    (action.sender, action.method, set.service)
+                })
+                .collect()
+        };
+        let each_by_the_primary = [
+            (app, method("setCode"), app),
+            (app, method("setCode"), query),
+        ];
+
+        let mut groups = Vec::new();
+        package().install_accounts(&mut groups, None, root).unwrap();
+        assert_eq!(sets(&groups.concat()), each_by_the_primary);
+
+        let mut actions = Vec::new();
+        package().install_code(&mut actions).unwrap();
+        assert_eq!(sets(&actions), each_by_the_primary);
+
+        let mut upload = StagedUpload::new(7, root);
+        let mut groups = Vec::new();
+        package()
+            .install_accounts(&mut groups, Some(&mut upload), root)
+            .unwrap();
+        let staged: Vec<(AccountNumber, MethodNumber, AccountNumber)> = of_setcode(&upload.actions)
+            .iter()
+            .map(|action| {
+                let staged = psio::from_pssz::<args::stageCode>(&action.rawData).unwrap();
+                (action.sender, action.method, staged.service)
+            })
+            .collect();
+        assert_eq!(
+            staged,
+            [
+                (root, method("stageCode"), app),
+                (root, method("stageCode"), query)
+            ]
+        );
+        let by_group: Vec<Vec<Action>> = groups
+            .iter()
+            .map(|group| of_setcode(group))
+            .filter(|group| !group.is_empty())
+            .collect();
+        assert_eq!(
+            by_group.iter().map(|group| sent(group)).collect::<Vec<_>>(),
+            [
+                vec![(app, setcode::SERVICE, method("setCodeStaged"))],
+                vec![
+                    (app, setcode::SERVICE, method("authCode")),
+                    (query, setcode::SERVICE, method("setCodeStaged")),
+                ],
+            ]
+        );
+        let consent = psio::from_pssz::<args::authCode>(&by_group[1][0].rawData).unwrap();
+        let taken = psio::from_pssz::<args::setCodeStaged>(&by_group[1][1].rawData).unwrap();
+        assert_eq!((taken.from, taken.id), (root, 7));
+        assert_eq!(
+            (
+                consent.service,
+                consent.codeHash,
+                consent.vmType,
+                consent.vmVersion
+            ),
+            (query, taken.codeHash, taken.vmType, taken.vmVersion)
+        );
+
+        let removals = |actions: &[Action]| -> Vec<(AccountNumber, AccountNumber)> {
+            let mut removals: Vec<(AccountNumber, AccountNumber)> = of_setcode(actions)
+                .iter()
+                .map(|action| {
+                    let set = psio::from_pssz::<args::setCode>(&action.rawData).unwrap();
+                    assert!(set.code.is_empty());
+                    (action.sender, set.service)
+                })
+                .collect();
+            removals.sort();
+            removals
+        };
+        let mut actions: Vec<Action> = Vec::new();
+        package().manifest().remove("App", &mut actions).unwrap();
+        assert_eq!(removals(&actions), [(app, app), (app, query)]);
+
+        let without_the_sub_account =
+            packaged_with("App", &[], &["app"], &["app"], &["service/app.wasm"]);
+        let mut actions: Vec<Action> = Vec::new();
+        package()
+            .manifest()
+            .upgrade(without_the_sub_account.manifest(), "App", &mut actions)
+            .unwrap();
+        assert_eq!(removals(&actions), [(app, query)]);
     }
 }
 

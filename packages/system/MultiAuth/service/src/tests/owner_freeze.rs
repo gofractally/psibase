@@ -476,20 +476,23 @@ fn a_frozen_account_decides_for_nobody_and_nobody_for_it(
     Ok(())
 }
 
-/// `account` is given the test service's module by its manager's key:
-/// code that sends what its caller names, as the account (`relay`).
+/// `account` is given the test service's module by its primary account,
+/// under that account's manager's key: code that sends what its caller
+/// names, as the account (`relay`).
 pub(super) fn given_code(chain: &Chain, account: AccountNumber, manager: &SigningKey) {
     let module = module_of(chain, DEFINER);
     let code = psibase::compress_code_quick(&module);
     ok(push(
         chain,
-        vec![setcode::Wrapper::pack_from(account).setCode(
-            account,
-            0,
-            0,
-            module.len() as u32,
-            code.into(),
-        )],
+        vec![
+            setcode::Wrapper::pack_from(psibase::code_sender(account)).setCode(
+                account,
+                0,
+                0,
+                module.len() as u32,
+                code.into(),
+            ),
+        ],
         &[manager],
     ));
     assert!(chain.code_hash_of(account).is_some());
@@ -505,6 +508,8 @@ const NO_CODE: &str = "service account";
 /// What `setcode` refuses a sender with that is not the account and has
 /// no consent of it.
 pub(super) const NOT_THE_ACCOUNT: &str = "sender must match service account";
+pub(super) const NOT_ITS_PRIMARY: &str = "the code of a sub-account is set by its primary account";
+pub(super) const CONSENT_BY_A_PRIMARY: &str = "only a primary account may authorise code";
 
 /// What the freeze of `account` is refused with while it runs code.
 fn runs_code(account: AccountNumber) -> String {

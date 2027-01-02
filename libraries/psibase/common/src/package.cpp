@@ -407,7 +407,9 @@ namespace psibase
          }
 
          auto stated = notCompressed(archive.getEntry(index).read());
-         actions.push_back(transactor<SetCode>(account, SetCode::service)
+         // (the sender is the one `code_sender` names in
+         // rust/psibase/src/account_number.rs: the account's primary)
+         actions.push_back(transactor<SetCode>(account.base(), SetCode::service)
                                .setCode(account, 0, 0, stated.inflatedSize, stated.code));
          if (auto flags = info.parseFlags())
          {

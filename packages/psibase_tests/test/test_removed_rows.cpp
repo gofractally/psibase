@@ -215,7 +215,7 @@ TEST_CASE("removed rows: a search steps over the rows removed earlier in its blo
               .trace());
    const auto stated = notCompressed(readWholeFile("RemovedRows.wasm"));
    expect(t.pushTransaction(t.makeTransaction(
-       {transactor<SetCode>{neighbour, SetCode::service}.setCode(
+       {transactor<SetCode>{neighbour.base(), SetCode::service}.setCode(
             neighbour, 0, 0, stated.inflatedSize, stated.code),
         transactor<SetCode>{SetCode::service, SetCode::service}.setFlags(
             neighbour, RemovedRows::serviceFlags)})));

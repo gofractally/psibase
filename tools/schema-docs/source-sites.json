@@ -117,7 +117,7 @@
   "service": "setcode",
   "what": "the emit site (C++): to everybody",
   "path": "packages/system/SetCode/src/SetCode.cpp",
-  "line": 165,
+  "line": 171,
   "symbol": "void codeChanged(const CodeRow& row)"
  },
  {
@@ -131,14 +131,14 @@
   "service": "setcode",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/SetCode/service-rs/src/lib.rs",
-  "line": 497,
+  "line": 503,
   "symbol": "fn code_changed(row: &CodeRow)"
  },
  {
   "service": "setcode",
   "what": "the event's record in the Rust implementation",
   "path": "packages/system/SetCode/service-rs/src/lib.rs",
-  "line": 151,
+  "line": 154,
   "symbol": "pub struct CodeChanged {"
  },
  {

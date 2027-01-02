@@ -2773,7 +2773,11 @@ fn trx(chain: &mut Chain, actions: Vec<Action>) -> Result<Vec<Vec<u8>>, String> 
 /// staged for it before the move is put there by `setCode` and
 /// `stageCode`, and the `authSequence` and `state` of its row are put as
 /// the case says. The move is the action the file names for it
-/// (`moveSteps`), sent by the sender it names; the move `undone` is a
+/// (`moveSteps`), sent by the sender it names: the account's code is sent
+/// for by its primary account, `alice`, and what is staged for it is
+/// taken by the account on `alice`'s consent, both in one transaction
+/// (`alice` has `transact` run the taking as the account, which is the
+/// account's own action whatever the bit says). The move `undone` is a
 /// transaction of two actions, the second of which fails. What the file
 /// says is held to what the chain then holds: the number, the byte
 /// `state`, how often the account was told, the rest of the row and the
@@ -2782,8 +2786,8 @@ fn trx(chain: &mut Chain, actions: Vec<Action>) -> Result<Vec<Vec<u8>>, String> 
 ///
 /// The move `setAuthServNoRow` names, as the new auth service, an account
 /// that runs code and has no row: `alice+3`, which nobody made, is given
-/// the code of `auth-any` by its hash before the move (setcode asks for no
-/// row), so its code would say yes to the account. The file says the move
+/// the code of `auth-any` by its hash before the move, by `alice` (setcode
+/// asks for no row), so its code would say yes to the account. The file says the move
 /// is refused, and the row is as it was.
 ///
 /// The moves by which a sub-account is let act as its primary, or no more
@@ -2890,7 +2894,7 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
         );
         if runs_c1 {
             assert_eq!(
-                sc_as(&mut chain, subject, "setCode", set(subject, size1, &one)),
+                sc_as(&mut chain, alice, "setCode", set(subject, size1, &one)),
                 nothing,
                 "{id}"
             );
@@ -2909,7 +2913,7 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
             // row: setcode gave it the code without one.
             "setAuthServNoRow" => {
                 assert_eq!(
-                    chain.act(DbMode::transaction(), by_hash(bare, bare, others, 0, 1)),
+                    chain.act(DbMode::transaction(), by_hash(alice, bare, others, 0, 1)),
                     nothing,
                     "{id}"
                 );
@@ -2934,51 +2938,58 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
         let had = code_and_counts(&chain);
 
         let answer = match step.as_str() {
-            "firstCode" => sc_as(&mut chain, subject, "setCode", set(subject, size1, &one)),
-            "otherCode" => sc_as(&mut chain, subject, "setCode", set(subject, size2, &two)),
-            "sameCode" => sc_as(&mut chain, subject, "setCode", set(subject, size1, &one)),
-            "noCode" | "noCodeStill" => sc_as(&mut chain, subject, "setCode", set(subject, 0, &[])),
+            "firstCode" => sc_as(&mut chain, alice, "setCode", set(subject, size1, &one)),
+            "otherCode" => sc_as(&mut chain, alice, "setCode", set(subject, size2, &two)),
+            "sameCode" => sc_as(&mut chain, alice, "setCode", set(subject, size1, &one)),
+            "noCode" | "noCodeStill" => sc_as(&mut chain, alice, "setCode", set(subject, 0, &[])),
             "stageCode" => sc(&mut chain, "alice", "stageCode", stage(size2, &two)),
-            "stagedCode" => sc_as(&mut chain, subject, "setCodeStaged", staged(h2)),
-            "stagedSame" => sc_as(&mut chain, subject, "setCodeStaged", staged(h1)),
+            "stagedCode" | "stagedSame" => {
+                let hash = if step == "stagedCode" { h2 } else { h1 };
+                let taking = Action {
+                    sender: subject,
+                    service: account("setcode"),
+                    method: MethodNumber::from("setCodeStaged"),
+                    rawData: staged(hash).into(),
+                };
+                trx(
+                    &mut chain,
+                    vec![
+                        action(
+                            "alice",
+                            "setcode",
+                            "authCode",
+                            psio::to_pssz(&(subject, hash, 0u8, 0u8)),
+                        ),
+                        action(
+                            "alice",
+                            "transact",
+                            "runAs",
+                            psio::to_pssz(&(taking, Vec::<psibase::ServiceMethod>::new())),
+                        ),
+                    ],
+                )
+                .map(|_| Vec::new())
+            }
             "holdCode" => sc_as(
                 &mut chain,
                 subject,
                 "holdCode",
                 psio::to_pssz(&(h1, 0u8, 1u8)),
             ),
-            "firstCodeByHash" | "otherCodeByHash" => chain.act(
-                DbMode::transaction(),
-                by_hash(subject, subject, others, 0, 1),
-            ),
-            "sameCodeByHash" => {
-                chain.act(DbMode::transaction(), by_hash(subject, subject, h1, 0, 1))
+            "firstCodeByHash" | "otherCodeByHash" => {
+                chain.act(DbMode::transaction(), by_hash(alice, subject, others, 0, 1))
             }
+            "sameCodeByHash" => chain.act(DbMode::transaction(), by_hash(alice, subject, h1, 0, 1)),
             "authServiceCode" => sc(&mut chain, "auth-any", "setCode", set(any, size2, &two)),
             // The account's first code, in a transaction whose next action
             // is refused: the transaction fails with that action's words,
-            // and nothing of it stays. (The account of the case acts as
-            // its primary, and an action of `setcode` that it sends in a
-            // transaction is refused before it runs: so its primary has
-            // transact run the action as the account, which is the
-            // account's own action whatever the bit says.)
+            // and nothing of it stays.
             "undone" => {
                 assert_eq!(before.1, 2, "{id}");
-                let own = Action {
-                    sender: subject,
-                    service: account("setcode"),
-                    method: MethodNumber::from("setCode"),
-                    rawData: set(subject, size1, &one).into(),
-                };
                 let answer = trx(
                     &mut chain,
                     vec![
-                        action(
-                            "alice",
-                            "transact",
-                            "runAs",
-                            psio::to_pssz(&(own, Vec::<psibase::ServiceMethod>::new())),
-                        ),
+                        action("alice", "setcode", "setCode", set(subject, size1, &one)),
                         action("bob", "setcode", "setCode", set(alice, size1, &one)),
                     ],
                 );
@@ -3190,14 +3201,22 @@ fn a_move_of_a_primarys_number_ends_what_its_sub_accounts_did_as_it_as_the_vecto
         // What the account runs before the move
         if matches!(step.as_str(), "otherCode" | "sameCode") {
             assert_eq!(
-                sc_as(&mut chain, subject, "setCode", set(subject, size1, &one)),
+                sc_as(
+                    &mut chain,
+                    subject.base(),
+                    "setCode",
+                    set(subject, size1, &one)
+                ),
                 nothing,
                 "{id}"
             );
         }
         if step == "setAuthServNoRow" {
             assert_eq!(
-                chain.act(DbMode::transaction(), by_hash(bare, bare, others, 0, 1)),
+                chain.act(
+                    DbMode::transaction(),
+                    by_hash(bare.base(), bare, others, 0, 1)
+                ),
                 nothing,
                 "{id}"
             );
@@ -3257,10 +3276,18 @@ fn a_move_of_a_primarys_number_ends_what_its_sub_accounts_did_as_it_as_the_vecto
                 psio::to_pssz(&(subject,)),
             ),
             "incAuthSeqOther" => acc(&mut chain, "bob", "incAuthSeq", psio::to_pssz(&(subject,))),
-            "firstCode" | "sameCode" => {
-                sc_as(&mut chain, subject, "setCode", set(subject, size1, &one))
-            }
-            "otherCode" => sc_as(&mut chain, subject, "setCode", set(subject, size2, &two)),
+            "firstCode" | "sameCode" => sc_as(
+                &mut chain,
+                subject.base(),
+                "setCode",
+                set(subject, size1, &one),
+            ),
+            "otherCode" => sc_as(
+                &mut chain,
+                subject.base(),
+                "setCode",
+                set(subject, size2, &two),
+            ),
             "freeze" => acc(
                 &mut chain,
                 "accounts",
@@ -3353,9 +3380,9 @@ fn a_move_of_a_primarys_number_ends_what_its_sub_accounts_did_as_it_as_the_vecto
 /// L01: `bob` makes `bob+2` and names it; `bob+2` gets the code another
 /// account runs by its hash, sent by a third account under the primary's
 /// consent, in one transaction; it then names itself as its auth service
-/// (its own code is asked, and decides for it from then on); it takes other
-/// code by its hash, and the first again, and the number goes on from where
-/// it was. L02: `bob+2` names the service `carol` as its auth service; the
+/// (its own code is asked, and decides for it from then on); its primary
+/// gives it other code by its hash, and the first again, and the number
+/// goes on from where it was. L02: `bob+2` names the service `carol` as its auth service; the
 /// service's code changes afterwards, and the service's number moves alone.
 #[test]
 fn a_sub_accounts_code_and_auth_service_move_its_number_as_the_vectors_say() {
@@ -3445,14 +3472,12 @@ fn a_sub_accounts_code_and_auth_service_move_its_number_as_the_vectors_say() {
             (
                 "child",
                 "otherCodeByHash",
-                vec![by_hash(child, child, none, 0, 1)],
+                vec![by_hash(bob, child, none, 0, 1)],
             ),
-            // (its code now refuses every transaction of its own: the
-            // primary consents, and sends)
             (
                 "child",
                 "otherCodeByHash",
-                vec![consent(any), by_hash(bob, child, any, 0, 1)],
+                vec![by_hash(bob, child, any, 0, 1)],
             ),
         ],
     );
@@ -4030,7 +4055,7 @@ fn a_change_of_code_while_accounts_runs_fails_whole() {
 }
 
 /// AN AUTH SERVICE THAT HAS NO ROW IS REFUSED BEFORE IT IS ASKED ANYTHING.
-/// `alice+3`, which nobody made, runs the service of the test above: asked
+/// `zed`, which nobody made, runs the service of the test above: asked
 /// anything, it has `setcode` give it other code, which no action of
 /// `accounts` outlives. So what `setAuthServ` answers says whether the
 /// service was asked: the words of the file for an auth service that has
@@ -4047,12 +4072,12 @@ fn an_auth_service_that_has_no_row_is_refused_before_it_is_asked() {
         .as_str()
         .unwrap()
         .to_string();
-    let (alice, bare) = (account("alice"), account("alice+3"));
+    let (alice, bare) = (account("alice"), account("zed"));
     let other = module(2);
     let two = psibase::compress_code(&other);
     let set =
         |size: usize, code: &[u8]| psio::to_pssz(&(bare, 0u8, 0u8, size as u32, code.to_vec()));
-    let asks = has_setcode_set_code("alice+3", &set(other.len(), &two));
+    let asks = has_setcode_set_code("zed", &set(other.len(), &two));
     let first = psibase::compress_code(&asks);
     let (h1, h2) = (psibase::sha256(&first), psibase::sha256(&two));
     assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
@@ -5571,10 +5596,11 @@ fn a_primary_takes_the_bit_back_from_a_sub_account_whose_number_never_stands_sti
 /// `transact` runs.
 ///
 /// What is seen: the account a service saw as the sender of the
-/// sub-account's action (`who`). The sub-account's two changes are run by
-/// its primary (`runAs`), which may act as its sub-account: sent by the
-/// sub-account itself they would be actions of `accounts` and `setcode`
-/// run as the primary, and those are refused (the first is shown).
+/// sub-account's action (`who`). The sub-account's change of auth service
+/// is run by its primary (`runAs`), which may act as its sub-account: sent
+/// by the sub-account itself it would be an action of `accounts` run as
+/// the primary, and that is refused (shown). Its code is set by its
+/// primary's own send: `setcode` takes it from the primary alone.
 #[test]
 fn a_sub_account_acts_as_its_primary_until_it_is_another_account() {
     let check = "checkAuthSys";
@@ -5676,7 +5702,17 @@ fn a_sub_account_acts_as_its_primary_until_it_is_another_account() {
     let code = module(1);
     let size = code.len() as u32;
     let sent = psio::to_pssz(&(child, 0u8, 0u8, size, psibase::compress_code(&code)));
-    assert_eq!(as_child(&mut chain, "setcode", "setCode", sent), done);
+    transact_refused(
+        as_child(&mut chain, "setcode", "setCode", sent.clone()),
+        SUB_CODE_NEEDS_ITS_PRIMARY,
+    );
+    assert_eq!(
+        trx(
+            &mut chain,
+            vec![action("alice", "setcode", "setCode", sent)]
+        ),
+        done
+    );
     assert!(code_tuple(&chain, child).is_some());
     assert_eq!(row_of(&mut chain), (yea_too, first + 4, 0));
     assert_eq!(seen_as(&mut chain), Ok(child));
@@ -8512,16 +8548,10 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
                                     psio::to_pssz(&(about, psibase::sha256(&code), 0u8, 0u8)),
                                 )
                             }
-                            (None, "removeCode") if sub.is_some() && by != "sub" => action(
-                                "alice",
-                                "transact",
-                                "runAs",
-                                psio::to_pssz(&(
-                                    psibase::remove_code_action(about),
-                                    Vec::<psibase::ServiceMethod>::new(),
-                                )),
-                            ),
-                            (None, "removeCode") => psibase::remove_code_action(about),
+                            (None, "removeCode") => Action {
+                                sender: account(sender),
+                                ..psibase::remove_code_action(about)
+                            },
                             (None, "removeAllCode") => {
                                 action(sender, "setcode", "removeAllCode", psio::to_pssz(&()))
                             }
@@ -8596,7 +8626,7 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!((taken, refused, moves), (50, 71, 14));
+    assert_eq!((taken, refused, moves), (50, 73, 14));
     assert_eq!(taken + refused + moves, steps.len());
 }
 
@@ -10250,7 +10280,7 @@ fn setcode_its_rows_checks_and_texts() {
             "authCode",
             psio::to_pssz(&(account("alice"), h1, 0u8, 0u8)),
         ),
-        "only the account itself, or the primary account of a sub-account, may authorise its code",
+        CODE_CONSENT_BY_A_PRIMARY,
     );
     no(
         sc(
@@ -10771,6 +10801,698 @@ fn setcode_its_rows_checks_and_texts() {
     assert_eq!(code_of(&chain, "erin").map(|row| row.vmVersion), Some(2));
     assert_eq!(counted_under(&chain, 2), Some((size_tail, 4)));
     assert_eq!(chain.call("alice", "erin", "anything", Vec::new()), nothing);
+}
+
+const SUB_CODE_NEEDS_ITS_PRIMARY: &str = "the code of a sub-account is set by its primary account: it sends, or it has authorised exactly this code, with this vmType and vmVersion, (authCode) in this transaction";
+const CODE_CONSENT_BY_A_PRIMARY: &str =
+    "only a primary account may authorise code: its own, or that of one of its sub-accounts";
+const NO_CONSENT_TO_NO_CODE: &str = "authCode names the hash of the code to be set";
+const REMOVE_ALL_CODE_BY_A_PRIMARY: &str = "removeAllCode is sent by a primary account: a sub-account has no sub-accounts, and its own code is removed by its primary account";
+const CODE_ROW_OF_NO_ACCOUNT: &str = "CodeRow is of no account: the primary of its account is 0";
+
+struct SentCode {
+    size: u32,
+    bytes: Vec<u8>,
+    hash: psibase::Checksum256,
+}
+
+impl SentCode {
+    fn of(n: u32) -> Self {
+        let module = module(n);
+        let bytes = psibase::compress_code(&module);
+        SentCode {
+            size: module.len() as u32,
+            hash: psibase::sha256(&bytes),
+            bytes,
+        }
+    }
+
+    fn set_by(&self, sender: AccountNumber, service: AccountNumber) -> Action {
+        setcode_action(
+            sender,
+            "setCode",
+            psio::to_pssz(&(service, 0u8, 0u8, self.size, self.bytes.clone())),
+        )
+    }
+
+    fn staged_for(&self, service: AccountNumber, id: u64, version: u8) -> Vec<u8> {
+        psio::to_pssz(&(service, id, 0u8, version, self.size, self.bytes.clone()))
+    }
+}
+
+fn setcode_action(sender: AccountNumber, method: &str, args: Vec<u8>) -> Action {
+    Action {
+        sender,
+        service: account("setcode"),
+        method: MethodNumber::from(method),
+        rawData: args.into(),
+    }
+}
+
+fn code_consent(
+    sender: AccountNumber,
+    service: AccountNumber,
+    hash: psibase::Checksum256,
+    version: u8,
+) -> Action {
+    setcode_action(
+        sender,
+        "authCode",
+        psio::to_pssz(&(service, hash, 0u8, version)),
+    )
+}
+
+fn code_removal(sender: AccountNumber, service: AccountNumber) -> Action {
+    setcode_action(
+        sender,
+        "setCode",
+        psio::to_pssz(&(service, 0u8, 0u8, 0u32, Vec::<u8>::new())),
+    )
+}
+
+fn takes_staged(
+    service: AccountNumber,
+    stager: AccountNumber,
+    id: u64,
+    hash: psibase::Checksum256,
+) -> Action {
+    setcode_action(
+        service,
+        "setCodeStaged",
+        psio::to_pssz(&(stager, id, 0u8, 0u8, hash)),
+    )
+}
+
+fn run_as_its_sender(by: AccountNumber, action: Action) -> Action {
+    Action {
+        sender: by,
+        service: account("transact"),
+        method: MethodNumber::from("runAs"),
+        rawData: psio::to_pssz(&(action, Vec::<psibase::ServiceMethod>::new())).into(),
+    }
+}
+
+struct SubCodeChain {
+    chain: Chain,
+    alice: AccountNumber,
+    bob: AccountNumber,
+    carol: AccountNumber,
+    sub: AccountNumber,
+    unmade: AccountNumber,
+    bobs: AccountNumber,
+}
+
+impl SubCodeChain {
+    fn new(name: &str) -> Self {
+        let mut chain = entries_chain(name, Vec::new());
+        assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), Ok(Vec::new()));
+        let (sub, bobs) = (account("alice+2"), account("bob+2"));
+        for made in [sub, bobs] {
+            assert_eq!(new_sub_account(&mut chain, made), Ok(psio::to_pssz(&true)));
+        }
+        SubCodeChain {
+            chain,
+            alice: account("alice"),
+            bob: account("bob"),
+            carol: account("carol"),
+            sub,
+            unmade: account("alice+3"),
+            bobs,
+        }
+    }
+
+    fn runs(&self, account: AccountNumber) -> Option<(psibase::Checksum256, u8)> {
+        code_tuple(&self.chain, account).map(|(hash, _, version, _)| (hash, version))
+    }
+
+    fn taken(&mut self, what: &str, actions: Vec<Action>) {
+        assert_eq!(trx(&mut self.chain, actions).map(|_| ()), Ok(()), "{what}");
+    }
+
+    fn refused(&mut self, what: &str, actions: Vec<Action>, words: &str) {
+        let before: Vec<_> = self.accounts().map(|account| self.runs(account)).to_vec();
+        let answer = trx(&mut self.chain, actions);
+        assert_eq!(answer, Err(words.to_string()), "{what}");
+        let after: Vec<_> = self.accounts().map(|account| self.runs(account)).to_vec();
+        assert_eq!(
+            after, before,
+            "{what}: a refused transaction changes no code"
+        );
+    }
+
+    fn accounts(&self) -> [AccountNumber; 6] {
+        [
+            self.alice,
+            self.bob,
+            self.carol,
+            self.sub,
+            self.unmade,
+            self.bobs,
+        ]
+    }
+}
+
+#[test]
+fn set_code_takes_the_code_of_a_sub_account_from_its_primary_alone() {
+    let mut t = SubCodeChain::new("sub-code-set");
+    let (alice, bob, sub, unmade, bobs) = (t.alice, t.bob, t.sub, t.unmade, t.bobs);
+    let (one, two) = (SentCode::of(1), SentCode::of(2));
+    let sub_words = SUB_CODE_NEEDS_ITS_PRIMARY;
+
+    t.refused(
+        "the sub-account's own send",
+        vec![one.set_by(sub, sub)],
+        sub_words,
+    );
+    t.refused(
+        "the sub-account's own send, run for it by its primary",
+        vec![run_as_its_sender(alice, one.set_by(sub, sub))],
+        sub_words,
+    );
+    t.refused(
+        "the sub-account's own consent, then a third account's send",
+        vec![code_consent(sub, sub, one.hash, 0), one.set_by(bob, sub)],
+        CODE_CONSENT_BY_A_PRIMARY,
+    );
+    t.refused(
+        "the sub-account's own consent, then its own send",
+        vec![code_consent(sub, sub, one.hash, 0), one.set_by(sub, sub)],
+        CODE_CONSENT_BY_A_PRIMARY,
+    );
+    t.refused(
+        "a third account's send with no consent",
+        vec![one.set_by(bob, sub)],
+        sub_words,
+    );
+    t.refused(
+        "another primary account's send for a sub-account that is not its",
+        vec![one.set_by(alice, bobs)],
+        sub_words,
+    );
+    t.refused(
+        "another primary account's consent",
+        vec![code_consent(bob, sub, one.hash, 0), one.set_by(bob, sub)],
+        CODE_CONSENT_BY_A_PRIMARY,
+    );
+    t.refused(
+        "the primary's consent to other code",
+        vec![code_consent(alice, sub, two.hash, 0), one.set_by(bob, sub)],
+        sub_words,
+    );
+    t.refused(
+        "the primary's consent under another version",
+        vec![code_consent(alice, sub, one.hash, 2), one.set_by(bob, sub)],
+        sub_words,
+    );
+    t.refused(
+        "the primary's consent for another sub-account",
+        vec![
+            code_consent(alice, unmade, one.hash, 0),
+            one.set_by(bob, sub),
+        ],
+        sub_words,
+    );
+    t.refused(
+        "the primary's consent for its own code",
+        vec![
+            code_consent(alice, alice, one.hash, 0),
+            one.set_by(bob, sub),
+        ],
+        sub_words,
+    );
+    assert_eq!(t.runs(sub), None);
+
+    t.taken(
+        "the primary's send, with no consent",
+        vec![one.set_by(alice, sub)],
+    );
+    assert_eq!(t.runs(sub), Some((one.hash, 1)));
+    assert_eq!(code_changes(&t.chain), [(sub, one.hash, 0, 1)]);
+
+    t.taken(
+        "the primary's send leaves a consent for the next sender",
+        vec![
+            code_consent(alice, sub, two.hash, 0),
+            two.set_by(alice, sub),
+            one.set_by(alice, sub),
+            two.set_by(bob, sub),
+        ],
+    );
+    assert_eq!(t.runs(sub), Some((two.hash, 1)));
+    t.refused(
+        "one consent, a second send under it",
+        vec![
+            code_consent(alice, sub, one.hash, 0),
+            one.set_by(bob, sub),
+            two.set_by(alice, sub),
+            one.set_by(bob, sub),
+        ],
+        sub_words,
+    );
+
+    t.taken(
+        "the primary's consent, then the sub-account's own send",
+        vec![code_consent(alice, sub, one.hash, 0), one.set_by(sub, sub)],
+    );
+    assert_eq!(t.runs(sub), Some((one.hash, 1)));
+    t.refused(
+        "one consent, the sub-account's second send under it",
+        vec![
+            code_consent(alice, sub, two.hash, 0),
+            two.set_by(sub, sub),
+            one.set_by(alice, sub),
+            two.set_by(sub, sub),
+        ],
+        sub_words,
+    );
+    t.taken(
+        "the primary's consent, then the sub-account's send run for it",
+        vec![
+            code_consent(alice, sub, two.hash, 0),
+            run_as_its_sender(alice, two.set_by(sub, sub)),
+        ],
+    );
+    assert_eq!(t.runs(sub), Some((two.hash, 1)));
+
+    t.taken(
+        "the primary's send for a sub-account nobody made",
+        vec![one.set_by(alice, unmade)],
+    );
+    assert_eq!(t.runs(unmade), Some((one.hash, 1)));
+    assert!(stored_account_row(&t.chain, unmade).is_none());
+
+    t.refused(
+        "the removal by the sub-account's own send",
+        vec![code_removal(sub, sub)],
+        sub_words,
+    );
+    t.refused(
+        "the removal by a third account",
+        vec![code_removal(bob, sub)],
+        sub_words,
+    );
+    t.refused(
+        "a consent to a removal",
+        vec![
+            code_consent(alice, sub, [0u8; 32].into(), 0),
+            code_removal(bob, sub),
+        ],
+        NO_CONSENT_TO_NO_CODE,
+    );
+    t.refused(
+        "removeAllCode by the sub-account",
+        vec![setcode_action(sub, "removeAllCode", psio::to_pssz(&()))],
+        REMOVE_ALL_CODE_BY_A_PRIMARY,
+    );
+    t.taken(
+        "the removal by the primary's send",
+        vec![code_removal(alice, sub), code_removal(alice, unmade)],
+    );
+    assert_eq!((t.runs(sub), t.runs(unmade)), (None, None));
+}
+
+#[test]
+fn set_code_takes_the_code_of_a_primary_account_as_it_did() {
+    let mut t = SubCodeChain::new("primary-code-set");
+    let (alice, bob, sub) = (t.alice, t.bob, t.sub);
+    let (one, two) = (SentCode::of(1), SentCode::of(2));
+
+    t.refused(
+        "another account's send with no consent",
+        vec![one.set_by(bob, alice)],
+        CODE_NOT_AUTHORISED,
+    );
+    t.refused(
+        "its sub-account's send with no consent",
+        vec![one.set_by(sub, alice)],
+        CODE_NOT_AUTHORISED,
+    );
+    t.refused(
+        "its sub-account's consent",
+        vec![
+            code_consent(sub, alice, one.hash, 0),
+            one.set_by(bob, alice),
+        ],
+        CODE_CONSENT_BY_A_PRIMARY,
+    );
+    t.refused(
+        "its consent to other code",
+        vec![
+            code_consent(alice, alice, two.hash, 0),
+            one.set_by(bob, alice),
+        ],
+        CODE_NOT_AUTHORISED,
+    );
+    t.taken("its own send", vec![one.set_by(alice, alice)]);
+    assert_eq!(t.runs(alice), Some((one.hash, 1)));
+    t.taken(
+        "its consent, then another account's send",
+        vec![
+            code_consent(alice, alice, two.hash, 0),
+            two.set_by(bob, alice),
+        ],
+    );
+    assert_eq!(t.runs(alice), Some((two.hash, 1)));
+    t.refused(
+        "one consent, a second send under it",
+        vec![
+            code_consent(alice, alice, one.hash, 0),
+            one.set_by(bob, alice),
+            two.set_by(alice, alice),
+            one.set_by(bob, alice),
+        ],
+        CODE_NOT_AUTHORISED,
+    );
+    t.taken(
+        "its own send leaves a consent for the next sender",
+        vec![
+            code_consent(alice, alice, one.hash, 0),
+            one.set_by(alice, alice),
+            two.set_by(alice, alice),
+            one.set_by(bob, alice),
+        ],
+    );
+    assert_eq!(t.runs(alice), Some((one.hash, 1)));
+    t.refused(
+        "the removal by another account",
+        vec![code_removal(bob, alice)],
+        CODE_NOT_AUTHORISED,
+    );
+    t.taken("its own removal", vec![code_removal(alice, alice)]);
+    assert_eq!(t.runs(alice), None);
+}
+
+#[test]
+fn set_code_by_hash_takes_the_code_of_a_sub_account_from_its_primary_alone() {
+    let mut t = SubCodeChain::new("sub-code-by-hash");
+    let (alice, bob, sub, unmade, bobs) = (t.alice, t.bob, t.sub, t.unmade, t.bobs);
+    let (any, none) = (genesis_hash(AUTH_ANY_WASM), genesis_hash(AUTH_NONE_WASM));
+    let takes = |sender: AccountNumber, service: AccountNumber, hash: psibase::Checksum256| {
+        by_hash(sender, service, hash, 0, 1)
+    };
+    let sub_words = SUB_CODE_NEEDS_ITS_PRIMARY;
+
+    t.refused(
+        "the sub-account's own send",
+        vec![takes(sub, sub, any)],
+        sub_words,
+    );
+    t.refused(
+        "the sub-account's own send, run for it by its primary",
+        vec![run_as_its_sender(alice, takes(sub, sub, any))],
+        sub_words,
+    );
+    t.refused(
+        "the sub-account's own consent, then a third account's send",
+        vec![code_consent(sub, sub, any, 1), takes(bob, sub, any)],
+        CODE_CONSENT_BY_A_PRIMARY,
+    );
+    t.refused(
+        "a third account's send with no consent",
+        vec![takes(bob, sub, any)],
+        sub_words,
+    );
+    t.refused(
+        "another primary account's send for a sub-account that is not its",
+        vec![takes(alice, bobs, any)],
+        sub_words,
+    );
+    t.refused(
+        "the primary's consent to other code",
+        vec![code_consent(alice, sub, none, 1), takes(bob, sub, any)],
+        sub_words,
+    );
+    t.refused(
+        "the primary's consent under another version",
+        vec![code_consent(alice, sub, any, 2), takes(bob, sub, any)],
+        sub_words,
+    );
+    t.refused(
+        "the primary's consent for another sub-account",
+        vec![code_consent(alice, unmade, any, 1), takes(bob, sub, any)],
+        sub_words,
+    );
+    assert_eq!(t.runs(sub), None);
+
+    t.taken(
+        "the primary's send, with no consent",
+        vec![takes(alice, sub, any)],
+    );
+    assert_eq!(t.runs(sub), Some((any, 1)));
+    t.taken(
+        "the primary's send leaves a consent for the next sender",
+        vec![
+            code_consent(alice, sub, none, 1),
+            takes(alice, sub, none),
+            takes(alice, sub, any),
+            takes(bob, sub, none),
+        ],
+    );
+    assert_eq!(t.runs(sub), Some((none, 1)));
+    t.refused(
+        "one consent, a second send under it",
+        vec![
+            code_consent(alice, sub, any, 1),
+            takes(bob, sub, any),
+            takes(alice, sub, none),
+            takes(bob, sub, any),
+        ],
+        sub_words,
+    );
+    t.taken(
+        "the primary's consent, then the sub-account's own send",
+        vec![code_consent(alice, sub, any, 0), takes(sub, sub, any)],
+    );
+    assert_eq!(t.runs(sub), Some((any, 1)));
+    t.taken(
+        "the primary's consent, then a third account's send",
+        vec![code_consent(alice, sub, none, 1), takes(bob, sub, none)],
+    );
+    assert_eq!(t.runs(sub), Some((none, 1)));
+
+    t.refused(
+        "a primary account: another account's send with no consent",
+        vec![takes(bob, alice, any)],
+        CODE_NOT_AUTHORISED,
+    );
+    t.taken(
+        "a primary account: its own send",
+        vec![takes(alice, alice, any)],
+    );
+    t.taken(
+        "a primary account: its consent, then another account's send",
+        vec![code_consent(alice, alice, none, 1), takes(bob, alice, none)],
+    );
+    assert_eq!(t.runs(alice), Some((none, 1)));
+}
+
+#[test]
+fn set_code_staged_takes_the_code_of_a_sub_account_on_its_primarys_consent() {
+    let mut t = SubCodeChain::new("sub-code-staged");
+    let (alice, bob, carol, sub, unmade) = (t.alice, t.bob, t.carol, t.sub, t.unmade);
+    let (one, two) = (SentCode::of(1), SentCode::of(2));
+    let sub_words = SUB_CODE_NEEDS_ITS_PRIMARY;
+    let stage = |t: &mut SubCodeChain, args: Vec<u8>| {
+        t.taken(
+            "carol stages the code",
+            vec![setcode_action(carol, "stageCode", args)],
+        );
+    };
+    let staged_row = |t: &SubCodeChain, id: u64, service: AccountNumber| {
+        setcode_row(&t.chain, 1, &psio::to_key(&(carol, id, service))).is_some()
+    };
+    stage(&mut t, one.staged_for(sub, 7, 0));
+
+    t.refused(
+        "the sub-account's send with no consent",
+        vec![takes_staged(sub, carol, 7, one.hash)],
+        sub_words,
+    );
+    t.refused(
+        "the sub-account's own consent",
+        vec![
+            code_consent(sub, sub, one.hash, 0),
+            takes_staged(sub, carol, 7, one.hash),
+        ],
+        CODE_CONSENT_BY_A_PRIMARY,
+    );
+    t.refused(
+        "the primary's consent to other code",
+        vec![
+            code_consent(alice, sub, two.hash, 0),
+            takes_staged(sub, carol, 7, one.hash),
+        ],
+        sub_words,
+    );
+    t.refused(
+        "the primary's consent under another version than the code was staged under",
+        vec![
+            code_consent(alice, sub, one.hash, 2),
+            takes_staged(sub, carol, 7, one.hash),
+        ],
+        sub_words,
+    );
+    t.refused(
+        "the primary's consent for another sub-account",
+        vec![
+            code_consent(alice, unmade, one.hash, 0),
+            takes_staged(sub, carol, 7, one.hash),
+        ],
+        sub_words,
+    );
+    t.refused(
+        "no staged row, with the primary's consent",
+        vec![
+            code_consent(alice, sub, one.hash, 0),
+            takes_staged(sub, carol, 8, one.hash),
+        ],
+        "staged code does not exist",
+    );
+    assert!(staged_row(&t, 7, sub));
+    assert_eq!(t.runs(sub), None);
+
+    t.taken(
+        "the primary's consent, then the sub-account's send",
+        vec![
+            code_consent(alice, sub, one.hash, 0),
+            takes_staged(sub, carol, 7, one.hash),
+        ],
+    );
+    assert_eq!(t.runs(sub), Some((one.hash, 1)));
+    assert!(!staged_row(&t, 7, sub));
+
+    stage(&mut t, two.staged_for(sub, 8, 0));
+    stage(&mut t, two.staged_for(sub, 9, 0));
+    t.refused(
+        "one consent, a second taking under it",
+        vec![
+            code_consent(alice, sub, two.hash, 0),
+            takes_staged(sub, carol, 8, two.hash),
+            takes_staged(sub, carol, 9, two.hash),
+        ],
+        sub_words,
+    );
+    assert!(staged_row(&t, 8, sub) && staged_row(&t, 9, sub));
+    t.taken(
+        "a consent for each taking",
+        vec![
+            code_consent(alice, sub, two.hash, 0),
+            code_consent(alice, sub, two.hash, 0),
+            takes_staged(sub, carol, 8, two.hash),
+            takes_staged(sub, carol, 9, two.hash),
+        ],
+    );
+    assert_eq!(t.runs(sub), Some((two.hash, 1)));
+    assert!(!staged_row(&t, 8, sub) && !staged_row(&t, 9, sub));
+
+    stage(&mut t, one.staged_for(sub, 10, 2));
+    t.refused(
+        "code staged under version 2, the primary's consent under the default",
+        vec![
+            code_consent(alice, sub, one.hash, 0),
+            takes_staged(sub, carol, 10, one.hash),
+        ],
+        sub_words,
+    );
+    t.taken(
+        "code staged under version 2, the primary's consent under 2",
+        vec![
+            code_consent(alice, sub, one.hash, 2),
+            takes_staged(sub, carol, 10, one.hash),
+        ],
+    );
+    assert_eq!(t.runs(sub), Some((one.hash, 2)));
+
+    stage(&mut t, one.staged_for(alice, 11, 0));
+    t.taken(
+        "a primary account takes what is staged for it, with no consent",
+        vec![takes_staged(alice, carol, 11, one.hash)],
+    );
+    assert_eq!(t.runs(alice), Some((one.hash, 1)));
+    stage(&mut t, two.staged_for(alice, 12, 0));
+    t.taken(
+        "a primary account's taking leaves a consent for the next sender",
+        vec![
+            code_consent(alice, alice, two.hash, 0),
+            takes_staged(alice, carol, 12, two.hash),
+            one.set_by(alice, alice),
+            two.set_by(bob, alice),
+        ],
+    );
+    assert_eq!(t.runs(alice), Some((two.hash, 1)));
+}
+
+#[test]
+fn only_a_primary_account_consents_to_code() {
+    let mut t = SubCodeChain::new("code-consent");
+    let (alice, bob, sub, unmade, bobs) = (t.alice, t.bob, t.sub, t.unmade, t.bobs);
+    let one = SentCode::of(1);
+    for (sender, service) in [(alice, alice), (alice, sub), (alice, unmade), (bob, bobs)] {
+        t.taken(
+            &format!("{sender} for {service}"),
+            vec![code_consent(sender, service, one.hash, 0)],
+        );
+    }
+    for (sender, service) in [
+        (sub, sub),
+        (sub, alice),
+        (sub, unmade),
+        (bob, alice),
+        (bob, sub),
+        (bobs, sub),
+        (alice, bob),
+        (alice, bobs),
+    ] {
+        t.refused(
+            &format!("{sender} for {service}"),
+            vec![code_consent(sender, service, one.hash, 0)],
+            CODE_CONSENT_BY_A_PRIMARY,
+        );
+    }
+    t.refused(
+        "no code, by the primary",
+        vec![code_consent(alice, sub, [0u8; 32].into(), 0)],
+        NO_CONSENT_TO_NO_CODE,
+    );
+    t.refused(
+        "no code, by the sub-account: who sends is asked first",
+        vec![code_consent(sub, sub, [0u8; 32].into(), 0)],
+        CODE_CONSENT_BY_A_PRIMARY,
+    );
+}
+
+#[test]
+fn a_number_whose_primary_is_0_sets_no_code_and_the_node_takes_no_code_row_of_it() {
+    let mut chain = Chain::new("code-under-account-0");
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), Ok(Vec::new()));
+    let (zero, five) = (AccountNumber::new(0), AccountNumber::new(5));
+    assert_eq!((five.base(), five.is_subaccount()), (zero, true));
+    let one = SentCode::of(1);
+    let act = |chain: &mut Chain, action: Action| chain.act(DbMode::transaction(), action);
+
+    refused_by(
+        "setcode",
+        act(&mut chain, one.set_by(five, five)),
+        SUB_CODE_NEEDS_ITS_PRIMARY,
+    );
+    refused_by(
+        "setcode",
+        act(&mut chain, code_consent(five, five, one.hash, 0)),
+        CODE_CONSENT_BY_A_PRIMARY,
+    );
+    assert_eq!(
+        act(&mut chain, code_consent(zero, five, one.hash, 0)),
+        Ok(Vec::new())
+    );
+    for of_no_account in [five, zero] {
+        let by_the_node = act(&mut chain, one.set_by(zero, of_no_account))
+            .expect_err("a code row of a number that is no account");
+        assert!(
+            by_the_node.contains(CODE_ROW_OF_NO_ACCOUNT),
+            "{of_no_account:?}: {by_the_node}"
+        );
+        assert_eq!(code_tuple(&chain, of_no_account), None);
+    }
 }
 
 /// Verify code is stored without tail calls (doc/consensus/tail-calls.md,

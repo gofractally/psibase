@@ -403,9 +403,9 @@ carried, and served at its own path.
 
 ### How a code file becomes the hash that is authorised
 
-An account consents to its code by hash:
-`setcode.authCode(account, hash, 0, 0)`. **The hash is not the sha-256 of
-the file.** One function forms it,
+A primary account consents to its code, and to that of its sub-accounts,
+by hash: `setcode.authCode(account, hash, 0, 0)`. **The hash is not the
+sha-256 of the file.** One function forms it,
 `psibase::app_deploy::deployed_code_hash`:
 
 1. the file's bytes: the module as compiled;
@@ -418,7 +418,10 @@ The Files service forms the same from the stored file
 `setcode` takes it only under a consent to exactly that hash, VM type
 and version: "sender must match service account, or the account must
 have authorised this code, with this vmType and vmVersion, (authCode) in
-this transaction". What an account runs is compared by the same hash: a
+this transaction"; for the code of a sub-account the words are "the code
+of a sub-account is set by its primary account: it sends, or it has
+authorised exactly this code, with this vmType and vmVersion, (authCode)
+in this transaction". What an account runs is compared by the same hash: a
 code file the account runs already gets no consent and no `setCode`.
 
 In the tool the function is called in one place, `AppFolder::of_files`,
@@ -1020,11 +1023,15 @@ consent, for the rest of the transaction it is in, to ONE `setCode` of
 `service` by any sender, with code whose sha-256 is `codeHash` (the code as
 `setCode` is given it: one Brotli stream, doc/consensus/claims.md section
 5), under exactly that VM type and execution version (the version as it is recorded:
-0 is the chain's default, here as in `setCode`). The sender is `service`
-itself or, for a numbered sub-account, its primary (`app` for `app+1`).
+0 is the chain's default, here as in `setCode`). The sender is a primary
+account, and `service` is the sender or one of its numbered sub-accounts
+(`app` for `app+1`): a sub-account consents to no code, not even its own.
 The `setCode` that uses the consent removes it. Nothing is stored: it is
 held in the service's memory, which lives for one transaction (below).
-`setCode` sent by the account itself needs no consent, as before.
+`setCode` sent by the primary account, for itself or for one of its
+sub-accounts, needs no consent; sent by any other account, the
+sub-account itself included, it needs the primary's consent to exactly
+that code.
 
 **`ipfs.deploy(folder, code, site)`**, sent by the app's account:
 
@@ -1038,8 +1045,9 @@ held in the service's memory, which lives for one transaction (below).
    stated. If the account already runs that code, the file is skipped:
    nothing is set or billed, and no consent is needed. Otherwise
    `setcode.setCode(account, 0, 0, size, code)` is called, which uses the
-   consent the sender gave with `authCode` for exactly that code
-   (`psibase::app_deploy::deployed_code_hash` of the file), VM type 0 and
+   consent the sender's primary account gave with `authCode` for exactly
+   that code (for a primary sender that is the sender itself;
+   `psibase::app_deploy::deployed_code_hash` of the file), VM type 0 and
    version 0.
 3. With `site`: the folder itself becomes `/site` of the sender's files,
    as `setPath("/site", id)` does (nothing is copied: the same id under

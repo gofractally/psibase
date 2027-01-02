@@ -54,6 +54,12 @@ rust rust/psibase/src/kv_merkle.rs
 rust rust/psibase/src/snapshot.rs
 rust rust/psibase/src/native_tables.rs
 
+# Who may set an account's code (`code_sender`, which the code service asks)
+rust rust/psibase/src/account_number.rs
+# The sub-account arithmetic under it (`base`, `is_subaccount`; `subaccountMask`, `base()`)
+rust rust/psibase_names/src/account.rs
+cpp  libraries/psibase/common/include/psibase/AccountNumber.hpp
+
 # The store both nodes read and write
 cpp  libraries/psibase/native/src/psitriStorage.cpp
 cpp  libraries/psibase/native/src/usePsitri.cpp

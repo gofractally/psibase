@@ -89,3 +89,11 @@ pub fn code_account(account: AccountNumber, sub: u8) -> AccountNumber {
         account.with_subaccount(Subaccount(sub))
     }
 }
+
+/// Who sends for the code of `account`: its primary account; a primary
+/// account is its own. THIS IS THE RULE `setcode` HOLDS for who may set an
+/// account's code or consent to it: the service asks this function, so a
+/// change here changes what a chain accepts.
+pub fn code_sender(account: AccountNumber) -> AccountNumber {
+    account.base()
+}
