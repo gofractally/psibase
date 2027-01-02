@@ -32,12 +32,12 @@
 //! that code (`setcode.authCode`), then `ipfs.deploy`, which reads the
 //! files, calls `setCode` and makes the folder the account's `/site`.
 
+pub use crate::code_account;
 use crate::files_format::Digest;
 pub use crate::files_format::{APP_MANIFEST, APP_PAGES};
 use crate::services::{ipfs, setcode};
 use crate::{
     new_account_owned_action, preapprove_action, reg_server, AccountNumber, Action, ServiceWrapper,
-    Subaccount,
 };
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::collections::{BTreeMap, BTreeSet};
@@ -733,15 +733,6 @@ impl AppManifest {
             ));
         }
         Ok(())
-    }
-}
-
-/// The account a code file is for.
-pub fn code_account(account: AccountNumber, sub: u8) -> AccountNumber {
-    if sub == 0 {
-        account
-    } else {
-        account.with_subaccount(Subaccount(sub))
     }
 }
 

@@ -529,10 +529,10 @@ endfunction()
 #
 # - every file of every crate the package is built from: its root crate,
 #   the crates its metadata names (services, servers, plugins) and
-#   everything they depend on by path, in this workspace and others
-#   (cargo-package-inputs.mjs follows them). Build outputs, installed
-#   node modules and pages (`ui`: a page reaches a package as data, below)
-#   are left out;
+#   everything they depend on by path, dev-dependencies apart, in this
+#   workspace and others (cargo-package-inputs.mjs follows them). Build
+#   outputs, installed node modules and pages (`ui`: a page reaches a
+#   package as data, below) are left out;
 # - the workspace manifests and lockfiles of those crates (a dependency
 #   from a registry changes only with the lockfile);
 # - WIT a component crate names outside its own directory;

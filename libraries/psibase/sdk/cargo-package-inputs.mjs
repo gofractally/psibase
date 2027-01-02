@@ -5,9 +5,10 @@
 //   node cargo-package-inputs.mjs <package Cargo.toml> <metadata dir> [<metadata file>...]
 //
 // It follows, from the package's root crate, every dependency given by
-// path (of every kind: a superset is safe, a missing one is a stale
-// package) and every crate the psibase metadata names (services, their
-// servers and plugins), across workspaces. What it prints, one per line,
+// path that a build of the package compiles (dev-dependencies are of a
+// crate's tests, which no package step builds) and every crate the
+// psibase metadata names (services, their servers and plugins), across
+// workspaces. What it prints, one per line,
 // as `<kind>\t<value>`:
 //
 //   crate     directory of a crate the package is built from
@@ -78,7 +79,7 @@ function visit(manifestPath) {
     workspaces.add(workspace.root);
 
     for (const dep of pkg.dependencies) {
-        if (dep.path) visit(path.join(dep.path, 'Cargo.toml'));
+        if (dep.path && dep.kind !== 'dev') visit(path.join(dep.path, 'Cargo.toml'));
     }
 
     const psibase = pkg.metadata?.psibase ?? {};

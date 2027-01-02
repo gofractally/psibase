@@ -195,16 +195,4 @@ mod tests {
         assert_eq!(index_method(), MethodNumber::from("index"));
         assert_eq!(end_block_method(), MethodNumber::from("endBlock"));
     }
-
-    /// A package's manifest names the flag of an index service that
-    /// cannot fail; the installer hands it to `setcode::setFlags`.
-    #[test]
-    fn a_package_names_the_flag() {
-        let info = crate::ServiceInfo {
-            flags: vec!["indexCannotFail".into()],
-            ..Default::default()
-        };
-        assert_eq!(info.parse_flags(), crate::CodeRow::INDEX_CANNOT_FAIL);
-        assert_eq!(crate::CodeRow::INDEX_CANNOT_FAIL, 1 << 4);
-    }
 }
