@@ -923,7 +923,6 @@ describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT IS ONE ROAD (keystore.ts `leftDockHe
         "ks/app-public": true,
         "ks/app-decap": true,
         "ks/account-keys": true,
-        "ks/made-keys": true,
         "ks/key-ask": true,
         "ks/key-answer": true,
         "ks/key-answer-open": true,

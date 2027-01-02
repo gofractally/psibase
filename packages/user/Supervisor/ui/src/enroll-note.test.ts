@@ -1,16 +1,22 @@
 // AN ENROLLMENT'S TWO HAND-OVERS IN THIS ORIGIN'S STORAGE (enroll-note.ts): the note the frame under the dock leaves
-// for the sign-in page, and the outcome the sign-in page keeps for the frame. Each over a storage of the test's own.
+// for the sign-in page, and the outcome the sign-in page keeps for the frame, with the new account's two public keys
+// where a vault was made. Each over a storage of the test's own.
 import { describe, expect, it } from "vitest";
 
-import { type ActivationNote, type EnrollOutcome, type Kept, endOutcome, isWord, keepOutcome, leaveNote, madeKept, noteUntaken, outcomeOf, takeActivationNote, takeNote } from "./enroll-note";
+import { type ActivationNote, type EnrollOutcome, type Kept, endOutcome, isWord, keepOutcome, keepWords, keyOf, leaveNote, madeKept, noteUntaken, outcomeOf, takeActivationNote, takeNote } from "./enroll-note";
 
 /** Two rounds' words, made up here: 32 characters each. */
 const WORD = "a".repeat(32);
 const OTHER = "b".repeat(32);
-const NOTE = { word: WORD, name: "alice", path: "/@shop/new" };
+const NOTE = { word: WORD, name: "alice", path: "/@shop/new", app: "shop" };
 const NOTE_KEY = "psibase.enroll-note.v1";
 const OUTCOME_KEY = "psibase.enroll-outcome.v1";
 const NOW = 1_800_000_000_000;
+/** A new account's two public keys: 56 bytes each, made up here (on no curve), and each as the text the vault's frame gives one in. */
+const OWNER = new Uint8Array(56).fill(0x11);
+const ACTIVE = new Uint8Array(56).fill(0x22);
+const textOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+const [OWNER_TEXT, ACTIVE_TEXT] = [textOf(OWNER), textOf(ACTIVE)];
 
 /** A storage, and what lies in it by name. `refuses`: every write fails, as a browser that gives a document no storage has it. */
 const storage = (refuses = false) => {
@@ -34,7 +40,7 @@ describe("a round's word", () => {
 });
 
 describe("the note (the frame under the dock -> the sign-in page)", () => {
-    it("IS TAKEN ONCE: the sign-in page is handed the word, the name and the path as they were left, and whoever takes again finds none", () => {
+    it("IS TAKEN ONCE: the sign-in page is handed the word, the name, the path and the app the round was begun for as they were left, and whoever takes again finds none", () => {
         const { kept, rows } = storage();
         expect(leaveNote(kept, NOTE, NOW)).toBe(true);
         expect([takeNote(kept, NOW + 1), takeNote(kept, NOW + 2), rows.size]).toEqual([NOTE, undefined, 0]);
@@ -49,13 +55,15 @@ describe("the note (the frame under the dock -> the sign-in page)", () => {
     });
 
     it.each([
-        ["no word", { name: "alice", path: "/", at: NOW }],
-        ["a word that is none", { word: "a-word", name: "alice", path: "/", at: NOW }],
-        ["no name", { word: WORD, path: "/", at: NOW }],
-        ["a path that is no text", { word: WORD, name: "alice", path: 7, at: NOW }],
-        ["no time", { word: WORD, name: "alice", path: "/" }],
-        ["a time that is text", { word: WORD, name: "alice", path: "/", at: String(NOW) }],
-        ["a list", [WORD, "alice", "/"]],
+        ["no word", { name: "alice", path: "/", app: "shop", at: NOW }],
+        ["a word that is none", { word: "a-word", name: "alice", path: "/", app: "shop", at: NOW }],
+        ["no name", { word: WORD, path: "/", app: "shop", at: NOW }],
+        ["a path that is no text", { word: WORD, name: "alice", path: 7, app: "shop", at: NOW }],
+        ["no app", { word: WORD, name: "alice", path: "/", at: NOW }],
+        ["an app that is no text", { word: WORD, name: "alice", path: "/", app: 7, at: NOW }],
+        ["no time", { word: WORD, name: "alice", path: "/", app: "shop" }],
+        ["a time that is text", { word: WORD, name: "alice", path: "/", app: "shop", at: String(NOW) }],
+        ["a list", [WORD, "alice", "/", "shop"]],
         ["text that is no record", "alice"],
     ])("WHAT LIES UNDER THE NOTE'S NAME AND IS NO WHOLE NOTE (%s) is handed to nobody, and is gone after the take", (_what, lies) => {
         const { kept, rows } = storage();
@@ -106,14 +114,72 @@ describe("the note of a new account's first transaction (the round's note, and a
     });
 });
 
-describe("the outcome (the sign-in page -> the frame under the dock)", () => {
-    const MADE: EnrollOutcome = { word: WORD, name: "alice", is: "made" };
-    const TAKEN: EnrollOutcome = { word: WORD, name: "alice", is: "cancelled", cause: "taken" };
+describe("a public key from its text", () => {
+    it.each([56, 59, 88, 91])("A WHOLE KEY OF %i BYTES, two small hex letters a byte: its bytes, each as the text says it", (length) => {
+        const key = Uint8Array.from({ length }, (_, i) => (i * 7 + 3) % 256);
+        expect(keyOf(textOf(key))).toStrictEqual(key);
+    });
 
-    it("IS READ FOR ITS OWN WORD AND NAME, as it was kept, and stays until it is ended: another word, or another name, reads nothing", () => {
+    it.each([
+        ["one byte short of a key", "11".repeat(55)],
+        ["one byte more than a key", "11".repeat(57)],
+        ["a key and one letter", `${"11".repeat(56)}1`],
+        ["capitals", "AB".repeat(56)],
+        ["a letter that is no hex letter", `${"11".repeat(55)}1g`],
+        ["a space inside", `${"11".repeat(55)} 1`],
+    ])("WHAT IS NO WHOLE KEY'S TEXT (%s): no key", (_what, text) => {
+        expect(keyOf(text)).toBeUndefined();
+    });
+});
+
+describe("the outcome (the sign-in page -> the frame under the dock)", () => {
+    /** A vault was made: as the sign-in page hands it to the writer, and as the reader hands it to the frame. */
+    const MADE: EnrollOutcome<string> = { word: WORD, name: "alice", is: "made", app: "shop", owner: OWNER_TEXT, active: ACTIVE_TEXT };
+    const MADE_READ: EnrollOutcome = { word: WORD, name: "alice", is: "made", app: "shop", owner: OWNER, active: ACTIVE };
+    const TAKEN: EnrollOutcome<string> = { word: WORD, name: "alice", is: "cancelled", cause: "taken" };
+    const lies = (rows: Map<string, string>) => JSON.parse(rows.get(OUTCOME_KEY) ?? "null") as unknown;
+
+    it("A VAULT THAT WAS MADE IS KEPT WITH THE APP THE ROUND WAS BEGUN FOR AND THE NEW ACCOUNT'S TWO PUBLIC KEYS AS THE TEXT THEY CAME IN, and read back with that app and the keys' bytes: OWNER AS OWNER AND ACTIVE AS ACTIVE", () => {
+        const { kept, rows } = storage();
+        keepOutcome(kept, MADE);
+        expect(lies(rows)).toEqual({ word: WORD, name: "alice", is: "made", app: "shop", owner: OWNER_TEXT, active: ACTIVE_TEXT });
+        expect(outcomeOf(kept, WORD, "alice")).toStrictEqual(MADE_READ);
+    });
+
+    it.each([
+        ["no keys (an outcome that says only that a vault was made, and for which app)", { app: "shop" }],
+        ["the owner key alone", { app: "shop", owner: OWNER_TEXT }],
+        ["the signing key alone", { app: "shop", active: ACTIVE_TEXT }],
+        ["an owner key one byte short", { app: "shop", owner: OWNER_TEXT.slice(2), active: ACTIVE_TEXT }],
+        ["a signing key one byte more than a key", { app: "shop", owner: OWNER_TEXT, active: `${ACTIVE_TEXT}22` }],
+        ["a key in capitals", { app: "shop", owner: OWNER_TEXT, active: "AB".repeat(56) }],
+        ["a key as a list of its bytes", { app: "shop", owner: Array.from(OWNER), active: ACTIVE_TEXT }],
+        ["both keys and no app", { owner: OWNER_TEXT, active: ACTIVE_TEXT }],
+        ["both keys and an app that is no text", { app: 7, owner: OWNER_TEXT, active: ACTIVE_TEXT }],
+    ])("AN OUTCOME THAT SAYS A VAULT WAS MADE IS ONE ONLY WITH ITS APP AND TWO WHOLE KEYS. With %s it is no outcome at all: read as none, and not \"a vault was made is kept\"", (_what, members) => {
+        const { kept, rows } = storage();
+        rows.set(OUTCOME_KEY, JSON.stringify({ word: WORD, name: "alice", is: "made", ...members }));
+        expect([outcomeOf(kept, WORD, "alice"), madeKept(kept)]).toEqual([undefined, false]);
+    });
+
+    it.each(["taken", "held", "not-read", "no-secret", "not-made"] as const)("A ROUND THAT MADE NO VAULT IS KEPT WITH ITS CAUSE (%s), NO KEY AND NO APP, and read as it was kept", (cause) => {
+        const { kept, rows } = storage();
+        // (Keys and an app handed to the writer beside such an outcome are not written.)
+        keepOutcome(kept, { word: WORD, name: "alice", is: "cancelled", cause, app: "shop", owner: OWNER_TEXT, active: ACTIVE_TEXT } as EnrollOutcome<string>);
+        expect(lies(rows)).toEqual({ word: WORD, name: "alice", is: "cancelled", cause });
+        expect(outcomeOf(kept, WORD, "alice")).toStrictEqual({ word: WORD, name: "alice", is: "cancelled", cause });
+    });
+
+    it("KEYS AND AN APP THAT LIE BESIDE AN OUTCOME THAT SAYS NO VAULT WAS MADE ARE HANDED TO NOBODY: it is read with its cause and nothing else", () => {
+        const { kept, rows } = storage();
+        rows.set(OUTCOME_KEY, JSON.stringify({ ...TAKEN, app: "shop", owner: OWNER_TEXT, active: ACTIVE_TEXT }));
+        expect(outcomeOf(kept, WORD, "alice")).toStrictEqual(TAKEN);
+    });
+
+    it("IS READ FOR ITS OWN WORD AND NAME, as it was kept, and stays until it is ended: another word, or another name, reads nothing, and so no key", () => {
         const { kept } = storage();
-        keepOutcome(kept, TAKEN);
-        expect([outcomeOf(kept, WORD, "alice"), outcomeOf(kept, WORD, "alice"), outcomeOf(kept, OTHER, "alice"), outcomeOf(kept, WORD, "bob")]).toEqual([TAKEN, TAKEN, undefined, undefined]);
+        keepOutcome(kept, MADE);
+        expect([outcomeOf(kept, WORD, "alice"), outcomeOf(kept, WORD, "alice"), outcomeOf(kept, OTHER, "alice"), outcomeOf(kept, WORD, "bob")]).toEqual([MADE_READ, MADE_READ, undefined, undefined]);
     });
 
     it("A NEW ROUND'S OUTCOME TAKES THE PLACE OF THE LAST: the earlier round's is read no more", () => {
@@ -127,38 +193,68 @@ describe("the outcome (the sign-in page -> the frame under the dock)", () => {
         const { kept, rows } = storage();
         keepOutcome(kept, MADE);
         endOutcome(kept, OTHER);
-        expect(outcomeOf(kept, WORD, "alice")).toEqual(MADE);
+        expect(outcomeOf(kept, WORD, "alice")).toEqual(MADE_READ);
         endOutcome(kept, WORD);
         expect([outcomeOf(kept, WORD, "alice"), rows.size]).toEqual([undefined, 0]);
     });
 
-    it("MADE, WITH THE WORDS A NEW ACCOUNT'S FIRST TRANSACTION WAS TURNED DOWN IN: kept and read as they were said; words that are no text are read as made with none; and a later `made` without words takes their place", () => {
+    /** The words a new account's first transaction was turned down in, made up here. */
+    const SAID = "shop: alice has nothing to confirm";
+
+    it("THE WORDS A NEW ACCOUNT'S FIRST TRANSACTION WAS TURNED DOWN IN ARE SET ON THE OUTCOME THAT SAYS A VAULT WAS MADE FOR THE ROUND, and read back as they were said, WITH ITS APP AND ITS TWO KEYS AS THEY LAY; taken off, it lies and is read as it did before them", () => {
         const { kept, rows } = storage();
-        const SAID: EnrollOutcome = { ...MADE, words: "shop: alice has nothing to confirm" };
-        keepOutcome(kept, SAID);
-        const read = [outcomeOf(kept, WORD, "alice")];
         keepOutcome(kept, MADE);
-        read.push(outcomeOf(kept, WORD, "alice"));
+        keepWords(kept, WORD, "alice", SAID);
+        const worded = [lies(rows), outcomeOf(kept, WORD, "alice")];
+        keepWords(kept, WORD, "alice", undefined);
+        expect([worded, lies(rows), outcomeOf(kept, WORD, "alice")]).toStrictEqual([[{ ...MADE, words: SAID }, { ...MADE_READ, words: SAID }], { ...MADE }, MADE_READ]);
+    });
+
+    it("WORDS THAT LIE THERE AND ARE NO TEXT are handed to nobody: the outcome is read as made, with none", () => {
+        const { kept, rows } = storage();
         rows.set(OUTCOME_KEY, JSON.stringify({ ...MADE, words: 7 }));
-        read.push(outcomeOf(kept, WORD, "alice"));
-        expect(read).toStrictEqual([SAID, MADE, MADE]);
+        expect(outcomeOf(kept, WORD, "alice")).toStrictEqual(MADE_READ);
+    });
+
+    it.each([
+        ["none is kept at all", undefined],
+        ["the one kept is another round's", { ...MADE, word: OTHER }],
+        ["the one kept is another name's", { ...MADE, name: "bob" }],
+        ["the one kept says no vault was made", TAKEN],
+        ["the one kept says a vault was made, with an owner key one byte short", { ...MADE, owner: OWNER_TEXT.slice(2) }],
+        ["the one kept says a vault was made, and names no app", { word: WORD, name: "alice", is: "made", owner: OWNER_TEXT, active: ACTIVE_TEXT }],
+    ])("THE WORDS' WRITER WRITES NOTHING WHERE NO OUTCOME SAYS A VAULT WAS MADE FOR THIS WORD AND NAME (%s): what lies there stays as it lay, whether words are given or none", (_what, found) => {
+        const { kept, rows } = storage();
+        if (found) rows.set(OUTCOME_KEY, JSON.stringify(found));
+        const lay = rows.get(OUTCOME_KEY);
+        keepWords(kept, WORD, "alice", SAID);
+        const afterWords = rows.get(OUTCOME_KEY);
+        keepWords(kept, WORD, "alice", undefined);
+        expect([afterWords, rows.get(OUTCOME_KEY)]).toEqual([lay, lay]);
+    });
+
+    it("A BROWSER THAT REFUSES THE WORDS' WRITE: nothing fails for the page that asked", () => {
+        const { kept, rows } = storage(true);
+        rows.set(OUTCOME_KEY, JSON.stringify(MADE));
+        expect(() => keepWords(kept, WORD, "alice", SAID)).not.toThrow();
     });
 
     it("CANCELLED BECAUSE THE CHAIN'S RECORD HOLDS OTHER KEYS (`other-keys`): kept and read as that cause", () => {
         const { kept } = storage();
-        const OTHER_KEYS: EnrollOutcome = { word: WORD, name: "alice", is: "cancelled", cause: "other-keys" };
+        const OTHER_KEYS: EnrollOutcome<string> = { word: WORD, name: "alice", is: "cancelled", cause: "other-keys" };
         keepOutcome(kept, OTHER_KEYS);
         expect(outcomeOf(kept, WORD, "alice")).toEqual(OTHER_KEYS);
     });
 
     it.each([
-        ["a cause that is none of the six", { word: WORD, name: "alice", is: "cancelled", cause: "kept-apart" }],
+        ["a cause that is none of the six", { word: WORD, name: "alice", is: "cancelled", cause: "elsewhere" }],
+        ["the cause the frame says by itself of a note nobody took, which no page keeps", { word: WORD, name: "alice", is: "cancelled", cause: "kept-apart" }],
         ["no cause", { word: WORD, name: "alice", is: "cancelled" }],
-        ["a state that is neither", { word: WORD, name: "alice", is: "active" }],
+        ["a state that is neither", { word: WORD, name: "alice", is: "active", app: "shop", owner: OWNER_TEXT, active: ACTIVE_TEXT }],
         ["text that is no record", "made"],
-    ])("WHAT LIES UNDER THE OUTCOME'S NAME AND IS NO OUTCOME (%s) is read as none", (_what, lies) => {
+    ])("WHAT LIES UNDER THE OUTCOME'S NAME AND IS NO OUTCOME (%s) is read as none", (_what, found) => {
         const { kept, rows } = storage();
-        rows.set(OUTCOME_KEY, typeof lies === "string" ? lies : JSON.stringify(lies));
+        rows.set(OUTCOME_KEY, typeof found === "string" ? found : JSON.stringify(found));
         expect(outcomeOf(kept, WORD, "alice")).toBeUndefined();
     });
 
@@ -175,3 +271,11 @@ describe("the outcome (the sign-in page -> the frame under the dock)", () => {
         expect(said).toEqual([false, true, false, false]);
     });
 });
+
+// WHAT DOES NOT COMPILE. Held by the forced type check, which reads this file (the package's `typecheck`): the marked
+// line below is an error, and a marked line that stops being one is itself an error there (an unused
+// `@ts-expect-error`). NEVER RUN: a test run checks no types.
+const _doesNotCompile = (kept: Kept, made: EnrollOutcome<string> & { is: "made" }): void => {
+    // @ts-expect-error THE OUTCOME'S WRITER WRITES NO WORDS, AND IS HANDED NONE. FAULT (`words?: string` in what the writer is handed): the type check is red at this line.
+    keepOutcome(kept, { ...made, words: "shop: alice has nothing to confirm" });
+};

@@ -27,17 +27,22 @@
 //                          other keys   the round ends, cancelled, cause `other-keys`, and nothing is signed.
 //   AFTER THE SEND       IN A BLOCK, or AN OUTCOME THAT IS NOT KNOWN (./push-reply.ts `NotKnown`): the entry.
 //                        NOT APPLIED (the node refused it, or something failed before anything left, or it was
-//                        turned down twice for its time): the outcome is kept as `made` with the words it was said
-//                        in, bare, and the tab goes back. What the passkey unlocked stays with the vault for its own
-//                        time: the app may ask again.
+//                        turned down twice for its time): the words it was said in are set, bare, on the outcome
+//                        that is kept as `made` for the round, and the tab goes back. What the passkey unlocked
+//                        stays with the vault for its own time: the app may ask again.
 //   THE ENTRY            is the page's own log-in by name (`enter`), which reads the record once. Where that shows
 //                        the passkey's keys, the person is signed in as the new account and goes on to the dock.
-//                        WHERE IT DOES NOT, NOTHING FAILED AND NOTHING IS SAID: the tab goes back, with the outcome
-//                        kept as `made` and no words, and the frame reads the record when the dock next asks it.
-//                        The page does not wait and does not read again.
+//                        WHERE IT DOES NOT, NOTHING FAILED AND NOTHING IS SAID: the tab goes back, with no words on
+//                        the outcome, and the frame reads the record when the dock next asks it. The page does not
+//                        wait and does not read again.
+//
+// THE STEP WRITES NO KEY AND NO APP. The outcome that says a vault was made, with the round's app and the new
+// account's two keys, is the enrollment's step's to write (./enroll-round.ts). This step sets words on that outcome
+// or takes them off (../enroll-note.ts `keepWords`: nothing is written where no such outcome is kept for the round),
+// and ends the round as cancelled, which carries neither.
 import { isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import { type ActivationAsked, activationDigest } from "../activation-digest";
-import { type ActivationNote, type EnrollOutcome, isWord } from "../enroll-note";
+import { type ActivationNote, isWord } from "../enroll-note";
 import { DOCK_APP } from "../host/origin";
 
 import type { Activation } from "./activation-tx";
@@ -101,8 +106,10 @@ export interface ActivateHands {
      * not be made: nothing was shown, and what the passkey unlocked was not given up.
      */
     enter: (unlocked: Unlocked, name: string) => Promise<boolean>;
-    /** Keeps the outcome (../enroll-note.ts `keepOutcome`). */
-    keep: (outcome: EnrollOutcome) => void;
+    /** Keeps the round's outcome as cancelled (../enroll-note.ts `keepOutcome`): the one outcome this step writes whole. */
+    keep: (outcome: { word: string; name: string; is: "cancelled"; cause: "other-keys" }) => void;
+    /** Sets `words` on the outcome that is kept as made for the round, or takes them off where none are given (../enroll-note.ts `keepWords`). */
+    keepWords: (word: string, name: string, words: string | undefined) => void;
     /** Sends the tab back to the app the address names, at its path. */
     home: () => Promise<void> | void;
 }
@@ -169,12 +176,14 @@ export const activateStep = async (named: ActivateNamed | undefined, back: Retur
     // work). The page asks by itself once for a round: not on a load that is itself the way back from the vault's page.
     if (gone) return back ? needs() : ask();
     if (ends) {
-        // (Nothing more is done for the name with this passkey where the chain holds other keys: the vault is told to forget what it unlocked.)
-        if (ends.is === "cancelled") unlocked.wipe();
-        hands.keep({ word: round.word, name: round.name, ...ends });
+        if (ends.is === "cancelled") {
+            // (Nothing more is done for the name with this passkey where the chain holds other keys: the vault is told to forget what it unlocked.)
+            unlocked.wipe();
+            hands.keep({ word: round.word, name: round.name, ...ends });
+        } else hands.keepWords(round.word, round.name, ends.words);
         return hands.home();
     }
-    // SENT, OR FOUND APPLIED. (Kept as `made` with no words: what an earlier try of the round was answered is so no longer.)
-    hands.keep({ word: round.word, name: round.name, is: "made" });
+    // SENT, OR FOUND APPLIED. (No words on the outcome: what an earlier try of the round was answered is so no longer.)
+    hands.keepWords(round.word, round.name, undefined);
     if (!(await hands.enter(unlocked, round.name))) await hands.home();
 };

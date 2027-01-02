@@ -255,13 +255,13 @@ test("a refusal whose reason this library does not know keeps the dock's words a
     assert.deepEqual(got, [["DockEnrollRefused", "refused", "Not now."], ["DockEnrollRefused", "busy", "Home did not take this request."], ["DockEnrollRefused", "busy", "w".repeat(300)], UNREAD, UNREAD, UNREAD]);
 });
 
-test("`enrollment` asks the dock each time and resolves with the shapes it knows and nothing beside them, bytes as bytes: none; made and active with the new account's two public keys; cancelled with its words", async () => {
+test("`enrollment` asks the dock each time and resolves with the shapes it knows and nothing beside them, bytes as bytes: none; made and active with the new account's two public keys; cancelled with its cause and its words", async () => {
     const [request, owner, active] = [Uint8Array.from({ length: 32 }, (_, i) => 255 - i), Uint8Array.of(1, 2, 3), Uint8Array.of(4, 5, 6)];
     const answers = [
         { state: "none", name: "alice" },
         { state: "made", name: "alice", request, owner, active, beside: "x" },
         { state: "active", name: "alice", request, owner, active },
-        { state: "cancelled", name: "alice", request, words: "alice is already taken. Choose another name.", owner },
+        { state: "cancelled", name: "alice", request, cause: "taken", words: "alice is already taken. Choose another name.", owner },
     ];
     const sent = visitorInDock(() => answers.shift());
     const got = [];
@@ -270,12 +270,22 @@ test("`enrollment` asks the dock each time and resolves with the shapes it knows
         { state: "none" },
         { state: "made", name: "alice", request, owner, active },
         { state: "active", name: "alice", request, owner, active },
-        { state: "cancelled", name: "alice", request, words: "alice is already taken. Choose another name." },
+        { state: "cancelled", name: "alice", request, cause: "taken", words: "alice is already taken. Choose another name." },
     ]);
     assert.deepEqual(sent.map((s) => [s.request, s.to, s.transfer.length]), Array(4).fill([{ dock: 1, type: "enrollment" }, DOCK, 1]));
 });
 
-test("`enrollment` rejects an answer that is none of those shapes (a key as text, a key missing, a name or a request value that is not one, a state it does not know, cancelled with no words, nothing), and the dock's refusal as a `DockEnrollRefused`", async () => {
+test("a cancelled round's cause is handed on where it is one of the six the dock names, each by its name; with any other (one this library does not know, a refusal's reason, one that is no text, none) the answer is rejected as not read", async () => {
+    const cancelled = { state: "cancelled", name: "alice", request: new Uint8Array(32), words: "No vault was made." };
+    const SIX = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart"];
+    const answers = [...SIX.map((cause) => ({ ...cancelled, cause })), { ...cancelled, cause: "a-later-cause" }, { ...cancelled, cause: "busy" }, { ...cancelled, cause: 7 }, cancelled];
+    visitorInDock(() => answers.shift());
+    const got = [];
+    for (let i = 0; i < 10; ++i) got.push(await dock.enrollment().then((said) => said.cause, (e) => [e.name, e.why, e.message]));
+    assert.deepEqual(got, [...SIX, ...Array(4).fill(UNREAD)]);
+});
+
+test("`enrollment` rejects an answer that is none of those shapes (a key as text, a key missing, a name or a request value that is not one, a state it does not know, cancelled with a cause and no words, nothing), and the dock's refusal as a `DockEnrollRefused`", async () => {
     const made = { state: "made", name: "alice", request: new Uint8Array(32), owner: Uint8Array.of(1), active: Uint8Array.of(2) };
     const answers = [
         { ...made, owner: "01" },
@@ -283,7 +293,7 @@ test("`enrollment` rejects an answer that is none of those shapes (a key as text
         { ...made, name: 7 },
         { ...made, request: "00".repeat(32) },
         { ...made, state: "sent" },
-        { state: "cancelled", name: "alice", request: new Uint8Array(32) },
+        { state: "cancelled", name: "alice", request: new Uint8Array(32), cause: "taken" },
         null,
         { ok: false, why: "not-in-front", words: "This app is not the one in front." },
     ];

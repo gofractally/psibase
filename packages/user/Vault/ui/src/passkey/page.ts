@@ -523,8 +523,9 @@ const create = async () => {
         // (`pk_cause`), with this page's words.
         //
         // THE NEW ACCOUNT'S TWO PUBLIC KEYS ARE KEPT WITH THE VAULT while it carries the mark (store.ts
-        // `keepMadeKeys`), held to the count its making answered: what is asked about the new account once what the
-        // passkey unlocked is no longer held is answered from there.
+        // `keepMadeKeys`), held to the count its making answered: a making that a lock in this storage overtook
+        // ends here, and no handle goes back. Nothing reads the keys kept there; the two that go back are in this
+        // page's word of what the passkey unlocked (`holdAndDescribe`).
         const vault: { madeAt?: number } = {};
         let found = false;
         try {

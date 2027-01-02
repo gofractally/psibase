@@ -42,7 +42,13 @@ export function describeProof(bytes: unknown): string[] | undefined {
     return readProof(bytes)?.map(a => `@${a.from} → @${a.to} · ${a.method} (${a.size} ${a.size === 1 ? "byte" : "bytes"})`);
 }
 
-export function forwardProof(app: string, bytes: Uint8Array, alive: () => boolean, signal: AbortSignal, person?: string): Promise<Result> {
+/**
+ * `alive` IS ASKED TWICE, AND IS TOLD WHICH TIME IT IS: before the bytes leave this page (`send`), and as the frame's
+ * answer arrives (`answer`). Where it says no, the send ends in words: not sent, or no confirmation. The desk of the
+ * signed-in road answers both alike. A visitor's desk says yes to the answer however things stand by then (enroll.ts
+ * `submit`, which says why).
+ */
+export function forwardProof(app: string, bytes: Uint8Array, alive: (at: "send" | "answer") => boolean, signal: AbortSignal, person?: string): Promise<Result> {
     const host = location.protocol + "//supervisor." + location.host.slice(location.host.indexOf(".") + 1);
     return new Promise((resolve) => {
         const { port1, port2 } = new MessageChannel();
@@ -63,13 +69,13 @@ export function forwardProof(app: string, bytes: Uint8Array, alive: () => boolea
             resolve(result);
         }
         function send() {
-            if (signal.aborted || !alive()) return cancel();
+            if (signal.aborted || !alive("send")) return cancel();
             const frame = document.getElementById(HOST_FRAME_ID);
             if (!(frame instanceof HTMLIFrameElement) || frame.src !== host + "/host.html" ||
                 !frame.contentWindow || frame.dataset.ready !== "1") return;
             observe.disconnect();
             port1.onmessage = ({ data }) => {
-                if (!alive() || !Number.isInteger(data?.status) || !data.status) return cancel();
+                if (!alive("answer") || !Number.isInteger(data?.status) || !data.status) return cancel();
                 finish({ status: data.status, applied: data.applied === true,
                     error: typeof data.error === "string" ? data.error : "" });
             };
