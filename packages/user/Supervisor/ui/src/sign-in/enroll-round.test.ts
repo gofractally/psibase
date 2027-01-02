@@ -1,7 +1,7 @@
 // AN ENROLLMENT'S ROUND ON THE SIGN-IN PAGE (enroll-round.ts): what the page does for an address that names a round,
-// with its hands stood in for: the note it takes, the outcome it ends for the name before the visit, the visit to the
-// vault's page, the new passkey's guest session, the outcome it keeps (with the new account's two public keys where a
-// vault was made), and the way back to the dock.
+// with its hands stood in for: the note it takes, the end by name it asks for before the visit (of an outcome that says
+// a vault was made for the name: ../enroll-note.ts), the visit to the vault's page, the new passkey's guest session,
+// the outcome it keeps (with the new account's two public keys where a vault was made), and the way back to the dock.
 import { describe, expect, it, vi } from "vitest";
 
 import type { EnrollNote, EnrollOutcome } from "../enroll-note";
@@ -91,7 +91,7 @@ describe("the round an address names", () => {
 });
 
 describe("the tab arrives from the dock", () => {
-    it("THE NOTE IS THIS ROUND'S (its word, its name, its path, and the address names the dock): WHATEVER OUTCOME IS KEPT FOR THE NAME IS ENDED FIRST, and then the visitor is sent to the vault's page for the new name, WITH THE APP THE NOTE NAMED for the tab's record of the visit (not the app the address names, which is the dock), and the page does nothing more", async () => {
+    it("THE NOTE IS THIS ROUND'S (its word, its name, its path, and the address names the dock): THE END BY NAME IS ASKED FIRST, FOR THE ROUND'S NAME, and then the visitor is sent to the vault's page for the new name, WITH THE APP THE NOTE NAMED for the tab's record of the visit (not the app the address names, which is the dock), and the page does nothing more", async () => {
         const h = hands({ note: NOTE });
         void enrollStep(ROUND, undefined, h.own);
         await vi.waitFor(() => expect(h.did).toEqual(["note", "end alice", "make alice this round for shop"]));
@@ -126,7 +126,7 @@ describe("the tab arrives from the dock", () => {
         expect(h.did).toEqual(["home"]);
     });
 
-    it("THE VISITOR WAS NOT SENT TO THE VAULT'S PAGE (its frame here did not begin the visit): the outcome kept for the name was ended BEFORE the visit was asked for, and THIS ROUND'S OWN is kept after it, as a round that made no vault; the tab goes back", async () => {
+    it("THE VISITOR WAS NOT SENT TO THE VAULT'S PAGE (its frame here did not begin the visit): the end by name was asked BEFORE the visit was asked for, and THIS ROUND'S OWN outcome is kept after it, as a round that made no vault; the tab goes back", async () => {
         const h = hands({ note: NOTE, sent: false });
         await enrollStep(ROUND, undefined, h.own);
         expect([h.did, h.kept]).toEqual([["note", "end alice", "make alice this round for shop", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);

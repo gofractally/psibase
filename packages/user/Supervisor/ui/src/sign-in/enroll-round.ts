@@ -9,10 +9,12 @@
 //                     its name, its path, and the address names the dock), NOTHING IS MADE AND NOTHING IS KEPT: an
 //                     address names a round and makes nothing by itself, whoever wrote it. (So too in a browser that
 //                     keeps a framed origin's localStorage apart from its pages: the note the frame left is not in
-//                     this page's storage.) Where there is one, WHATEVER OUTCOME IS KEPT FOR THE NAME IS ENDED FIRST
-//                     (an earlier round's, of this tab or another: the vault's page makes the name's unfinished
-//                     vault anew, and the keys such an outcome names are then the vault's no longer), and the
-//                     visitor goes on to the vault's page, which makes a passkey and a vault for the new name.
+//                     this page's storage.) Where there is one, AN OUTCOME KEPT FOR THE NAME THAT SAYS A VAULT WAS
+//                     MADE IS ENDED FIRST (an earlier round's, of this tab or another: the vault's page, where it
+//                     goes on to the making, makes the name's unfinished vault anew, and the keys such an outcome
+//                     names are then the vault's no longer), and the visitor goes on to the vault's page, which
+//                     makes a passkey and a vault for the new name. An outcome that says NO vault was made is not
+//                     ended there: its round is still to be told why.
 //   THE TAB IS BACK   from the vault's page, with what this tab asked for there: the outcome is kept for the frame.
 //                     WHERE A VAULT WAS MADE, the new passkey's guest session is made and kept first, as a sign-up
 //                     makes one: the frame reads the new account's record as that guest. THE NEW ACCOUNT'S TWO
@@ -57,7 +59,7 @@ export interface RoundHands {
     going: { app: string; path: string };
     /** The note, taken (../enroll-note.ts `takeNote`). */
     note: () => EnrollNote | undefined;
-    /** Ends whatever outcome is kept for `name` (../enroll-note.ts `endOutcomeFor`). */
+    /** Ends an outcome kept for `name` that says a vault was made (../enroll-note.ts `endOutcomeFor`). */
     end: (name: string) => void;
     /**
      * Sends the visitor to the vault's page to have a passkey and a vault made for the new name: the page is left, and
@@ -154,10 +156,11 @@ export const enrollStep = async (named: EnrollNamed | undefined, back: Returned 
     } else if (round) {
         const note = hands.note();
         if (note && note.word === round.word && note.name === round.name && note.path === hands.going.path) {
-            // A NEW ROUND FOR THIS NAME GOES ON FROM HERE: whatever outcome is kept for the name is an earlier
-            // round's, and it ends BEFORE the visitor is sent on. Only here: with no note that is this round's, or
-            // at an address that names another app, nothing is ended (an address alone ends nothing), and nothing
-            // is on the way back.
+            // A NEW ROUND FOR THIS NAME GOES ON FROM HERE: an outcome kept for the name that says a vault was made
+            // is an earlier round's, and it ends BEFORE the visitor is sent on. (One that says none was made names
+            // no key and stays, for its round to be told why.) Only here: with no note that is this round's, or at
+            // an address that names another app, nothing is ended (an address alone ends nothing), and nothing is
+            // on the way back.
             hands.end(round.name);
             try {
                 await hands.make({ ...round, app: note.app });

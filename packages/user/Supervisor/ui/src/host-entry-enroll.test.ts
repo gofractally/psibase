@@ -189,16 +189,19 @@ describe("what the frame asks with its own hands", () => {
         expect(stood.request.mock.calls).toEqual([]);
     });
 
-    it("A NEW ROUND FOR THE SAME NAME, BEGUN IN ANOTHER TAB, HAS ITS NOTE TAKEN BY THE SIGN-IN PAGE: the outcome that says a vault was made for the name is ended before the visitor is sent on, and the first tab's question is answered from then on as a round that made no vault, WITH NO KEY; the chain and the vault's frame are asked nothing", async () => {
+    /**
+     * A SECOND TAB BEGINS A ROUND FOR alice AND ITS NOTE IS TAKEN: the frame is asked to begin, and the sign-in page's
+     * own step runs with the real note and outcome functions on this storage, as far as sending the visitor on. (The
+     * page is left there: the visit answers nothing here, and the second round keeps no outcome.)
+     */
+    const secondTabGoesOn = async () => {
         const SECOND = "b".repeat(32);
-        keepOutcome(window.localStorage, MADE);
         await answered({ type: "dock/enroll-begin", word: SECOND, name: "alice", path: "/@shop/new", app: "shop" });
         const sent: string[] = [];
         void enrollStep({ word: SECOND, name: "alice" }, undefined, {
             going: { app: "home", path: "/@shop/new" },
             note: () => takeNote(window.localStorage, Date.now()),
             end: (name) => endOutcomeFor(window.localStorage, name),
-            // (The visitor is sent on and the page is left: the visit answers nothing here, and the second round keeps no outcome.)
             make: (round) => {
                 sent.push(round.name);
                 return new Promise<never>(() => undefined);
@@ -208,7 +211,22 @@ describe("what the frame asks with its own hands", () => {
             home: () => undefined,
         });
         await vi.waitFor(() => expect(sent).toEqual(["alice"]));
+    };
+
+    it("A NEW ROUND FOR THE SAME NAME, BEGUN IN ANOTHER TAB, HAS ITS NOTE TAKEN BY THE SIGN-IN PAGE: the outcome that says a vault was made for the name is ended before the visitor is sent on, and the first tab's question is answered from then on as a round that made no vault, WITH NO KEY; the chain and the vault's frame are asked nothing", async () => {
+        keepOutcome(window.localStorage, MADE);
+        await secondTabGoesOn();
         expect([await answered({ type: "dock/enrollment", word: WORD, name: "alice" }), asked, stood.request.mock.calls]).toEqual([{ is: "cancelled", cause: "not-made" }, [], []]);
+    });
+
+    it("THE SAME, WHERE THE FIRST TAB'S ROUND MADE NO VAULT AND WAS NOT TOLD WHY YET: its outcome is left as it lies, and the first tab's question is answered WITH ITS OWN CAUSE, once; then as a round that made no vault", async () => {
+        keepOutcome(window.localStorage, { word: WORD, name: "alice", is: "cancelled", cause: "taken" });
+        await secondTabGoesOn();
+        const ask = () => answered({ type: "dock/enrollment", word: WORD, name: "alice" });
+        expect([await ask(), await ask()]).toEqual([
+            { is: "cancelled", cause: "taken" },
+            { is: "cancelled", cause: "not-made" },
+        ]);
     });
 
     it("dock/enrollment, a vault was made, and this browser holds no guest session: the record is asked with no token (a node that asks who reads refuses it, which is \"not read\")", async () => {

@@ -19,9 +19,9 @@
 //                outcome, and removed by it where the note is still that round's (`noteUntaken`).
 //   the outcome  written by the sign-in page (`keepOutcome`); read by the frame (`outcomeOf`) and, only for whether
 //                one that says a vault was made is kept, by the sign-in page (`madeKept`); removed by the frame, as it
-//                says a cancelled one (`endOutcome`), and by the sign-in page, whatever is kept for a NAME, once it
-//                has taken a new round's note for that name and before it sends the visitor to the vault's page
-//                (`endOutcomeFor`).
+//                says a cancelled one (`endOutcome`), and by the sign-in page, ONE THAT SAYS A VAULT WAS MADE FOR A
+//                NAME, once it has taken a new round's note for that name and before it sends the visitor to the
+//                vault's page (`endOutcomeFor`). One that says no vault was made is removed by the frame alone.
 // ONE OF EACH IS KEPT: what a later round writes takes the place of an earlier round's, whichever tab began it.
 //
 // A BROWSER KEEPS A FRAMED ORIGIN'S STORAGE IN ONE OF THREE WAYS (signed-mark.ts). What becomes of a round in each:
@@ -196,13 +196,18 @@ export const endOutcome = (kept: Kept, word: string): void => {
 
 /**
  * THE OUTCOME'S END BY NAME, by the sign-in page that has taken a round's note for `name` and is about to send the
- * visitor to the vault's page: WHATEVER IS KEPT FOR THAT NAME GOES, whichever round's it is and whatever it says. The
- * vault's page makes the name's unfinished vault anew, with another passkey and other keys; an outcome that says a
- * vault was made for the name would go on naming the earlier keys to the tab that began that round, for as long as
- * this tab keeps no outcome of its own. Another name's outcome is left as it lies.
+ * visitor to the vault's page: AN OUTCOME THAT SAYS A VAULT WAS MADE FOR THAT NAME GOES, whichever round's it is. The
+ * vault's page makes the name's unfinished vault anew, with another passkey and other keys; such an outcome would go
+ * on naming the earlier keys to the tab that began that round, for as long as this tab keeps no outcome of its own.
+ *
+ * ONLY THAT ONE (`madeIn`, the one look by which a key is ever handed on). An outcome that says NO vault was made
+ * names no key, and its round has not been told its cause yet: it is left as it lies, for the frame to say. So is
+ * what lies there and is no whole outcome, which every reader here reads as none whether it lies there or not. And
+ * another name's outcome, whatever it says.
  */
 export const endOutcomeFor = (kept: Kept, name: string): void => {
-    if (read(kept, OUTCOME_KEY)?.name === name) drop(kept, OUTCOME_KEY);
+    const found = read(kept, OUTCOME_KEY);
+    if (found?.name === name && madeIn(found)) drop(kept, OUTCOME_KEY);
 };
 
 /**

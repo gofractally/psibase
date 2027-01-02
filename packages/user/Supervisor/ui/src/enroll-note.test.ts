@@ -171,14 +171,19 @@ describe("the outcome (the sign-in page -> the frame under the dock)", () => {
         expect([outcomeOf(kept, WORD, "alice"), rows.size]).toEqual([undefined, 0]);
     });
 
-    it.each([
-        ["one that says a vault was made, kept under another round's word", { ...MADE, word: OTHER }],
-        ["one that says no vault was made", TAKEN],
-    ] as [string, EnrollOutcome<string>][])("IS ENDED BY ITS NAME (the sign-in page, for a new round of that name), whichever round's it is and whatever it says. %s: it is gone, read by nobody, and no \"a vault was made is kept\"", (_what, outcome) => {
+    it("ONE THAT SAYS A VAULT WAS MADE IS ENDED BY ITS NAME (the sign-in page, for a new round of that name), whichever round's it is: kept under another round's word, it is gone, read by nobody, and no \"a vault was made is kept\"", () => {
         const { kept, rows } = storage();
-        keepOutcome(kept, outcome);
+        keepOutcome(kept, { ...MADE, word: OTHER });
         endOutcomeFor(kept, "alice");
-        expect([rows.size, outcomeOf(kept, outcome.word, "alice"), madeKept(kept)]).toEqual([0, undefined, false]);
+        expect([rows.size, outcomeOf(kept, OTHER, "alice"), madeKept(kept)]).toEqual([0, undefined, false]);
+    });
+
+    it("ONE THAT SAYS NO VAULT WAS MADE IS LEFT AS IT LIES BY AN END BY NAME: it names no key, and its round is still read its cause", () => {
+        const { kept, rows } = storage();
+        keepOutcome(kept, TAKEN);
+        const lay = rows.get(OUTCOME_KEY);
+        endOutcomeFor(kept, "alice");
+        expect([rows.get(OUTCOME_KEY) === lay, outcomeOf(kept, WORD, "alice")]).toEqual([true, TAKEN]);
     });
 
     it("ANOTHER NAME'S OUTCOME IS LEFT AS IT LIES BY AN END BY NAME: it is read as it was kept, with its two keys", () => {

@@ -2366,7 +2366,7 @@ const begin = async () => {
         return enrollStep(enrollNamed(query), back, {
             going: { app: destination.app, path: destination.path },
             note: () => takeNote(window.localStorage, Date.now()),
-            // (Whatever outcome this origin keeps for the name, before the visitor is sent on.)
+            // (An outcome this origin keeps for the name that says a vault was made, before the visitor is sent on.)
             end: (name) => endOutcomeFor(window.localStorage, name),
             // (The app the note named goes with the tab's own record of the visit, and into no address.)
             make: ({ name, word, app }) => makePasskey(name, { isNew: true, fresh: false }, { kind: "enroll", name, word, app }),
