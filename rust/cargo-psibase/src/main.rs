@@ -1676,7 +1676,8 @@ async fn build_service(
             return Err(error);
         }
     };
-    write_whole(schema_file, interface.schema_json().as_bytes())?;
+    let schema = interface.schema_json().map_err(Error::msg)?;
+    write_whole(schema_file, schema.as_bytes())?;
     write_whole(
         ui_events_file,
         interface
@@ -2561,7 +2562,7 @@ mod tests {
             actions: Default::default(),
             history: Default::default(),
             merkle: Default::default(),
-            database: None,
+            database: Some(Default::default()),
         };
         let table = psibase::TableInfo {
             name: Some("RowTable".to_string()),

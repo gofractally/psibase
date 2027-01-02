@@ -937,6 +937,9 @@ pub enum PsifError {
     NoSection(&'static str),
     /// The custom section of the name is not what it is to be.
     Section(&'static str, ContentsError),
+    /// The interface and the tables are not parts of one schema
+    /// ([`ServiceInterface::schema_with`]).
+    Parts(String),
 }
 
 impl std::fmt::Display for PsifError {
@@ -947,6 +950,12 @@ impl std::fmt::Display for PsifError {
                 write!(f, "the module has no custom section named {name}")
             }
             PsifError::Section(name, error) => write!(f, "the custom section {name} {error}"),
+            PsifError::Parts(error) => write!(
+                f,
+                "the sections {} and {} are not parts of one schema: {error}",
+                ServiceInterface::SECTION,
+                TablesSchema::SECTION
+            ),
         }
     }
 }
@@ -969,10 +978,17 @@ fn unframed(contents: &[u8]) -> Result<&[u8], ContentsError> {
     psio::wasm_section::unframed(contents).map_err(ContentsError::Frame)
 }
 
+fn table_roots(database: &DatabaseMap) -> impl Iterator<Item = &AnyType> {
+    database.values().flatten().flat_map(|table| {
+        let keys = table.indexes.iter().flatten();
+        std::iter::once(&table.r#type).chain(keys.filter_map(|key| key.r#type.as_ref()))
+    })
+}
+
 fn reached<'a>(
     types: &'a schema_ir::Schema,
     roots: impl IntoIterator<Item = &'a AnyType>,
-) -> HashSet<&'a str> {
+) -> (HashSet<&'a str>, Option<&'a str>) {
     use schema_ir::AnyValue;
     let entries: HashMap<&str, &AnyType> = types
         .types
@@ -980,6 +996,7 @@ fn reached<'a>(
         .map(|entry| (entry.name.as_str(), &*entry.r#type))
         .collect();
     let mut reached = HashSet::new();
+    let mut nowhere = None;
     let mut open: Vec<&AnyType> = roots.into_iter().collect();
     while let Some(ty) = open.pop() {
         match &ty.value {
@@ -1003,16 +1020,17 @@ fn reached<'a>(
                 }
             }
             AnyValue::Int(_) | AnyValue::Float(_) => {}
-            AnyValue::Type(reference) => {
-                if let Some((name, entry)) = entries.get_key_value(reference.r#type.as_str()) {
+            AnyValue::Type(reference) => match entries.get_key_value(reference.r#type.as_str()) {
+                Some((name, entry)) => {
                     if reached.insert(*name) {
                         open.push(*entry);
                     }
                 }
-            }
+                None => nowhere = nowhere.or(Some(reference.r#type.as_str())),
+            },
         }
     }
-    reached
+    (reached, nowhere)
 }
 
 fn tables_of(whole: &ServiceSchema, calls: usize) -> Option<TablesSchema> {
@@ -1020,11 +1038,7 @@ fn tables_of(whole: &ServiceSchema, calls: usize) -> Option<TablesSchema> {
         .database
         .clone()
         .filter(|database| !database.is_empty())?;
-    let roots = database.values().flatten().flat_map(|table| {
-        let keys = table.indexes.iter().flatten();
-        std::iter::once(&table.r#type).chain(keys.filter_map(|key| key.r#type.as_ref()))
-    });
-    let reached = reached(&whole.types, roots);
+    let (reached, _) = reached(&whole.types, table_roots(&database));
     let mut types = whole.types.clone();
     let mut at = 0;
     types.types.retain(|entry| {
@@ -1081,25 +1095,49 @@ impl ServiceInterface {
 
     /// The service's whole schema, as `packages::setSchema` and the schema
     /// files take it: the actions and events, and the tables of `tables`.
-    pub fn schema_with(&self, tables: Option<&TablesSchema>) -> ServiceSchema {
+    ///
+    /// An error says why the two are not parts of one schema: a type both
+    /// name is not the same type in each, the tables reach a type that
+    /// neither holds, or there are tables where the interface says that the
+    /// schema has no database.
+    pub fn schema_with(&self, tables: Option<&TablesSchema>) -> Result<ServiceSchema, String> {
         let mut schema = self.schema.clone();
-        if let Some(tables) = tables {
-            let own: HashSet<&str> = self
-                .schema
-                .types
-                .types
-                .iter()
-                .map(|entry| entry.name.as_str())
-                .collect();
-            let added = tables.types.types.iter();
-            schema.types.types.extend(
-                added
-                    .filter(|entry| !own.contains(entry.name.as_str()))
-                    .cloned(),
+        let Some(tables) = tables else {
+            return Ok(schema);
+        };
+        if schema.database.is_none() {
+            return Err(
+                "there are tables, and the service's interface says its schema has no database"
+                    .to_string(),
             );
-            schema.database = Some(tables.database.clone());
         }
-        schema
+        let own: HashMap<&str, &schema_ir::Member> = self
+            .schema
+            .types
+            .types
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry))
+            .collect();
+        for entry in &tables.types.types {
+            match own.get(entry.name.as_str()) {
+                None => schema.types.types.push(entry.clone()),
+                Some(held) if *held == entry => {}
+                Some(_) => {
+                    return Err(format!(
+                        "the service's interface and the tables do not agree on the type {}",
+                        entry.name
+                    ))
+                }
+            }
+        }
+        if let (_, Some(name)) = reached(&schema.types, table_roots(&tables.database)) {
+            return Err(format!(
+                "the tables reach the type {name}, which neither they nor the service's \
+                 interface hold"
+            ));
+        }
+        schema.database = Some(tables.database.clone());
+        Ok(schema)
     }
 
     /// The UI-events document as I-JSON (`<crate>.ui-events.json`,
@@ -1308,11 +1346,14 @@ impl ModuleInterface {
         if let Err(error) = interface.check() {
             panic!("{error}");
         }
-        assert!(
-            interface.schema() == whole,
-            "the interface and the tables of {} do not give back its schema",
-            T::SERVICE
-        );
+        match interface.schema() {
+            Ok(joined) => assert!(
+                joined == whole,
+                "the interface and the tables of {} do not give back its schema",
+                T::SERVICE
+            ),
+            Err(error) => panic!("the schema of {}: {error}", T::SERVICE),
+        }
         interface
     }
 
@@ -1342,7 +1383,7 @@ impl ModuleInterface {
         let part = |name| Self::section_of(module, name);
         let [service, table, query] = Self::SECTIONS;
         let contents = part(service)?.ok_or(PsifError::NoSection(service))?;
-        Ok(ModuleInterface {
+        let interface = ModuleInterface {
             service: ServiceInterface::from_section(contents).map_err(wrong(service))?,
             table: part(table)?
                 .map(TablesSchema::from_section)
@@ -1352,23 +1393,26 @@ impl ModuleInterface {
                 .map(QuerySchema::from_section)
                 .transpose()
                 .map_err(wrong(query))?,
-        })
+        };
+        interface.schema().map_err(PsifError::Parts)?;
+        Ok(interface)
     }
 
     /// The service's whole schema: [`ServiceInterface::schema_with`] the
     /// tables.
-    pub fn schema(&self) -> ServiceSchema {
+    pub fn schema(&self) -> Result<ServiceSchema, String> {
         self.service.schema_with(self.table.as_ref())
     }
 
     /// The service's whole schema as I-JSON: the file `<crate>.schema.json`
     /// beside a built module, and `service/<account>.json` of a package.
-    pub fn schema_json(&self) -> String {
-        with_service_name(
+    pub fn schema_json(&self) -> Result<String, String> {
+        let schema = self.schema()?;
+        Ok(with_service_name(
             self.service.schema.service,
             &self.service.name,
-            psio::to_ijson(&self.schema()),
-        )
+            psio::to_ijson(&schema),
+        ))
     }
 
     /// Every part as one JSON object: `service`, and `table` and `query`
@@ -1435,6 +1479,7 @@ impl GeneratedInterface {
                 "no GraphQL text of the schema is printed with it".to_string(),
             )));
         }
+        interface.schema().map_err(PsifError::Parts)?;
         Ok(interface)
     }
 }
@@ -1468,7 +1513,7 @@ mod named_service {
     fn package_schema_preserves_the_service_name() {
         let schema = Wrapper::schema();
         assert!(schema.service.is_hashed());
-        let json = ModuleInterface::of::<Wrapper>().schema_json();
+        let json = ModuleInterface::of::<Wrapper>().schema_json().unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json).unwrap()["service"],
             "abcdefghijklmnopqrstuvwx"

@@ -16,7 +16,7 @@ fn service(ui_events: bool) -> ServiceInterface {
             actions: Default::default(),
             history: Default::default(),
             merkle: Default::default(),
-            database: None,
+            database: Some(Default::default()),
         },
         ui_events: ui_events.then(|| UiEventsSchema {
             service,

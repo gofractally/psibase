@@ -166,8 +166,8 @@ fn an_action_change_moves_the_service_interface() {
 fn parts_give_back<T: ToServiceSchema>() {
     let whole = T::schema();
     let interface = ModuleInterface::of::<T>();
-    assert_eq!(interface.schema(), whole);
-    assert_eq!(interface.schema_json(), psio::to_ijson(&whole));
+    assert_eq!(interface.schema().as_ref(), Ok(&whole));
+    assert_eq!(interface.schema_json(), Ok(psio::to_ijson(&whole)));
 
     let calls = &interface.service.schema;
     assert_eq!(calls.database, Some(Default::default()));
@@ -329,7 +329,8 @@ impl ToServiceSchema for WithoutDatabase {
 
 #[test]
 fn the_interface_says_whether_the_schema_has_a_database() {
-    let database_in = |json: String| {
+    let database_in = |interface: &ModuleInterface| {
+        let json = interface.schema_json().unwrap();
         serde_json::from_str::<serde_json::Value>(&json).unwrap()["database"].clone()
     };
 
@@ -338,11 +339,8 @@ fn the_interface_says_whether_the_schema_has_a_database() {
     let interface = ModuleInterface::of::<WithoutDatabase>();
     assert_eq!(interface.table, None);
     assert_eq!(interface.service.schema.database, None);
-    assert_eq!(interface.schema(), whole);
-    assert_eq!(
-        database_in(interface.schema_json()),
-        serde_json::Value::Null
-    );
+    assert_eq!(interface.schema().as_ref(), Ok(&whole));
+    assert_eq!(database_in(&interface), serde_json::Value::Null);
 
     type NoTable = asked_packed::service::Wrapper;
     let whole = NoTable::schema();
@@ -350,8 +348,78 @@ fn the_interface_says_whether_the_schema_has_a_database() {
     let interface = ModuleInterface::of::<NoTable>();
     assert_eq!(interface.table, None);
     assert_eq!(interface.service.schema.database, whole.database);
-    assert_eq!(interface.schema(), whole);
-    assert_eq!(database_in(interface.schema_json()), serde_json::json!({}));
+    assert_eq!(interface.schema().as_ref(), Ok(&whole));
+    assert_eq!(database_in(&interface), serde_json::json!({}));
+}
+
+#[test]
+fn the_parts_of_two_builds_do_not_join() {
+    let as_it_is = ModuleInterface::of::<AsItIs>();
+    let another = ModuleInterface::of::<AnotherArgument>();
+    assert_eq!(as_it_is.schema(), Ok(AsItIs::schema()));
+    assert_eq!(another.schema(), Ok(AnotherArgument::schema()));
+    const NOT_THE_SAME: &str = "the service's interface and the tables do not agree on the type ";
+
+    let mixed = ModuleInterface {
+        service: as_it_is.service.clone(),
+        table: another.table.clone(),
+        query: None,
+    };
+    assert_eq!(mixed.schema(), Err(format!("{NOT_THE_SAME}@5")));
+    assert_eq!(mixed.schema_json(), Err(format!("{NOT_THE_SAME}@5")));
+    let the_other_way = ModuleInterface {
+        service: another.service.clone(),
+        table: as_it_is.table.clone(),
+        query: None,
+    };
+    assert_eq!(the_other_way.schema(), Err(format!("{NOT_THE_SAME}@3")));
+
+    let service = Psif::Service(mixed.service.clone());
+    let table = Psif::Table(mixed.table.clone().unwrap());
+    let carried = module(&[
+        ("service.psif", &service.to_section()),
+        ("table.psif", &table.to_section()),
+    ]);
+    assert_eq!(
+        ModuleInterface::from_module(&carried)
+            .unwrap_err()
+            .to_string(),
+        format!(
+            "the sections service.psif and table.psif are not parts of one schema: \
+             {NOT_THE_SAME}@5"
+        )
+    );
+    let printed = GeneratedInterface {
+        service: service.to_pssz(),
+        table: Some(table.to_pssz()),
+        query: None,
+        query_text: None,
+    };
+    assert_eq!(
+        printed.interface(),
+        Err(PsifError::Parts(format!("{NOT_THE_SAME}@5")))
+    );
+
+    let mut without_the_record = as_it_is.clone();
+    let tables = without_the_record.table.as_mut().unwrap();
+    tables.types.types.retain(|entry| entry.name != "Row");
+    assert_eq!(
+        without_the_record.schema(),
+        Err(
+            "the tables reach the type Row, which neither they nor the service's interface hold"
+                .to_string()
+        )
+    );
+
+    let mut without_database = as_it_is.clone();
+    without_database.service.schema.database = None;
+    assert_eq!(
+        without_database.schema(),
+        Err(
+            "there are tables, and the service's interface says its schema has no database"
+                .to_string()
+        )
+    );
 }
 
 #[test]
