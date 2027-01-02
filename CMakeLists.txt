@@ -2014,7 +2014,8 @@ psibase_package(
         # Its settings are files of that folder, word for word what `sites` was told in postinstall.
         SITE GLOB ${CMAKE_CURRENT_BINARY_DIR}/book/html/* /
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/doc/site-settings/_csp /_csp
-    PACKAGE_DEPENDS "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/doc/postinstall.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     DEPENDS doc ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
 )
 
