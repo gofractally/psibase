@@ -230,7 +230,7 @@ describe("`view-module`, `views` and `host-answer` are no requests of this frame
 });
 
 // A FRAME THAT SHOWS ONE STORED ACTION has a channel of the dock's own naming, `show/<ticket>` (host.ts
-// `Channel.ticket`; ./show.ts). The dock names a carried page's channel after the app and the page, so no page has
+// `Channel.ticket`; shared-ui/lib/show-record.ts). The dock names a carried page's channel after the app and the page, so no page has
 // such a name; whoever else says one is refused at the `open`. The dock says with it the number of the host the ticket
 // was said on (`session`): the channel carries it to its host, and an `open` that says none is refused.
 describe("the channel of a frame that shows one stored action (`show/<ticket>`)", () => {
