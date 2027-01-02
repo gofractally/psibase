@@ -566,6 +566,11 @@ const fewer = async ({ page, check, press, row, inFrame, picture }) => {
     const after = await now(page);
     await picture("another-row-at-its-place");
     if (after.rows.length !== 3 || after.rows[0].ticket !== "2" || !after.rows[0].button || after.frames !== 0) throw new Error("the second stored action's row is not a button at the first place, with no owner's page in the document");
+    // (WHAT THIS CHECK STANDS ON. Its own expression holds one thing: after the press the keyboard is on no row's button
+    // and in no owner's page. That the keyboard was in row 1's page before the press is a throw above, and no check. So
+    // the check is green also where the strip's press took the keyboard first, and where nothing hands the keyboard over
+    // at all. That the hand-over was asked from the page is held by the twin: its fault that hands the rule the ticket of
+    // the row at the keyboard's place now turns this check red.)
     check(!/^(row|page) /.test(left), "shown again without the first stored action while the keyboard is in that one's page: another row's button stands at its place now, and no row takes the keyboard", left);
 };
 

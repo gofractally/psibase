@@ -192,9 +192,12 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         // the rule says which row's button takes the keyboard, if any. The list is not moved to that button: where the
         // person scrolled to is theirs also when the keyboard is handed over at an event that is not theirs. SO THE
         // KEYBOARD MAY REST ON A BUTTON THAT IS OUT OF SIGHT, AND THAT IS A CHOICE. Nothing here brings that button
-        // into sight: the person's next key that goes from control to control is left to do it, by the browser's own
-        // showing of the control the keyboard comes to. A Space or Enter presses the button unseen, and where that
-        // opens its row, the page's first showing moves the list to the row as `bringsToSight` rules.)
+        // into sight, and the person's next key that goes from control to control is no promise of it: a browser
+        // shows the control the keyboard COMES TO, which is another control than that button, and from the last
+        // row's button, where no page is shown under its line, the forward key leaves the rows. That button is shown
+        // by the browser where the keyboard comes back to it by such a key. A Space or Enter presses the button
+        // unseen, and where that opens its row, the page's first showing moves the list to the row as
+        // `bringsToSight` rules.)
         const to = keys && !keys.node.isConnected ? keysGoTo(pictureOf(state, Number(keys.list.dataset.page), deps.name), keys.at, keys.held, keys.ticket) : undefined;
         if (keys && to !== undefined) (keys.list.children[to]?.firstElementChild as HTMLElement | null)?.focus({ preventScroll: true });
         // (Where its list stands as a row is opened, once all of this is drawn: the rule moves the list to that row at

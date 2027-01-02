@@ -924,7 +924,7 @@ describe("A ROW'S FRAME: the word of its one load, its page's hello and height, 
 });
 
 describe("WHERE THE KEYBOARD GOES when a draw takes away what held it (keysGoTo)", () => {
-    /** A page's rows as they are drawn, with the tickets 1, 2, 3 in that order: each one's turn; undefined: the row opens nothing, and is no button. */
+    /** A page's rows as they are drawn, with the tickets 1, 2, 3 and so on, in that order: each one's turn; undefined: the row opens nothing, and is no button. */
     const drawn = (...turns: RowPicture["at"][]): RowPicture[] => turns.map((at, i) => ({ ticket: BigInt(i + 1), app: "accounts", line: `row ${i + 1}`, ...(at ? { at } : {}) }));
     /** A page's rows as they are drawn, each a closed button: the ticket of each, in their order. */
     const buttons = (...tickets: number[]): RowPicture[] => tickets.map((ticket, i) => ({ ticket: BigInt(ticket), app: "accounts", line: `row ${i + 1}`, at: "closed" }));

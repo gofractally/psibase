@@ -11,8 +11,9 @@
 // THE RULE OF THE SHOW: A STORED ACTION IS SHOWN ONLY IN ITS OWN APP'S PAGE. Under the page that asked Home draws
 // ROWS, one a stored action, in the record's order. A row says WHERE a page of the owning app opens: that app's
 // picture and Home's own name for it. A press opens the owning app's own page in a frame in the row, and that page
-// says what the action does. HOME NEVER LISTS, NAMES OR DESCRIBES AN ACTION: every word of a row is one of the fixed
-// sentences below (`ROW_WORDS`), filled with an account's name and the name its listing gives.
+// says what the action does. A ROW NEVER NAMES OR DESCRIBES ITS ACTION: its words are the fixed sentences below
+// (`ROW_WORDS`) and what fills them or stands beside them, which is only the row's place among the rows and the
+// owning app (its account's name and, where arrive.ts `namedApp` gives it, the name its listing gives).
 //
 // A FRAME ONLY BY HOME'S ONE RULE FOR FRAMING (arrive.ts `framing`, by what main.ts knows: `knowsOf`; it says "may"
 // exactly where `mayFrame` says yes). The owning app's page is entered as the account like any page under the dock,
@@ -358,15 +359,24 @@ export const elementOf = (row: RowPicture): string => `${row.ticket}:${row.app}:
  * A BUTTON HELD IT: the button at that place now, WHICHEVER ROW STANDS THERE; where the row there is no button, THE
  * NEXT ROW THAT IS A BUTTON.
  * AN OWNER'S PAGE HELD IT: the button at that place ONLY WHERE THE ROW THERE IS THAT PAGE'S OWN ROW, the row of the
- * same ticket, and a button. THE RULE LOOKS AT THAT ONE PLACE: the page's own row at another place takes nothing.
+ * same ticket, and a button.
  * Else NOTHING (undefined): the keyboard is left where the browser puts it. A row that opens nothing is never made
  * to take the keyboard, and no row before that place takes it.
- * WHY THE TWO DIFFER. Space and Enter press the button that holds the keyboard, and a row's button opens that row's
- * page. From an owner's page the keyboard therefore goes to the one button that opens the page of the same stored
- * action again, or to no row: the keyboard is never handed from the page of one stored action to the row of
- * another, where the next Space or Enter would open a page nobody asked for. A button hands it FORWARD by its place,
- * to the row there or the next row that is a button, and to no row before that place: that is where the key that
- * goes from one control to the next would take it from there, within these rows.
+ * A LIMIT: FROM AN OWNER'S PAGE THE RULE LOOKS AT THAT ONE PLACE. Where the page's own row stands at another place
+ * now, it takes nothing: no row is handed the keyboard, though that row, where it is a button, is the one whose
+ * press would open the page of the same stored action again.
+ * WHY THE TWO DIFFER. Space and Enter press the button that holds the keyboard, and a press of a row's button opens
+ * that row's page where the row is closed and Home may frame its owner at the press, and closes the row where it is
+ * open (`rowPressed`). AT ONE HAND-OVER the keyboard therefore goes from the page of one stored action to that
+ * action's own row's button, or to no row: not to the row of another stored action, where the next Space or Enter
+ * could open a page nobody asked for. A button hands it on BY ITS PLACE, and to no row before that place. To the
+ * button at that place: the keyboard stays at the place where it was. Else to the next row that is a button: that
+ * is where the key that goes from one control to the next would take it from that place, within these rows.
+ * A LIMIT: A BUTTON THAT TOOK THE KEYBOARD FROM ITS ROW'S PAGE IS A BUTTON LIKE ANY OTHER at the next draw that
+ * takes it away: it hands the keyboard on by its place. So two draws between which the person moves the keyboard
+ * nowhere (one takes the page while its row stays a button at its place; the next is a show without that stored
+ * action) can bring the keyboard to the button of another stored action's row, which the next Space or Enter then
+ * presses.
  * WHY THE TICKET says which row it is: a row is known by its ticket (`rowsRead`: no ticket is in a record twice, and
  * `rowPressed` finds a row by it), and an owner's page is started for one ticket (`showPath`). `elementOf`'s word is
  * not what is compared: it says which ELEMENT a row is, and the same row is another element where its kind is
