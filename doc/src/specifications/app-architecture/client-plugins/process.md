@@ -112,7 +112,8 @@ name. Both the broker and the vault start new sessions: `vaultd.rs` calls
   leaves the request askable: the same call for a terminal that is there is asked there.
   _Told to every terminal:_ a plugin's events (each terminal's views of the app, and its notice),
   a module that changed on the network (each starts its own view again), a replaced key,
-  a decision made (`host.dismiss`: each looks whether it is the one it shows), and the
+  a decision made (`host.dismiss`: the request leaves each one's queue, and one that shows a
+  view for it leaves that view), and the
   home's session changed by another process (the whole-screen notice; each goes on when
   its own person presses Enter). _A terminal that leaves_ takes its open questions (they
   are refused as nobody's, `no-terminal`: its person did not say no), what it lent (its

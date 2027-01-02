@@ -1938,7 +1938,7 @@ pub mod service {
     fn takes(of: &AccountRelease) -> Result<(), String> {
         reached(of.account)?;
         for file in &of.code.0 {
-            let target = app_folder::code_account(of.account, file.sub);
+            let target = code_account(of.account, file.sub);
             if target == STRONG {
                 return Err(format!(
                     "{target} is the producers' joint account: it runs no code"
@@ -2037,7 +2037,7 @@ pub mod service {
                 abort_message(&why)
             }
             for file in &of.code.0 {
-                let target = app_folder::code_account(of.account, file.sub);
+                let target = code_account(of.account, file.sub);
                 let checks = |row: CodeRow| row.flags & CodeRow::IS_VERIFY != 0;
                 if waits && !runs(target, &file.hash.into()) && code_row(target).is_some_and(checks)
                 {
@@ -2117,7 +2117,7 @@ pub mod service {
         );
         let mut files = Vec::new();
         for file in &of.code.0 {
-            let target = app_folder::code_account(account, file.sub);
+            let target = code_account(account, file.sub);
             if !runs(target, &file.hash.into()) {
                 as_owned(setcode::Wrapper::pack_from(account).authCode(
                     target,
@@ -2133,7 +2133,7 @@ pub mod service {
         }
         as_owned(ipfs::Wrapper::pack_from(account).deploy(path, files, true));
         for file in &of.code.0 {
-            let target = app_folder::code_account(account, file.sub);
+            let target = code_account(account, file.sub);
             if !runs(target, &file.hash.into()) {
                 abort_message(&format!(
                     "the folder named for {account} does not hold the code named for {target}"

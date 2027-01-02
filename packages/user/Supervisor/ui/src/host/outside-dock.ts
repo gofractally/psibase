@@ -64,7 +64,7 @@ import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST } from "@psibase/common-li
 import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { hostFault } from "./outside";
 import { type Allowed, type OutsideStore, isApp } from "./outside-store";
-import { ticketOfChannel } from "./show";
+import { ticketOfChannel } from "../../../../../shared-ui/lib/show-record.ts";
 
 /** The least time the dock's question was on the screen when "Allow" was pressed (ms). */
 export const SHOWN_AT_LEAST_MS = 1200;
@@ -123,8 +123,9 @@ export type DockOutsideDeps = {
  * Whether a page of `app` is open under the dock at `dockOrigin`, as far as this frame can see: an open channel
  * that this frame made as the dock's (the origin that opened it was the dock's), the view of `app`, and not one of
  * the dock's own names, which are no page of the app: its channel to the app's plugin (`dock/<app>`, which the dock
- * opens with no page of the app), and a channel that shows one stored action (`show/<ticket>`, ./show.ts
- * `ticketOfChannel`: the dock puts such a frame up for an app whose page the person need not have open).
+ * opens with no page of the app), and a channel that shows one stored action (`show/<ticket>`,
+ * shared-ui/lib/show-record.ts `ticketOfChannel`: the dock puts such a frame up for an app whose page the person
+ * need not have open).
  */
 export const showsApp = (
     channels: Iterable<{ origin: string; name: string; app: string; shell: string | undefined; closed: boolean }>,

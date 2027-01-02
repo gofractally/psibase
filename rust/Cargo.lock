@@ -4072,6 +4072,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "psif"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-rust-workspace-hack",
+ "psio",
+]
+
+[[package]]
 name = "psimacrotest"
 version = "0.29.0"
 dependencies = [

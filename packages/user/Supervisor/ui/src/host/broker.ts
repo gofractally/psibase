@@ -49,7 +49,7 @@ export type HostCall = {
      * A table call: the call's record, in which a key, a row and a cursor are bytes (./table-wire.ts reads it); none
      * where the broker could not hand the call on, which this host then refuses.
      * `show`: the broker's `Show` (rust/psibase_broker/src/show.rs): a ticket, an app and one word for each stored
-     * action, and nothing of an action's own bytes (./show.ts `showOf` reads it).
+     * action, and nothing of an action's own bytes (shared-ui/lib/show-record.ts `showOf` reads it).
      * None for every other call.
      */
     packed?: Uint8Array | null;
@@ -382,7 +382,13 @@ export class Broker {
      * nobody pressed anything to have it made (the dock asked an app's plugin for itself: ./frame.ts `onlyReads`).
      * THE RULE IS THE BROKER'S (rust/psibase_broker/src/show.rs): every host call a plugin makes in the chain under
      * it, the asked plugin and every plugin that one calls, which would sign, use the person's keys, reach an outside
-     * host or put something before the person is refused there in words, and this host is never handed it.
+     * host or put something before the person is refused there in words, and this host is never handed it. WHICH
+     * CALLS ARE IN THE CHAIN is the broker's own record, kept by value with every request the call caused: what a
+     * module sends while it is entered for a request of the chain, or for the one answer to a call it sent there,
+     * unless it names another open request of its own; and so for as long as what the call caused lives, also once
+     * the call itself is over. NOT HELD, THOUGH A READ MAY STAND BEHIND IT: what a plugin does at an item of a stream
+     * (also of a subscription a read opened) and at a notification it sent itself (also from inside a read). And what
+     * is no read's doing: its page's next call.
      */
     callReads(app: string, method: string, json: string, beside: Beside | undefined, now: number): Outcome {
         for (const bytes of beside?.bytes ?? []) this.exports.beside(...this.put(bytes));
@@ -402,10 +408,10 @@ export class Broker {
 
     /**
      * THE CALL THAT SHOWS ONE STORED ACTION: `call` (with `beside`: `callBeside`) by the view of `app`, under the
-     * `ticket` this host was handed for that action in a host call `show` (./show.ts). The broker enters it only
+     * `ticket` this host was handed for that action in a host call `show` (shared-ui/lib/show-record.ts). The broker enters it only
      * with an open ticket of `app`'s own: for any other number the outcome's `request` is answered an error
-     * (`Outside`), and no plugin is handed anything. The chain under it ONLY READS, and in it `app`'s plugin is
-     * answered the stored action.
+     * (`Outside`), and no plugin is handed anything. The chain under it ONLY READS (which calls are in it is the
+     * broker's own record, as for `callReads`), and in it `app`'s plugin is answered the stored action.
      */
     callTicket(app: string, method: string, json: string, beside: Beside | undefined, ticket: bigint, now: number): Outcome {
         for (const bytes of beside?.bytes ?? []) this.exports.beside(...this.put(bytes));
@@ -428,6 +434,8 @@ export class Broker {
      * at `place`, this host's own number for where. What that place held ends, the show's tickets are open there,
      * and only then is the plugin that asked answered. A show is REFUSED by `hostReply` with "error"; an "ok" or a
      * "next" by it is refused (the plugin is failed, and the outcome's `error` says why).
+     * WHETHER THE TAKING STOOD is the outcome's `error`: null where the show's tickets are open at `place` now; one
+     * sentence where nothing was taken (the show's call is over, it was taken before, or `id` is no open show).
      */
     showTaken(id: number, place: number, now: number): Outcome {
         return this.outcome(this.exports.show_taken(BigInt(id), BigInt(place), BigInt(Math.floor(now))));

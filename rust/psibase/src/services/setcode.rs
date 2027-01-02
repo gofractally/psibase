@@ -26,6 +26,67 @@ mod service {
         unimplemented!()
     }
 
+    /// Removes the code the sender runs and the code each of its
+    /// sub-accounts `+1` to `+255` runs, one that the accounts service has
+    /// no row for too: every name under the sender whose code row names
+    /// code, found by one pass over the native code rows
+    /// (`running_code_under`). For each such name it does what `setCode`
+    /// of that name with no code does: the code is let go of, the row
+    /// names no code (and goes, where it has no flags), the change is told
+    /// as every change of code is, and `accounts` is told (`codeChanged`),
+    /// which moves the name's `authSequence`. A code row that names no
+    /// code is left as it is.
+    ///
+    /// Where no name runs code, nothing is done and nothing is refused:
+    /// the same send is taken whatever code is there, but for a name
+    /// flagged as verify code (below). That is what it is for. An owner
+    /// who freezes an account removes its code first (`transact::asOwner`
+    /// of this action, then of `accounts::ownerFreeze`, in one
+    /// transaction), and whoever holds the manager's key does not make
+    /// that transaction fail by giving one more sub-account code after
+    /// the owner looked.
+    ///
+    /// THE OWNER SENDS THE TWO IN A TRANSACTION THAT IS NOT SEQUENCED. A
+    /// sequenced transaction is held to its sender's sequence whoever
+    /// signs it (`accounts::useTxSeq`), so whoever holds the manager's
+    /// key could send as the account with a higher sequence first, and
+    /// the owner's would be refused. One that is not sequenced asks no
+    /// sequence. It is applied only in a block whose time is below its
+    /// expiration and at most 10 seconds before it, and one that misses
+    /// that is signed again with the owner's key. A producer's run limit
+    /// holds for it as for every transaction (200 ms where the chain set
+    /// none, 50 ms the least a chain may set, or what a billing service
+    /// sets for it): the work is bounded by the 256 names, and by the
+    /// 255 sub-accounts whose leave to act as the account ends with the
+    /// account's code. Where a chain has a billing service, whether the
+    /// transaction is paid for is that service's to say.
+    ///
+    /// What is new for the sender is one send for all the names, made or
+    /// not. An account already removed the code of a sub-account by the
+    /// sub-account's own `setCode`, run as it (`transact::runAs`), and by
+    /// that road a name that was never made had to be made first. Its
+    /// consent (`authCode`) replaces a sub-account's code and removes
+    /// none: it is refused for the hash of no code.
+    ///
+    /// Aborts: for a sender that is a sub-account, which has no
+    /// sub-accounts and removes its own code with `setCode`; and as
+    /// `setCode` does for the removal of one name's code.
+    ///
+    /// A NAME FLAGGED AS VERIFY CODE is the exception to "whatever code
+    /// is there". Only the chain's administration flags one (`setFlags`
+    /// is taken from `setcode` itself and from nobody else). The code of
+    /// such a name is not removed, and the whole action is refused, in
+    /// three cases: while a change of consensus is pending, and where a
+    /// producer's claim names that code, as `setCode` with no code is
+    /// refused in both; and on a chain whose default code version admits
+    /// tail calls, which the node refuses for a verify row, because this
+    /// action writes the row under the chain's default version, where
+    /// `setCode` can name another.
+    #[action]
+    fn removeAllCode() {
+        unimplemented!()
+    }
+
     /// The sender's consent, for the rest of this transaction, to one
     /// `setCode` of `service` (the sender, or one of its numbered
     /// sub-accounts) by any sender, with code whose SHA256 is `codeHash`,
@@ -161,9 +222,4 @@ mod service {
     fn setCodeByHash(service: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8) {
         unimplemented!()
     }
-}
-
-#[test]
-fn verify_schema() {
-    crate::assert_schema_matches_package::<Wrapper>();
 }

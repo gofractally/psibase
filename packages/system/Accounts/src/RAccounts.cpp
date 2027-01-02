@@ -27,8 +27,20 @@ namespace SystemService
       std::string   authService;
       std::uint64_t authSequence;
       std::uint32_t txSequence;
+      AccountNumber account;
+
+      bool hasCode() const
+      {
+         auto code = Native::tables(KvMode::read).open<CodeTable>().get(account);
+         return code && code->codeHash != Checksum256{};
+      }
    };
-   PSIO_REFLECT(AccountView, attr(accountNum, utf8), attr(authService, utf8), authSequence, txSequence)
+   PSIO_REFLECT(AccountView,
+                attr(accountNum, utf8),
+                attr(authService, utf8),
+                authSequence,
+                txSequence,
+                method(hasCode))
 
    struct FrozenView
    {
@@ -106,8 +118,11 @@ namespace SystemService
       // A row as it is answered, under `name`
       AccountView present(const AccountTable& rows, const Account& row, std::string name)
       {
+         if (row.txSequence > 0xffff'ffffu)
+            abortMessage("the last transaction sequence of " + name +
+                         " is above the 32 bits it is answered in");
          return {std::move(name), spelling(rows, row.authService), row.authSequence,
-                 row.txSequence};
+                 static_cast<std::uint32_t>(row.txSequence), row.accountNum};
       }
 
       class HeldAccounts

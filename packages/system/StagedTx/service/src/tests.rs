@@ -44,7 +44,7 @@ mod tests {
         chain.new_account(bob).unwrap();
         chain.start_block();
 
-        let last = |who: AccountNumber| -> Result<u32, psibase::Error> {
+        let last = |who: AccountNumber| -> Result<u64, psibase::Error> {
             Ok(Accounts::push(&chain)
                 .getAccount(who)
                 .get()?
@@ -343,7 +343,7 @@ mod tests {
     fn row_of(
         chain: &Chain,
         who: AccountNumber,
-    ) -> Result<(AccountNumber, u64, u32, u8), psibase::Error> {
+    ) -> Result<(AccountNumber, u64, u64, u8), psibase::Error> {
         let row = Accounts::push(chain).getAccount(who).get()?.unwrap();
         Ok((row.authService, row.authSequence, row.txSequence, row.state))
     }

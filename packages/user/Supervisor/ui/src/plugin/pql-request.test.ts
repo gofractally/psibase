@@ -19,6 +19,7 @@ describe("a plugin's prepared query: bytes POSTed to /pql as application/x-pql",
     /** The block a call must be answered at or after because of an event (Supervisor.readAtLeast); undefined: none. */
     let atLeast: number | undefined;
     const supervisor = {
+        sendingFor: () => ({app: "example", shell: "home"}),
         checkOutgoing: () => undefined,
         pushAnswered: () => undefined,
         get readAtLeast() {

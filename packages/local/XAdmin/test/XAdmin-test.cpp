@@ -996,6 +996,9 @@ TEST_CASE("x-admin login: the session is an admin's authority, from the admin ho
          HttpStatus::unauthorized);
    CHECK(f.send("GET", "/identity_gate", "", {remote, cookie(session)}, "x-http.psibase.io")
              .status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/identity_gate", "",
+                {remote, cookie(session), {"Sec-Fetch-Site", "same-origin"}}, "x-http.psibase.io")
+             .status == HttpStatus::unauthorized);
 
    // The local connection needs no cookie and no Origin, as before
    CHECK(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":false})").status ==
@@ -1547,6 +1550,53 @@ TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a cha
    // ... and what was not the session's is as it was
    CHECK(stats(standing.access_token));
    CHECK(f.send("GET", "/config", "", {remote, asAlice}).status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin login: a token ends with the session or the appointed account it was given to")
+{
+   DefaultTestChain chain;
+   Fixture          f(chain);
+   f.setPassword(password);
+   auto session = cookieOf(f.enroll());
+   REQUIRE(session.size() == 43);
+   auto alice   = chain.addAccount("alice");
+   auto appoint = [&](bool admin)
+   {
+      auto listing = std::format(R"({{"account":"alice","admin":{}}})", admin);
+      return f.send("POST", "/admin_accounts", listing).status;
+   };
+   REQUIRE(appoint(true) == HttpStatus::ok);
+   const HttpHeader asAlice{"Authorization",
+                            "Bearer " + chain.login(alice, SystemService::Accounts::service)};
+
+   const HttpHeader anotherHostsPage{"Sec-Fetch-Site", "same-site"};
+
+   auto givenToAlice                = f.token({remote, asAlice});
+   auto givenToAliceNotTheSession   = f.token({remote, asAlice, cookie(session), anotherHostsPage});
+   auto givenToTheSession           = f.token({remote, asAlice, cookie(session)});
+   auto givenToTheSessionAtTheNode  = f.token({cookie(session)});
+   auto givenToTheNode              = f.token({asAlice});
+   auto givenToTheNodeNotTheSession = f.token({cookie(session), anotherHostsPage});
+   CHECK(f.peers(givenToAlice));
+   CHECK(f.peers(givenToAliceNotTheSession));
+   CHECK(f.peers(givenToTheSession));
+   CHECK(f.peers(givenToTheSessionAtTheNode));
+   CHECK(f.peers(givenToTheNode));
+   CHECK(f.peers(givenToTheNodeNotTheSession));
+
+   REQUIRE(appoint(false) == HttpStatus::ok);
+   CHECK(!f.peers(givenToAlice));
+   CHECK(!f.peers(givenToAliceNotTheSession));
+   CHECK(f.peers(givenToTheSession));
+   CHECK(f.peers(givenToTheSessionAtTheNode));
+   CHECK(f.peers(givenToTheNode));
+   CHECK(f.peers(givenToTheNodeNotTheSession));
+
+   REQUIRE(f.post("/admin-login/out", "", {cookie(session)}).status == HttpStatus::noContent);
+   CHECK(!f.peers(givenToTheSession));
+   CHECK(!f.peers(givenToTheSessionAtTheNode));
+   CHECK(f.peers(givenToTheNode));
+   CHECK(f.peers(givenToTheNodeNotTheSession));
 }
 
 TEST_CASE("x-admin: an appointed account's session by cookie acts only from the admin's own pages")

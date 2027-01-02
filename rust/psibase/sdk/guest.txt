@@ -62,7 +62,6 @@ sdk   crypto
 sdk   ip_text
 
 # --- keys, claims and who may act
-sdk   auth
 sdk   checkers
 sdk   claims
 sdk   verifier
@@ -90,7 +89,6 @@ sdk   services::billing
 sdk   services::brotli_svc
 sdk   services::common_api
 sdk   services::cpu_limit
-sdk   services::credentials
 sdk   services::db
 sdk   services::dyn_ld
 sdk   services::events
@@ -122,7 +120,7 @@ kept  services::auth_dyn
 kept  services::virtual_server
 
 # --- in by a tie that is still to be cut
-held  package                 <- schema.rs trace.rs depgraph.rs services/packages.rs
+held  package                 <- depgraph.rs
 held  depgraph                <- package.rs
 held  semver                  <- package.rs depgraph.rs
 held  site_files              <- package.rs
@@ -130,12 +128,12 @@ held  actions                 <- package.rs
 held  trace                   <- package.rs
 held  package_handle          <- package.rs services/packages.rs services/token_types/content_id.rs
 held  services::tokens        <- schema.rs services/virtual_server.rs
-held  services::packages      <- package.rs
+held  services::packages      <- package.rs depgraph.rs
 held  services::sites         <- package.rs
 held  services::x_sites       <- package.rs
 
 # --- of Tokens only the value types are held: its actions are out
-less  services::tokens        label_of Service verify_schema issuer
+less  services::tokens        label_of Service issuer
 
 # --- the test part: the chain a test of a service runs on
 test  tester

@@ -1,6 +1,5 @@
 use crate::bindings::accounts::query::api::get_account;
 use crate::bindings::host::accounts::api::get_current_user;
-use crate::bindings::host::crypto::keyvault as HostCrypto;
 use crate::bindings::host::http::api as Server;
 use crate::bindings::host::types::types::{self as HostTypes, BodyTypes, Claim, PluginRef};
 use crate::bindings::transact::admin::hook_handlers::*;
@@ -15,13 +14,9 @@ use crate::user_auth::{self, Asks};
 use psibase::{SignedTransaction, Transaction};
 use serde::Serialize;
 
-fn sign_with_claim(claim: &psibase::Claim, tx_hash: &[u8]) -> Result<Vec<u8>, HostTypes::Error> {
-    HostCrypto::sign(tx_hash, &claim.rawData)
-}
-
 /// THE CLAIMS OF A TRANSACTION, in the order of their proofs (`get_proofs`,
 /// then the evidence's): the signed-in user's, where its auth plugin gave
-/// one; those added with `add-signature`; those of the evidence.
+/// one; those of the evidence.
 ///
 /// The user's comes from the auth plugin as the plugins' record, with the
 /// hash of the code that checks it, and is packed here with that hash as
@@ -31,14 +26,12 @@ fn sign_with_claim(claim: &psibase::Claim, tx_hash: &[u8]) -> Result<Vec<u8>, Ho
 /// kept: nothing here makes a claim's checker, or reads one as an account.
 pub fn transaction_claims(
     user: Option<Claim>,
-    extra: &[psibase::Claim],
     evidence: &[(psibase::Claim, Vec<u8>)],
 ) -> Result<Vec<psibase::Claim>, String> {
     let mut claims = Vec::new();
     if let Some(claim) = user {
         claims.push(packed_claim::of(claim)?);
     }
-    claims.extend(extra.iter().cloned());
     claims.extend(evidence.iter().map(|(claim, _)| claim.clone()));
     Ok(claims)
 }
@@ -76,27 +69,20 @@ impl Asks for Chain {
 /// Who signs for the signed-in user of one transaction (see `user_auth`).
 pub type UserAuth = user_auth::UserAuth<Claim>;
 
-/// The proofs of the user's claim and of the extra ones, over `signed_hash`:
-/// what a key signs for the transaction and the block its header names
-/// (`Head::proof_input`), which is what the auth plugins and the host's key
-/// are handed. Not the transaction's id.
+/// The proofs of the user's claim, over `signed_hash`: what a key signs for
+/// the transaction and the block its header names (`Head::proof_input`),
+/// which is what the auth plugins are handed. Not the transaction's id.
 pub fn get_proofs(
     signed_hash: &[u8; 32],
-    extra_claims: &[psibase::Claim],
     user_auth: Option<&UserAuth>,
 ) -> Result<Vec<Vec<u8>>, HostTypes::Error> {
-    // User auth claims come from hook-user-auth. Extra signatures added via
-    // add-signature (e.g. invite credentials) are appended after.
+    // User auth claims come from hook-user-auth.
     let mut proofs = vec![];
 
     if let Some(auth) = user_auth {
         if let Some(proof) = auth.proof(&mut Chain, signed_hash)? {
             proofs.push(proof.signature);
         }
-    }
-
-    for claim in extra_claims {
-        proofs.push(sign_with_claim(claim, signed_hash)?);
     }
 
     Ok(proofs)
@@ -144,7 +130,6 @@ pub fn take_open_actions() -> Result<Vec<psibase::Action>, HostTypes::Error> {
             return Err(NotLoggedIn("flush_propose_latch").into());
         }
     }
-    OpenTx::clear_sender_hook();
     Ok(OpenTx::take_actions())
 }
 
@@ -166,7 +151,6 @@ pub fn make_transaction(
 ) -> Result<
     (
         Transaction,
-        Vec<psibase::Claim>,
         Vec<Vec<u8>>,
         Option<(String, u32)>,
         Option<UserAuth>,
@@ -174,7 +158,6 @@ pub fn make_transaction(
     ),
     HostTypes::Error,
 > {
-    let extra_claims = OpenTx::take_claims();
     let evidence = OpenTx::take_evidence();
 
     let signed_in = OpenTx::connection_user();
@@ -185,7 +168,6 @@ pub fn make_transaction(
     // claim is refused nothing is signed and no sequence is remembered.)
     let claims = transaction_claims(
         user_auth.as_ref().and_then(|auth| auth.claim().cloned()),
-        &extra_claims,
         &evidence,
     )
     .map_err(|why| TransactionError(format!("{why}: nothing was signed.")))?;
@@ -220,7 +202,6 @@ pub fn make_transaction(
 
     Ok((
         t,
-        extra_claims,
         evidence.into_iter().map(|(_, proof)| proof).collect(),
         sequence,
         user_auth,
@@ -315,13 +296,13 @@ mod tests {
     }
 
     /// THE FAULT: the claims in another order than their proofs (the
-    /// evidence's before those of `add-signature`, the user's not first):
-    /// every proof would be checked against another claim.
+    /// user's not first): every proof would be checked against another
+    /// claim.
     #[test]
     fn the_claims_are_in_the_order_of_their_proofs() {
-        let (extra, evidence) = ([kept(2), kept(3)], [(kept(4), vec![]), (kept(5), vec![])]);
+        let evidence = [(kept(2), vec![]), (kept(3), vec![])];
         let tags_with = |user: Option<Claim>| {
-            transaction_claims(user, &extra, &evidence).map(|claims| {
+            transaction_claims(user, &evidence).map(|claims| {
                 claims
                     .iter()
                     .map(|claim| claim.rawData[0])
@@ -330,7 +311,7 @@ mod tests {
         };
         assert_eq!(
             [tags_with(Some(handed(&[0xc5; 32], &[1]))), tags_with(None)],
-            [Ok(vec![1, 2, 3, 4, 5]), Ok(vec![2, 3, 4, 5])]
+            [Ok(vec![1, 2, 3]), Ok(vec![2, 3])]
         );
     }
 
@@ -351,7 +332,6 @@ mod tests {
         };
         let claims = transaction_claims(
             Some(handed(&key.verifier[..], &key.rawData)),
-            &[],
             &[(evidence.clone(), vec![1, 2, 3])],
         )
         .unwrap();
@@ -370,8 +350,7 @@ mod tests {
         assert_eq!(
             [8, 33].map(|length| transaction_claims(
                 Some(handed(&vec![0xc5; length], &[1])),
-                &[kept(2)],
-                &[(kept(3), vec![])]
+                &[(kept(2), vec![])]
             )),
             [8, 33].map(|length| Err(packed_claim::not_a_hash(length)))
         );

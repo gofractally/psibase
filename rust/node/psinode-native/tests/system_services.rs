@@ -999,7 +999,7 @@ fn new_account(
     )
 }
 
-fn get_account(chain: &mut Chain, name: &str) -> Option<(AccountNumber, AccountNumber, u64, u32)> {
+fn get_account(chain: &mut Chain, name: &str) -> Option<(AccountNumber, AccountNumber, u64, u64)> {
     let answer = acc(
         chain,
         "alice",
@@ -1474,7 +1474,7 @@ fn accounts_its_rows_checks_and_texts() {
                 account("db"),
                 account("auth-delg"),
                 0u64,
-                0u32,
+                0u64,
                 psibase::pack_account_name("db"),
                 0u8
             ))[..]
@@ -1646,7 +1646,7 @@ fn accounts_its_rows_checks_and_texts() {
             &mut chain,
             "bob",
             "useTxSeq",
-            psio::to_pssz(&(account("alice"), 1u32)),
+            psio::to_pssz(&(account("alice"), 1u64)),
         ),
         "only transact may use a transaction sequence",
     );
@@ -1655,11 +1655,11 @@ fn accounts_its_rows_checks_and_texts() {
             &mut chain,
             "transact",
             "useTxSeq",
-            psio::to_pssz(&(account("alice"), 5u32))
+            psio::to_pssz(&(account("alice"), 5u64))
         ),
         Ok(psio::to_pssz(&account("auth-any")))
     );
-    for sequence in [5u32, 2] {
+    for sequence in [5u64, 2] {
         no_refusal(
             acc(&mut chain, "transact", "useTxSeq", psio::to_pssz(&(account("alice"), sequence))),
             &format!("transaction sequence {sequence} is not above the last of alice, 5: this or a later transaction of the account was applied"),
@@ -1670,7 +1670,7 @@ fn accounts_its_rows_checks_and_texts() {
             &mut chain,
             "transact",
             "useTxSeq",
-            psio::to_pssz(&(account("zed"), 1u32)),
+            psio::to_pssz(&(account("zed"), 1u64)),
         ),
         "account zed does not exist",
     );
@@ -1678,6 +1678,26 @@ fn accounts_its_rows_checks_and_texts() {
         get_account(&mut chain, "alice"),
         Some((account("alice"), account("auth-any"), 0, 5))
     );
+    let above_32_bits = (1u64 << 32) + 5;
+    assert_eq!(
+        acc(
+            &mut chain,
+            "transact",
+            "useTxSeq",
+            psio::to_pssz(&(account("root"), above_32_bits))
+        ),
+        Ok(psio::to_pssz(&account("auth-delg")))
+    );
+    assert_eq!(
+        get_account(&mut chain, "root"),
+        Some((account("root"), account("auth-delg"), 0, above_32_bits))
+    );
+    for sequence in [above_32_bits, 6] {
+        no_refusal(
+            acc(&mut chain, "transact", "useTxSeq", psio::to_pssz(&(account("root"), sequence))),
+            &format!("transaction sequence {sequence} is not above the last of root, 4294967301: this or a later transaction of the account was applied"),
+        );
+    }
 
     // setAuthServ asks the auth service (canAuthUserSys), then counts
     assert_eq!(
@@ -1818,7 +1838,7 @@ fn accounts_its_rows_checks_and_texts() {
                 account("longname1"),
                 account("auth-any"),
                 0u64,
-                0u32,
+                0u64,
                 psibase::pack_account_name("longname1"),
                 1u8
             ))[..]
@@ -1841,7 +1861,7 @@ fn accounts_its_rows_checks_and_texts() {
         acc(&mut chain, "bob", "decider", who("longname1+1")),
         is("auth-any")
     );
-    let sequence = |name: &str, n: u32| psio::to_pssz(&(account(name), n));
+    let sequence = |name: &str, n: u64| psio::to_pssz(&(account(name), n));
     assert_eq!(
         acc(&mut chain, "transact", "useTxSeq", sequence("longname1", 1)),
         is("accounts")
@@ -7989,18 +8009,18 @@ fn a_release_before_the_mark_of_a_hold_is_refused() {
 /// key alone).
 ///
 /// Before the freeze what the sub-account sends is run as the primary.
-/// After it that send is refused, in `transact`'s words for a primary whose
-/// auth service does not let the sub-account act: the accounts service
-/// decides for a frozen account, and it lets nobody. The sub-account's row
-/// is what it was, bit and number, and so are the auth service and the
+/// After it that send is refused in the freeze's words for a sub-account:
+/// the accounts service decides for each sub-account of a frozen account,
+/// and refuses before the primary's auth service is asked. The sub-account's
+/// row is what it was, bit and number, and so are the auth service and the
 /// number of the primary's row: the freeze writes one bit of the primary's
 /// `state`. The primary's own key sends nothing as it either.
 #[test]
 fn a_sub_account_that_acts_as_a_frozen_account_sends_nothing_as_it() {
     use psibase::services::accounts::OWNER_FROZEN;
     const FROZEN: &str = "steward1 is frozen by its owner: nothing can be done as it";
-    const NOT_BY_THE_SUB: &str =
-        "the primary's auth service does not let a sub-account do this as the primary";
+    const SUB_FROZEN: &str = "steward1+2 is a sub-account of steward1, which is frozen by its \
+        owner: nothing can be done as it";
     let k1 = genesis_hash(VERIFY_K1_WASM);
     let (mut chain, mut now) = multi_chain(
         "owner-freeze-sub",
@@ -8114,7 +8134,7 @@ fn a_sub_account_that_acts_as_a_frozen_account_sends_nothing_as_it() {
     assert!(
         by_the_sub
             .as_ref()
-            .is_err_and(|words| words.contains(NOT_BY_THE_SUB)),
+            .is_err_and(|words| words.contains(SUB_FROZEN)),
         "{by_the_sub:?}"
     );
     let (_, by_its_own) = run_naming(
@@ -8165,7 +8185,10 @@ fn owner_change_vectors() -> serde_json::Value {
 /// where the case says so (`claimOwner`, signed by both). "anybody" is
 /// the account `passerby`, which is asked for no key. The accounts
 /// service makes the account, whose name is too short for `auth-sig` to
-/// make, and the account then takes the key and the service. A step is one
+/// make, and the account then takes the key and the service. A sub-account
+/// a step names is `alice+N`, made by the case's own steps under
+/// `auth-any`. "removeAllCode" is `setcode::removeAllCode` sent as the
+/// account, as `passerby` or as the sub-account. A step is one
 /// block of the time the file states: a transaction, signed by the keys the
 /// step names, or the administration's hold or release, sent as the
 /// accounts service with no transaction.
@@ -8175,7 +8198,9 @@ fn owner_change_vectors() -> serde_json::Value {
 /// gives for the refusal's name. The account's row of owners is the file's
 /// bytes, with this chain's hash of the `verify-k1` code where the file's
 /// stand-in is. The byte `state` of the account's row and whether the
-/// account runs code are as stated. The bytes are also read back, and hold
+/// account runs code are as stated, and so is, of each sub-account the case
+/// names, whether it has a row and whether it runs code; no sub-account's
+/// row has a bit of `state`. The bytes are also read back, and hold
 /// the owner, the counts and the requests the file says they hold; at the
 /// end of a case `ownerOf` and `requestsOf` answer the same. Every step
 /// that is not as the file says is named, not the first alone.
@@ -8208,6 +8233,16 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
         unhex(&file["rowKey"]),
         psio::to_key(&(account("accounts"), 2u16, 0u8, alice))
     );
+    let sub_of_alice = |value: &serde_json::Value| format!("alice+{}", number(value));
+    for sub in file["subAccounts"].as_array().unwrap() {
+        let name = sub_of_alice(&sub["sub"]);
+        assert_eq!(text(&sub["name"]), name);
+        assert_eq!(
+            text(&sub["number"]),
+            format!("{:016x}", account(&name).value),
+            "{name}"
+        );
+    }
     assert_eq!(
         number(&file["changeDelay"]),
         i64::from(psibase::services::accounts::Recovery::of(alice).changeDelay)
@@ -8252,7 +8287,7 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
         case_ids,
         [
             "C01", "C02", "C03", "C04", "C05", "C06", "C07", "C08", "C09", "C10", "C11", "C12",
-            "C13", "C14", "C15"
+            "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C21"
         ],
         "the cases this test is known to run"
     );
@@ -8316,6 +8351,21 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
             .is_some_and(|(hash, ..)| hash != psibase::Checksum256::default());
         if i64::from(runs_code) != number(&says["runsCode"]) {
             wrong.push(format!("{place}: runs code is {runs_code}"));
+        }
+        for sub in says["subAccounts"].as_array().into_iter().flatten() {
+            let name = sub_of_alice(&sub["sub"]);
+            let row = stored_account_row(chain, account(&name));
+            if i64::from(row.is_some()) != number(&sub["made"]) {
+                wrong.push(format!("{place}: {name} has a row: {}", row.is_some()));
+            }
+            if let Some(state) = row.map(|row| row.state).filter(|state| *state != 0) {
+                wrong.push(format!("{place}: the state of {name} is {state}"));
+            }
+            let runs_code = code_tuple(chain, account(&name))
+                .is_some_and(|(hash, ..)| hash != psibase::Checksum256::default());
+            if i64::from(runs_code) != number(&sub["runsCode"]) {
+                wrong.push(format!("{place}: {name} runs code is {runs_code}"));
+            }
         }
         wrong
     };
@@ -8412,7 +8462,18 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
                     .iter()
                     .map(|sent| {
                         let (by, named_action) = (text(&sent["by"]), text(&sent["action"]));
-                        let sender = if by == "anybody" { "passerby" } else { "alice" };
+                        let sub = (!sent["sub"].is_null()).then(|| sub_of_alice(&sent["sub"]));
+                        let sender = match (by.as_str(), &sub) {
+                            ("anybody", _) => "passerby",
+                            ("sub", Some(name)) => name.as_str(),
+                            _ => "alice",
+                        };
+                        let about = sub.as_deref().map_or(alice, account);
+                        let method = match named_action.as_str() {
+                            "makeSub" => "newAccount",
+                            "approveSub" => "preapproveAcc",
+                            other => other,
+                        };
                         let id_of = || u32::try_from(number(&sent["id"])).unwrap();
                         let args = match named_action.as_str() {
                             "changeOwner" => {
@@ -8427,14 +8488,20 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
                             "cancelRequest" => Some(psio::to_pssz(&(id_of(),))),
                             "acceptOwner" | "settle" => Some(psio::to_pssz(&(alice, id_of()))),
                             "ownerFreeze" => Some(psio::to_pssz(&())),
+                            "makeSub" => Some(psio::to_pssz(&(
+                                about,
+                                account("auth-any"),
+                                NewAccountMode::RequireNew,
+                            ))),
+                            "approveSub" => Some(psio::to_pssz(&(about,))),
                             _ => None,
                         };
                         let act = match (args, named_action.as_str()) {
-                            (Some(args), _) => action(sender, "accounts", &named_action, args),
+                            (Some(args), _) => action(sender, "accounts", method, args),
                             (None, "other") => action(sender, "who", "tell", psio::to_pssz(&())),
                             (None, "giveCode") => Action {
                                 sender: account(sender),
-                                ..psibase::set_code_action(alice, tells_its_sender())
+                                ..psibase::set_code_action(about, tells_its_sender())
                             },
                             (None, "consentCode") => {
                                 let code = psibase::compress_code(&tells_its_sender());
@@ -8442,17 +8509,29 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
                                     sender,
                                     "setcode",
                                     "authCode",
-                                    psio::to_pssz(&(alice, psibase::sha256(&code), 0u8, 0u8)),
+                                    psio::to_pssz(&(about, psibase::sha256(&code), 0u8, 0u8)),
                                 )
                             }
-                            (None, "removeCode") => psibase::remove_code_action(alice),
+                            (None, "removeCode") if sub.is_some() && by != "sub" => action(
+                                "alice",
+                                "transact",
+                                "runAs",
+                                psio::to_pssz(&(
+                                    psibase::remove_code_action(about),
+                                    Vec::<psibase::ServiceMethod>::new(),
+                                )),
+                            ),
+                            (None, "removeCode") => psibase::remove_code_action(about),
+                            (None, "removeAllCode") => {
+                                action(sender, "setcode", "removeAllCode", psio::to_pssz(&()))
+                            }
                             (None, other) => panic!("{place}: {other}"),
                         };
                         match by.as_str() {
                             "entry" => {
                                 action("alice", "transact", "asOwner", psio::to_pssz(&(act,)))
                             }
-                            "account" | "anybody" => act,
+                            "account" | "anybody" | "sub" => act,
                             other => panic!("{place}: {other}"),
                         }
                     })
@@ -8517,7 +8596,7 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!((taken, refused, moves), (31, 44, 12));
+    assert_eq!((taken, refused, moves), (50, 71, 14));
     assert_eq!(taken + refused + moves, steps.len());
 }
 

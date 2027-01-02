@@ -11,7 +11,6 @@ pub mod billing;
 pub mod brotli_svc;
 pub mod common_api;
 pub mod cpu_limit;
-pub mod credentials;
 pub mod db;
 pub mod dyn_ld;
 pub mod events;

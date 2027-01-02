@@ -150,6 +150,15 @@ pub fn pql_sdl<Query: psio::graphql::Object>() -> String {
     }
 }
 
+/// The schema of the queries with the `psio::graphql_object` root
+/// `Query`, as the bytes [serve_pql] publishes at `/pql-schema`.
+pub fn pql_schema<Query: psio::graphql::Object>() -> Vec<u8> {
+    match psio::graphql::service::published_schema::<Query>() {
+        Ok((schema, _)) => schema,
+        Err(error) => panic!("the schema cannot be written: {error}"),
+    }
+}
+
 /// A service's declared query root
 /// (`#[psibase::service(query = "Query")]`), of either kind. Its schema
 /// text is `DeclaredRoot::<Query>::new().sdl()` with [PqlRootSdl] and
@@ -157,7 +166,8 @@ pub fn pql_sdl<Query: psio::graphql::Object>() -> String {
 /// `psio::graphql_object` (also where it is both, as the root of a
 /// service with both doors is: the packed door's schema is the one its
 /// client plugin is built against), the second where it is only an
-/// `async_graphql::Object` with a `Default`.
+/// `async_graphql::Object` with a `Default`. `pql()` is the packed
+/// schema's bytes, which only a root of the first kind has.
 pub struct DeclaredRoot<Query>(std::marker::PhantomData<Query>);
 
 impl<Query> DeclaredRoot<Query> {
@@ -170,11 +180,15 @@ impl<Query> DeclaredRoot<Query> {
 /// See [DeclaredRoot].
 pub trait PqlRootSdl {
     fn sdl(&self) -> String;
+    fn pql(&self) -> Option<Vec<u8>>;
 }
 
 impl<Query: psio::graphql::Object> PqlRootSdl for DeclaredRoot<Query> {
     fn sdl(&self) -> String {
         pql_sdl::<Query>()
+    }
+    fn pql(&self) -> Option<Vec<u8>> {
+        Some(pql_schema::<Query>())
     }
 }
 
@@ -182,11 +196,15 @@ impl<Query: psio::graphql::Object> PqlRootSdl for DeclaredRoot<Query> {
 /// on `&DeclaredRoot` finds [PqlRootSdl] first.)
 pub trait GraphqlRootSdl {
     fn sdl(&self) -> String;
+    fn pql(&self) -> Option<Vec<u8>>;
 }
 
 impl<Query: async_graphql::ObjectType + Default + 'static> GraphqlRootSdl for &DeclaredRoot<Query> {
     fn sdl(&self) -> String {
         graphql_sdl::<Query>()
+    }
+    fn pql(&self) -> Option<Vec<u8>> {
+        None
     }
 }
 

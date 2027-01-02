@@ -44,7 +44,7 @@ pub mod tables {
         pub accountNum: AccountNumber,
         pub authService: AccountNumber,
         pub authSequence: u64,
-        pub txSequence: u32,
+        pub txSequence: u64,
         // A primary account's name as it was registered. A sub-account's
         // own name (its label), packed the same way; 0 while it has none.
         pub fullName: u128,
@@ -92,6 +92,7 @@ pub mod tables {
 }
 
 /// The UI events (`Accounts.hpp`, `AuthSeqMoved`).
+#[allow(non_snake_case)]
 pub mod ui {
     use psibase::services::accounts::Owner;
     use psibase::{AccountNumber, TimePointSec32};
@@ -207,10 +208,13 @@ pub mod service {
         ))
     }
 
-    fn is_frozen(account: AccountNumber) -> ! {
+    fn is_frozen(account: AccountNumber, frozen: AccountNumber, so: &str) -> ! {
+        if frozen == account {
+            abort_message(&format!("{} is frozen by its owner: {}", account, so))
+        }
         abort_message(&format!(
-            "{} is frozen by its owner: nothing can be done as it",
-            account
+            "{} is a sub-account of {}, which is frozen by its owner: {}",
+            account, frozen, so
         ))
     }
 
@@ -225,18 +229,31 @@ pub mod service {
         }
     }
 
+    // SAFETY OF THE OWNER'S FREEZE: the one reading of it. An account is
+    // frozen with its primary account; a sub-account's own row never has
+    // the bit (it takes no owner).
+    fn frozen_by_owner_of(account: AccountNumber, state: u8) -> Option<AccountNumber> {
+        let primary = account.base();
+        let deciding = if account.is_subaccount() {
+            state_of(primary)
+        } else {
+            state
+        };
+        (deciding & OWNER_FROZEN != 0).then_some(primary)
+    }
+
     fn neither_held_nor_frozen(account: AccountNumber) {
         let state = state_of(account);
         if state & HELD != 0 {
             is_held(account)
         }
-        if state & OWNER_FROZEN != 0 {
-            is_frozen(account)
+        if let Some(frozen) = frozen_by_owner_of(account, state) {
+            is_frozen(account, frozen, "nothing can be done as it")
         }
     }
 
     fn decider_of(row: &Account) -> AccountNumber {
-        if row.state & (HELD | OWNER_FROZEN) != 0 {
+        if row.state & HELD != 0 || frozen_by_owner_of(row.accountNum, row.state).is_some() {
             SERVICE
         } else {
             row.authService
@@ -817,7 +834,7 @@ pub mod service {
     #[action]
     fn recoveryOf(account: AccountNumber) -> Recovery {
         Recovery {
-            frozen: state_of(account) & OWNER_FROZEN != 0,
+            frozen: frozen_by_owner_of(account, state_of(account)).is_some(),
             ..Recovery::of(account)
         }
     }
@@ -858,19 +875,19 @@ pub mod service {
         OwnerTable::read_write().put(&record).unwrap();
     }
 
-    fn runs_code(account: AccountNumber) -> bool {
-        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        let code = kv_get::<CodeRow, _>(&native, &code_key(account)).unwrap();
-        code.is_some_and(|code| code.codeHash != Checksum256::default())
-    }
-
     #[action]
     fn ownerFreeze() {
         let account = as_its_owner("ownerFreeze");
-        if runs_code(account) {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        if let Some(runs) = running_code_under(&native, account).next() {
+            let named = if runs == account {
+                account.to_string()
+            } else {
+                format!("{}, a sub-account of {},", runs, account)
+            };
             abort_message(&format!(
-                "{} runs code: remove it first (setcode::setCode with no code through transact::asOwner, ahead of ownerFreeze in the same transaction)",
-                account
+                "{} runs code: remove it first (setcode::removeAllCode through transact::asOwner, ahead of ownerFreeze in the same transaction)",
+                named
             ));
         }
         let mut record = owner_of(account);
@@ -1064,7 +1081,7 @@ pub mod service {
     }
 
     #[action]
-    fn useTxSeq(account: AccountNumber, sequence: u32) -> AccountNumber {
+    fn useTxSeq(account: AccountNumber, sequence: u64) -> AccountNumber {
         check(
             get_sender() == TRANSACT,
             "only transact may use a transaction sequence",
@@ -1367,27 +1384,28 @@ pub mod service {
     //
     // An account with no row has no number: the services of a chain's
     // first block get their code, and code again, before `init` gives
-    // them rows. Nothing is done for one.
+    // them rows. Nothing is written for one.
     //
-    // AN ACCOUNT ITS OWNER FROZE IS REFUSED, and `setcode` then undoes the
-    // change whole. This is what keeps a frozen account without code:
+    // AN ACCOUNT ITS OWNER FROZE IS REFUSED, AND SO IS EACH OF ITS
+    // SUB-ACCOUNTS, and `setcode` then undoes the change whole. This is
+    // what keeps a frozen account and its sub-accounts without code:
     // `ownerFreeze` looks at the code once, and `setcode` keeps a consent
     // to code (`authCode`) for its whole transaction, which another
-    // account uses up after the freeze. The bit is in the row, so the
-    // refusal stands after the return for an account that has none.
+    // account uses up after the freeze. The refusal stands ahead of the
+    // return for an account that has no row: code is set for a
+    // sub-account that was never made.
     #[action]
     fn codeChanged(account: AccountNumber) {
         check(get_sender() == SETCODE, ONLY_SETCODE);
         let rows = AccountTable::read_write();
-        let Some(mut row) = rows.get_index_pk().get(&account) else {
+        let row = rows.get_index_pk().get(&account);
+        let state = row.as_ref().map_or(0, |row| row.state);
+        if let Some(frozen) = frozen_by_owner_of(account, state) {
+            is_frozen(account, frozen, "the code it runs is not changed")
+        }
+        let Some(mut row) = row else {
             return;
         };
-        if row.state & OWNER_FROZEN != 0 {
-            abort_message(&format!(
-                "{} is frozen by its owner: the code it runs is not changed",
-                account
-            ));
-        }
         advance_auth_seq(&mut row);
         row.state &= !ACTS_AS_PRIMARY;
         rows.put(&row).unwrap();

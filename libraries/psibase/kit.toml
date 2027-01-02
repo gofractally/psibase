@@ -65,7 +65,7 @@ services = [
 # include directories of `psio` as a service is given it).
 [psio]
 folder = "external/psio"
-commit = "b6a7453902fbbc880d37caaf597a9978f761ae7c"
+commit = "53748561611d58bc6027530f2e8d11f16711443d"
 headers = ["cpp/include", "cpp/external/xxhash"]
 
 # Boost: headers only. It is not in this tree: whoever builds says where

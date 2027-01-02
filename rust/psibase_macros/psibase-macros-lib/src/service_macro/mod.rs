@@ -775,8 +775,8 @@ fn process_mod(
     .into()
 } // process_mod
 
-// (the declared root's schema text, for the package: never called by
-// the service itself)
+// (the declared root's schema, as text and packed, for the package:
+// never called by the service itself)
 fn query_sdl(
     options: &Options,
     psibase_mod: &proc_macro2::TokenStream,
@@ -788,6 +788,11 @@ fn query_sdl(
                 #[allow(unused_imports)]
                 use #psibase_mod::{GraphqlRootSdl as _, PqlRootSdl as _};
                 Some((&#psibase_mod::DeclaredRoot::<#root>::new()).sdl())
+            }
+            fn query_pql() -> Option<Vec<u8>> {
+                #[allow(unused_imports)]
+                use #psibase_mod::{GraphqlRootSdl as _, PqlRootSdl as _};
+                (&#psibase_mod::DeclaredRoot::<#root>::new()).pql()
             }
         }
     })

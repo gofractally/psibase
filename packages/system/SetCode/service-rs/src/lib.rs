@@ -244,6 +244,7 @@ pub mod service {
     // Code taken by its hash (`setCodeByHash`)
     const NO_HASH: &str = "empty code hash";
     const HASH_NOT_STORED: &str = "code is not stored";
+    const NOT_A_PRIMARY: &str = "removeAllCode is sent by a primary account: a sub-account has no sub-accounts, and removes its own code with setCode";
     const NOT_THE_ACCOUNT: &str = "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction";
     const CODE_SET_DAYS: u16 = 30;
     const TRANSACT: AccountNumber = account!("transact");
@@ -625,6 +626,63 @@ pub mod service {
         ));
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn change_code(
+        refs: &CodeRefCountTable,
+        native: &KvHandle,
+        service: AccountNumber,
+        code_hash: Checksum256,
+        vm_type: u8,
+        vm_version: u8,
+        inflated_size: u32,
+        code: Vec<u8>,
+    ) {
+        let mut account = code_row(native, service).unwrap_or_else(|| new_code_row(service));
+
+        if vm_type == account.vmType
+            && vm_version == account.vmVersion
+            && code_hash == account.codeHash
+        {
+            return;
+        }
+
+        // decrement old reference count
+        if account.codeHash != NO_CODE {
+            decrement_ref_count(
+                refs,
+                native,
+                account.codeHash,
+                account.vmType,
+                account.vmVersion,
+            );
+        }
+
+        increment_verify_seq(account.flags);
+
+        let ran = account.codeHash;
+        account.codeHash = code_hash;
+        account.vmType = vm_type;
+        account.vmVersion = vm_version;
+        if account.codeHash != NO_CODE || account.flags != 0 {
+            kv_put(native, &code_key(service), &account);
+        } else {
+            kv_remove(native, &code_key(service));
+        }
+        code_changed(&account);
+
+        if !code.is_empty()
+            && !increment_ref_count(refs, code_hash, vm_type, vm_version, inflated_size)
+        {
+            put_code(native, code_hash, vm_type, vm_version, inflated_size, code);
+        }
+        prove_code(&account);
+        // (no code where there was none is no change of the code the
+        // account runs, whatever version the request names)
+        if ran != NO_CODE || code_hash != NO_CODE {
+            tell_accounts(native, service);
+        }
+    }
+
     #[action]
     fn setCode(
         service: AccountNumber,
@@ -661,50 +719,30 @@ pub mod service {
         if !code.is_empty() {
             check_stated_size(&refs, code_hash, vmType, vm_version, inflatedSize);
         }
+        change_code(
+            &refs,
+            &native,
+            service,
+            code_hash,
+            vmType,
+            vm_version,
+            inflatedSize,
+            code,
+        );
+    }
 
-        let mut account = code_row(&native, service).unwrap_or_else(|| new_code_row(service));
-
-        if vmType == account.vmType
-            && vm_version == account.vmVersion
-            && code_hash == account.codeHash
-        {
-            return;
-        }
-
-        // decrement old reference count
-        if account.codeHash != NO_CODE {
-            decrement_ref_count(
-                &refs,
-                &native,
-                account.codeHash,
-                account.vmType,
-                account.vmVersion,
-            );
-        }
-
-        increment_verify_seq(account.flags);
-
-        let ran = account.codeHash;
-        account.codeHash = code_hash;
-        account.vmType = vmType;
-        account.vmVersion = vm_version;
-        if account.codeHash != NO_CODE || account.flags != 0 {
-            kv_put(&native, &code_key(service), &account);
-        } else {
-            kv_remove(&native, &code_key(service));
-        }
-        code_changed(&account);
-
-        if !code.is_empty()
-            && !increment_ref_count(&refs, code_hash, vmType, vm_version, inflatedSize)
-        {
-            put_code(&native, code_hash, vmType, vm_version, inflatedSize, code);
-        }
-        prove_code(&account);
-        // (no code where there was none is no change of the code the
-        // account runs, whatever version the request names)
-        if ran != NO_CODE || code_hash != NO_CODE {
-            tell_accounts(&native, service);
+    // SAFETY OF THE OWNER'S FREEZE: one send that removes whatever code is
+    // there under the sender's names, so a holder of the manager's key who
+    // gives one more sub-account code does not make the owner's removal fail.
+    #[action]
+    fn removeAllCode() {
+        let account = get_sender();
+        check(!account.is_subaccount(), NOT_A_PRIMARY);
+        let refs = CodeRefCountTable::read_write();
+        let native = native(KvMode::ReadWrite);
+        let vm_version = resolve_version(0, 0);
+        for name in running_code_under(&native, account) {
+            change_code(&refs, &native, name, NO_CODE, 0, vm_version, 0, Vec::new());
         }
     }
 

@@ -730,7 +730,7 @@ use proxy::service as x_proxy;
 #[test]
 fn a_last_optional_argument_of_check_auth_sys_is_left_out_when_none_and_skipped_where_not_declared()
 {
-    use psibase::services::{auth_dyn, auth_none, auth_sig, credentials, producers};
+    use psibase::services::{auth_dyn, auth_none, auth_sig, producers};
     type Four = (u32, AccountNumber, ServiceMethod, Vec<Claim>);
     type Five = (
         u32,
@@ -780,7 +780,7 @@ fn a_last_optional_argument_of_check_auth_sys_is_left_out_when_none_and_skipped_
             );
         )*};
     }
-    reads_the_four!(auth_sig, auth_none, credentials, auth_dyn);
+    reads_the_four!(auth_sig, auth_none, auth_dyn);
 
     // ... and producers, which passes the question on to each producer's
     // own service, declares the argument: it reads whose sign-in a call
@@ -1243,11 +1243,12 @@ fn rust_callers_pack_what_cpp_packs() {
 
 #[test]
 // Waits for the C++ declaration of setcode to have authEntry and setEntry
-// (gofractally/psibase#3374), holdCode and releaseCode (gofractally/psibase#3275)
-// and setCodeByHash (gofractally/psibase#3612).
+// (gofractally/psibase#3374), holdCode and releaseCode (gofractally/psibase#3275),
+// setCodeByHash (gofractally/psibase#3612) and removeAllCode (the
+// TODO(cpp-catch-up) block at the top of SetCode.cpp).
 // Remove this mark when the test passes: a pass is red.
 #[should_panic(
-    expected = r#"setcode: functions (only in Rust: ["authEntry", "holdCode", "releaseCode", "setCodeByHash", "setEntry"]; only in C++: [])"#
+    expected = r#"setcode: functions (only in Rust: ["authEntry", "holdCode", "releaseCode", "removeAllCode", "setCodeByHash", "setEntry"]; only in C++: [])"#
 )]
 fn rust_and_cpp_declare_the_same_services() {
     use psibase::services::{auth_delegate, setcode};
@@ -1334,12 +1335,13 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 // of Accounts.cpp and Transact.cpp), for the C++
 // declaration of setcode to have authEntry and setEntry
 // (gofractally/psibase#3374), holdCode and releaseCode
-// (gofractally/psibase#3275) and setCodeByHash (gofractally/psibase#3612),
+// (gofractally/psibase#3275), setCodeByHash (gofractally/psibase#3612) and
+// removeAllCode (the TODO(cpp-catch-up) block at the top of SetCode.cpp),
 // and for the C++ declaration of producers to have nameRelease, propose,
 // setCard, takeKey, vote and withdraw (gofractally/psibase#2484: the Rust
 // service has them first).
 // Remove this mark when the test passes: a pass is red.
-#[should_panic(expected = "differences: 34\n\
+#[should_panic(expected = "differences: 35\n\
     accounts::acceptOwner: in the view, not in C++\n\
     accounts::canAuthUserSys: in the view, not in C++\n\
     accounts::cancelRequest: in the view, not in C++\n\
@@ -1370,6 +1372,7 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
     setcode::authEntry: in the view, not in C++\n\
     setcode::holdCode: in the view, not in C++\n\
     setcode::releaseCode: in the view, not in C++\n\
+    setcode::removeAllCode: in the view, not in C++\n\
     setcode::setCodeByHash: in the view, not in C++\n\
     setcode::setEntry: in the view, not in C++\n\
     transact::asOwner: in the view, not in C++\n\

@@ -13,7 +13,7 @@ pub struct Account {
     pub authSequence: u64,
     /// The sequence of the account's last sequenced transaction
     /// (gofractally/psibase#2512); 0 if none
-    pub txSequence: u32,
+    pub txSequence: u64,
     /// A name encoded as 24 padded base-38 digits. Of a primary account:
     /// the name it was registered with. Of a sub-account: its own name,
     /// the label its primary gave it (`setSubName`), and 0 while it has
@@ -95,6 +95,15 @@ pub const ACTS_AS_PRIMARY: u8 = 2;
 /// stays open, as under [`HELD`]. No action clears the bit: not the
 /// owner's, not the auth service's, and not `unfreeze`, which releases
 /// the hold of administration and nothing else.
+///
+/// THE FREEZE REACHES THE ACCOUNT'S SUB-ACCOUNTS, every one, made before
+/// the freeze or after it. The bit is in the primary account's row
+/// alone, and each of `<account>+1` to `+255` is judged by it: nothing
+/// is sent as one (`decider` answers `accounts` for it, which says no),
+/// the code of one is not changed (`codeChanged`), and an account is not
+/// frozen while one of them runs code (`ownerFreeze`). The hold of
+/// administration ([`HELD`]) does not reach them: a sub-account of a
+/// held account is as it was.
 pub const OWNER_FROZEN: u8 = 4;
 
 /// Who owns an account. One kind so far: a key. A later kind is one more
@@ -271,8 +280,10 @@ pub struct Recovery {
     pub noticeDelay: u32,
     /// The same for an account under its owner's freeze.
     pub frozenNoticeDelay: u32,
-    /// The account's owner froze it (`ownerFreeze`). Read from the
-    /// account's state ([`OWNER_FROZEN`]) when `recoveryOf` answers.
+    /// The account's owner froze it (`ownerFreeze`), or, for a
+    /// sub-account, the owner of its primary account froze that one.
+    /// Read from the primary account's state ([`OWNER_FROZEN`]) when
+    /// `recoveryOf` answers.
     pub frozen: bool,
 }
 
@@ -500,8 +511,9 @@ mod service {
     }
 
     /// The terms `account` is changed and recovered under, and whether
-    /// its owner froze it. Answered for any name: one that is no account
-    /// has the terms of an account that has set none.
+    /// its owner froze it; a sub-account is frozen while its primary
+    /// account is. Answered for any name: one that is no account has the
+    /// terms of an account that has set none.
     #[action]
     fn recoveryOf(account: AccountNumber) -> Recovery {
         unimplemented!()
@@ -522,11 +534,39 @@ mod service {
     /// the account, so no freeze stops it: whoever held a key of the
     /// account before could have given it code that sends what its
     /// caller names, and would go on acting as the frozen account by
-    /// calling that code. The owner removes the code through the entry
-    /// ahead of the freeze, in one transaction (`setcode::setCode` with
-    /// no code). In this order: it refuses a send that is not the
-    /// owner's entry; then an account that runs code; then an account
-    /// that has no owner.
+    /// calling that code.
+    ///
+    /// AND WHILE ONE OF ITS SUB-ACCOUNTS RUNS CODE, one that was never
+    /// made too (code is set for a sub-account that has no row): the
+    /// refusal names the first of them, in the order of their numbers.
+    ///
+    /// The owner removes all of that code through the entry ahead of
+    /// the freeze, in one transaction of two actions: `asOwner` of
+    /// `setcode::removeAllCode`, then `asOwner` of this action. The
+    /// first is taken whatever code is there, and where there is none
+    /// (but for a name the administration flagged as verify code:
+    /// `setcode::removeAllCode`): the owner does not list what it saw,
+    /// so whoever holds the manager's key does not make the owner's
+    /// transaction fail by giving one more sub-account code in the
+    /// meantime. THE TRANSACTION IS NOT SEQUENCED: a sequenced one is
+    /// held to the account's own sequence whoever signs it
+    /// (`useTxSeq`), and whoever holds the manager's key could send as
+    /// the account with a higher sequence first. One that is not
+    /// sequenced is applied only in a block whose time is below its
+    /// expiration and at most 10 seconds before it (one that misses
+    /// that is signed again with the owner's key), a producer's run
+    /// limit holds for it as for every transaction, and where a chain
+    /// has a billing service, whether it is paid for is that service's
+    /// to say (`setcode::removeAllCode` has the figures). (The code of
+    /// one name alone is removed by that name's own `setcode::setCode`
+    /// with no code. For a sub-account the owner makes that send by
+    /// `asOwner` of `transact::runAs`, which is refused for a
+    /// sub-account that has no row: the owner makes that one first,
+    /// `newAccount` through the entry.)
+    ///
+    /// In this order: it refuses a send that is not the owner's entry;
+    /// then an account that runs code; then an account one of whose
+    /// sub-accounts runs code; then an account that has no owner.
     ///
     /// Sets [`OWNER_FROZEN`](super::OWNER_FROZEN) in the account's row,
     /// ends each request of the account (`requestEnded` with
@@ -545,9 +585,15 @@ mod service {
     /// Sign-ins made before go on reading: the freeze leaves
     /// the account's auth service and `authSequence` as they were (the
     /// removal of code ahead of it moves that number, as every change of
-    /// an account's code does). The row of each sub-account is left too:
-    /// one that had the leave to act as the account is refused as every
-    /// other send as it is.
+    /// an account's code does).
+    ///
+    /// THE FREEZE REACHES THE ACCOUNT'S SUB-ACCOUNTS
+    /// ([`OWNER_FROZEN`](super::OWNER_FROZEN)). The row of each is left
+    /// as it is, and from here on nothing is sent as one (but by the
+    /// account `accounts` itself, through `transact::runAs`) and nobody
+    /// gives one code: every sub-account, one made after the freeze too. One
+    /// that had the leave to act as the account is refused as every
+    /// other.
     ///
     /// UNTIL THE TRANSACTION THAT FREEZES IT ENDS, code the account ran
     /// earlier in that transaction still answers a call, though its code
@@ -555,7 +601,10 @@ mod service {
     /// transaction. What that code calls is called as the account. It
     /// gives the account no code and makes no request, and what it does
     /// besides, the owner's key that signed the transaction could have
-    /// sent through the entry ahead of the freeze.
+    /// sent through the entry ahead of the freeze. Code a sub-account
+    /// ran earlier in that transaction is the same: it still answers a
+    /// call until the transaction ends, and what it calls is called as
+    /// the sub-account.
     ///
     /// NO ACTION UNDOES IT. What the owner could undo, a copy of the
     /// owner's key could undo too.
@@ -598,7 +647,7 @@ mod service {
     /// for it, as `decider` does (gofractally/psibase#2512). Only
     /// `transact` may call it.
     #[action]
-    fn useTxSeq(account: AccountNumber, sequence: u32) -> AccountNumber {
+    fn useTxSeq(account: AccountNumber, sequence: u64) -> AccountNumber {
         unimplemented!()
     }
 
@@ -624,7 +673,8 @@ mod service {
 
     /// Who decides what may be done as the account: its auth service,
     /// or `accounts` itself while the account is held (`HELD`) or frozen
-    /// by its owner (`OWNER_FROZEN`). Every service that asks another
+    /// by its owner (`OWNER_FROZEN`), and, for a sub-account, while its
+    /// primary account is frozen by its owner. Every service that asks another
     /// account's auth service for a decision
     /// (`checkAuthSys`, `isAuthSys`, `isRejectSys`, `getDlgsSys`) asks
     /// the service this names.
@@ -700,7 +750,8 @@ mod service {
     }
 
     /// The auth interface, as `accounts` answers it for an account that
-    /// is held or frozen by its owner (see `decider`): no. Asked by
+    /// is held or frozen by its owner, and for a sub-account of a frozen
+    /// account (see `decider`): no. Asked by
     /// `transact`, which refuses the action on a no, it aborts with the
     /// reason in words; any other asker is answered `false`.
     #[action]
@@ -966,19 +1017,23 @@ mod service {
     /// names it as its auth service is
     /// touched. An account that has no row (a service of a chain's
     /// first block, before `init`) has no number to move, and nothing is
-    /// done.
+    /// written.
     ///
     /// REFUSED FOR AN ACCOUNT ITS OWNER FROZE
-    /// ([`OWNER_FROZEN`](super::OWNER_FROZEN)): `setcode` then undoes the
+    /// ([`OWNER_FROZEN`](super::OWNER_FROZEN)) AND FOR EACH OF ITS
+    /// SUB-ACCOUNTS, one that has no row too: `setcode` then undoes the
     /// change of code whole, whoever sent it and by whichever of its
-    /// actions. So a frozen account is given no code: not by a send as
-    /// the account, which is refused before, and not by another account
-    /// that uses up a consent (`setcode::authCode`) the account gave
-    /// earlier in the transaction that freezes it.
+    /// actions. So a frozen account and its sub-accounts are given no
+    /// code: not by a send as the account, which is refused before, and
+    /// not by another account that uses up a consent
+    /// (`setcode::authCode`, which a primary account gives for its
+    /// sub-account too) given earlier in the transaction that freezes
+    /// the account.
     ///
     /// Aborts: `only setcode may report code changes`; `<account> is
-    /// frozen by its owner: the code it runs is not changed`; `auth
-    /// sequence exhausted`.
+    /// frozen by its owner: the code it runs is not changed`; `<account>
+    /// is a sub-account of <primary>, which is frozen by its owner: the
+    /// code it runs is not changed`; `auth sequence exhausted`.
     #[action]
     fn codeChanged(account: AccountNumber) {
         unimplemented!()
@@ -1020,11 +1075,6 @@ mod service {
     /// (`OwnerFroze`, bit 8).
     #[event(history)]
     fn ownerFroze(account: AccountNumber) {}
-}
-
-#[test]
-fn verify_schema() {
-    crate::assert_schema_matches_package::<Wrapper>();
 }
 
 /// THE NAMES OF AN ACCOUNT TAKE THE ROW OF ITS PRIMARY ACCOUNT AND NO

@@ -762,8 +762,7 @@ package `Credentials` was the account `credential`, and `AuthRecover` is the acc
 `auth-rcovr`; this text says `credentials` and `auth-recover` for the two services.
 `Credentials` has left the tree, gofractally/psibase#3760: the service, its plugin, its
 stored module and its tests. What this text says of `credentials` from here on is of the
-service as it stood; its view in the library is in the tree still
-(`rust/psibase/src/services/credentials.rs`).)
+service as it stood; its view in the Rust library left the tree after it.)
 
 Nothing here is the node's: a service is replaced by a transaction. It is written as
 exactly as the node's parts because both languages must build the same services. Until
@@ -1207,10 +1206,12 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     them acting on a walk's count: `transact::isAuth`, by the same walk as `runAs`
     (`check_auth`, in both builds of transact), which only answers whoever asked it, and
     its answers change with this rule too; `auth-delg`, which puts it to the service of
-    its account's one owner, with the owner alone; and the library's
-    `psibase::auth::is_auth`, by which two query services ask about the one account
-    that is signed in: their answers do not change. The staged-transaction service asks
-    through its policy, `does_auth` and `does_reject`, at four call places: where a
+    its account's one owner, with that owner alone; and transact once more, in its Rust
+    build, for an action a sub-account sends as its primary: it puts it to who decides
+    for the primary, with the primary alone and the action named (`check_sender` in
+    `packages/system/Transact/service-rs/src/state.rs`). Nothing asks through the shared
+    library: it has no function that puts the question. The staged-transaction service
+    asks through its policy, `does_auth` and `does_reject`, at four call places: where a
     staged transaction is proposed, accepted, rejected and executed.) Each of the two
     finds who stands behind the account by a walk
     (`getDlgsSys`: this service answers the members that may approve, `auth-delg` an
@@ -1264,7 +1265,10 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     still approve.)
 
     A QUESTION WITH NO METHOD NAMED (`method: None`) ASKS ABOUT EVERY ACTION
-    (`rust/psibase/src/auth.rs`, `is_auth`, says so), the control actions among them. In
+    (`needed_for_method` in `packages/system/MultiAuth/service/src/lib.rs` is the rule in
+    code and says so, as the text of `isAuthSys` there does; the declaration of the
+    question, `AuthActions::isAuthSys` in `rust/psibase/src/services/transact.rs`, does
+    not say what a question without a method asks), the control actions among them. In
     both answers the number asked is then the LARGER of `needed` and `control`, and
     `isAuthSys` does not take the account's own word, as it does not for a control
     action. (Settled by the same session after the same reading, which FOUND it answered
@@ -2561,7 +2565,7 @@ own code (nothing was run for it); lines are of this tree.
 | Signer | Where it states by count | The keys it can sign with, from its code | A P-384 key or a BLS claim? |
 | --- | --- | --- | --- |
 | the terminal (`rust/psicl`) | the library's `to_sign`, `rust/psibase/src/claims.rs:876` (the figure for each claim of the transaction). Its tests go by the same figure: `rust/psibase/tests/claims_vectors.rs:1822`, `:1964`, `:1976`, and `rust/psicl/src/driver.rs:7193` | K1 and R1 only: its vault holds a P-256 or a secp256k1 key and no other (`rust/psibase_vault/src/lib.rs:186`). It signs for an R1 key whose claim names the code of `verify-br1` too (the checker the record holds beside the key, `rust/psicl/src/checker.rs:326`): whether the figure covers a check by that code is not known, since it is not measured (4.1). After the key's claim come the claims of an app's evidence (`rust/psicl/src/driver.rs:4895`), which are for no key | No. NO MOVE NEEDED for a key checked by its type's default verifier. `verify-br1` and evidence: not known, see below the table |
-| Transact's plugins | `packages/system/Transact/plugin/admin/src/replay.rs:32` (hash mode) and `:34` (sequenced), asked with the count of EVERY claim (`admin/src/helpers.rs:200`); `packages/system/Transact/plugin/query-auth/src/sign_in.rs:42` (a sign-in: one claim or none). `shared/signing_head.rs:76` is a helper of their tests | They hold no key, and their own code bounds no type. The user's claim is handed over by the plugin of the account's auth service; that one and the claims of `add-signature` are signed through `host:crypto`, which takes a private key on P-256 or secp256k1 and no other (`packages/user/Host/plugin/crypto/src/lib.rs:23`). Then the claims of an app's evidence, which are for no key | No, with the hosts as they are: K1 and R1. NO MOVE NEEDED for those. Evidence: see below the table |
+| Transact's plugins | `packages/system/Transact/plugin/admin/src/replay.rs:32` (hash mode) and `:34` (sequenced), asked with the count of EVERY claim (`admin/src/helpers.rs:182`); `packages/system/Transact/plugin/query-auth/src/sign_in.rs:42` (a sign-in: one claim or none). `shared/signing_head.rs:76` is a helper of their tests | They hold no key, and their own code bounds no type. The user's claim is handed over by the plugin of the account's auth service; that one is signed through `host:crypto`, which takes a private key on P-256 or secp256k1 and no other (`packages/user/Host/plugin/crypto/src/lib.rs:23`). Then the claims of an app's evidence, which are for no key | No, with the hosts as they are: K1 and R1. NO MOVE NEEDED for those. Evidence: see below the table |
 | the relay's carrier | `packages/user/Relay/carrier/src/main.rs:250` | K1 or R1, as it runs today. Its own key is loaded by the library (`main.rs:770`, `psibase::load_private_key`, `rust/psibase/src/crypto.rs:813`): a key in WIF (K1), as text or in a file; a PEM file of a K1 or an R1 key; a token's key (`pkcs11:`) of a type the table names. A PEM file of a P-384 key is REFUSED WHERE IT IS LOADED: such a key is used through verify-384's signer module (`crypto.rs:830`, `:835`), and the carrier gives the library none (`a key of verify-384 is used through its signer module, and this program loads none`, `crypto.rs:252`; only the `psibase` command gives it its modules, `rust/psibase/src/main.rs:4151`). A token's P-384 key is loaded, and what it signs is refused today for another reason (gofractally/psibase#3360). Before its key's claim, one claim for each relay proof it carries, which is for no key (`main.rs:225`) | A P-384 key from a token only, and that does not work today. STAYS BY COUNT: see below the table |
 | the bridge relayer, and the deprecated one | `apps/eth-relay/offchain/relayer/src/main.rs:381` (in no earlier list); `packages/deprecated/EthBridge/relayer/src/main.rs:108` | K1 or R1. Keys loaded by the library (`main.rs:343`; the deprecated one `:78`), each from a file: on Unix a key that is no private regular file is refused before it is loaded (`main.rs:334`; `:69`), so no token's key; elsewhere that check is not compiled. The file holds a key in WIF (K1) or a PEM of a K1 or an R1 key; a PEM of a P-384 key is refused where it is loaded, as the carrier's is. After the keys' claims, one claim for each witness, checked by the bridge's own code: for no key (`main.rs:356`; `:88`) | No, on Unix. STAYS BY COUNT: see below the table |
 | the mining proxy | NO LONGER BY COUNT. It asks the head for the budget of the key its claim is for: `header`, `rust/psibase_mining_proxy/src/main.rs:209` (`hash_tapos_for_keys`), used at `:128` | One key, from the environment and from no file (`main.rs:215` to `:222`: a text that names a file is refused), loaded by the library: a key in WIF (K1), or a token's key of a type the table names (a P-384 key there is loaded, and what it signs is refused today for another reason, gofractally/psibase#3360). No other claim | MOVED: the one of the four whose claims are its keys' and no other. Its test: `the_header_states_the_budget_by_the_type_of_the_key`. OPEN: `header` goes by the bytes of the key alone (`main.rs:209`), so for an R1 key it states the need of `verify-r1` WHICHEVER CODE THE CLAIM NAMES, and the claim names the code stored with the key in the sender's record where there is one (`main.rs:126`). Under the default pair what it states for one R1 key went from 51,000,000 (one `setup` and the figure by count) to 14,000,000 (one `setup` and the need of `verify-r1` as it was then; 37,500,000 with the need measured under the weights, 4.1): an account whose R1 key is stored with the code of `verify-br1`, which is not measured (4.1), may be refused where it was taken before. The library's own signer states the same way (`key_check_need_parts`, `rust/psibase/src/verifier.rs:686`). No code is changed for it now: when `verify-br1` is measured, the table by verifier gains it and both go by the code the claim names |
@@ -10195,7 +10199,7 @@ first is the one to read before the rest is taken:
 8. The compile step at V4 (H.3). SETTLED as the second reading has it: admission refuses a
    claim, a compiler's failure is the node's own. It changes what 4.3 counts as a refusal
    of V4, which is built: written and built with Hc.
-9. `psibase code-id`, the tool's command that prints an id (`rust/psibase/src/main.rs`).
+9. `psibase code-id`, the tool's command that prints an id (`rust/psibase-cli/src/main.rs`).
    SETTLED: it prints the whole hash, under the name `code-hash`.
 10. Where the entry action is formed. RULED: in one place for each node program,
     `make_verify` and `makeVerify`, and every other door calls it (H.5, with the table of

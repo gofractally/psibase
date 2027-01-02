@@ -553,7 +553,7 @@ the package, or a `sites` action in its postinstall):
   asks `sites.<network>/plugin-hashes` for the plugin files still kept in
   `sites`.
 
-**Installers.** `rust/psibase/src/package.rs`, `rust/psibase/src/main.rs`
+**Installers.** `rust/psibase/src/package.rs`, `rust/psibase-cli/src/main.rs`
 (`psibase install`, `psibase upload`) and
 `libraries/psibase/common/src/package.cpp` install a package's `data/`
 into `sites` and its `site/` into Files; `rust/cargo-psibase` and
