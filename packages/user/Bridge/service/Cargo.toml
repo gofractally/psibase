@@ -42,6 +42,7 @@ data = [
 # Listed, the Bridge is an app Home's dock opens (`_csp` already lets the dock frame its pages).
 postinstall = [
     { sender = "bridge", service = "http", method = "setPublic", data = { isPublic = true } },
+    { sender = "bridge", service = "http", method = "setOwnAddress", data = { ownAddress = true } },
     { sender = "bridge", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Token Bridge", line = "Send tokens to an account on another network.", category = "tools" } },
 ]
 postboot = [

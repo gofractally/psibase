@@ -307,6 +307,26 @@ file is read: on a node that asks who is asking, a visitor with no session
 is sent to sign in (a page load) or gets `401` (anything else), unless the
 account called `setPublic(true)` on the http service.
 
+**Where a tab lands.** To the http service an account's site is an app's
+address like any other. On a network where the dock (`home`) said that it
+has a page at its own address, which the package Home does, a browser tab
+that opens `<account>.<network>/<path>` is sent to the same place in the
+dock (`home.<network>/@<account>/<path>`), unless the account said that it
+offers a page at its own address (`setOwnAddress(true)` on the http
+service, sent by the account). A site meant to be read by anyone in a
+tab, a personal website for one, sends that action. The default policy
+lets the site itself and the dock frame a site's page
+(`frame-ancestors 'self' home.{{root}}`), so the dock can draw a site
+that keeps it. A site whose own `_csp` shuts the
+dock out cannot be shown there: it says that it has a page at its own
+address. Nothing checks the one against the other where a site is
+published. A frame's load, a script's request and a client that does not
+say it loads a tab's document are served the site's files as before, and
+the http service adds `Sec-Fetch-Dest` to the `Vary` of every `GET` reply
+of a site, whoever declared. The whole rule:
+`doc/src/specifications/app-architecture/http-requests.md`, "Own-address
+redirect".
+
 ## Settings: files in the folder
 
 A setting is a file in the site folder, so it changes with the site, in

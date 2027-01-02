@@ -469,14 +469,14 @@ settings come along with the pages as they are.
 query service's default (`DEFAULT_CSP`, `query-service/src/site.rs`).
 The app build has a default of its own (`app_build::DEFAULT_POLICY`) and
 always writes a `site/_csp`, so an app from the build never gets the
-first. They differ in four parts:
+first. They differ in three parts (who may frame the page is the same in
+both: the site itself and the dock, `'self' home.{{root}}`):
 
 | Part | The app build's | The Files query service's |
 |---|---|---|
 | `img-src` | `'self' data:` | `'self' data: profiles.{{root}}/avatar/ branding.{{root}}` |
 | `connect-src` | `'self'` | `'self' profiles.{{root}} tokens.{{root}}` |
 | `frame-src` | `supervisor.{{root}} vault.{{root}}` | `supervisor.{{root}}` |
-| `frame-ancestors` | `'self' home.{{root}}` | `'self'` |
 
 **A policy that the build and the tool take can close the site.** The
 Files query service uses a `_csp` only where it is one line of printable

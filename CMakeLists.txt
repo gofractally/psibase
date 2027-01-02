@@ -872,6 +872,9 @@ if(APPLE)
     endif()
 endif()
 configure_file(doc/book.toml.in doc/book.toml)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/doc/doc)
+file(CREATE_LINK ${CMAKE_CURRENT_SOURCE_DIR}/doc/src ${CMAKE_CURRENT_BINARY_DIR}/doc/doc/src
+     SYMBOLIC)
 configure_file(doc/theme/index.hbs doc/theme/index.hbs)
 ADD_BOOK_FILES("/doc/theme/js/" "js")
 ADD_BOOK_FILES("/doc/theme/css/" "css")
@@ -892,10 +895,14 @@ add_custom_command(
     BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/book/html
     DEPENDS gen-cpp-doc ${doc-src} ${doc-cpp} ${doc-cmake} ${doc-headers} ${doc-service-headers}
             ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBookFilled.cmake
+            ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBookHoldsNoBuildPath.cmake
     COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_CURRENT_BINARY_DIR}/book
     COMMAND mdbook build -d ${CMAKE_CURRENT_BINARY_DIR}/book ${CMAKE_CURRENT_BINARY_DIR}/doc
     COMMAND ${CMAKE_COMMAND} -DBOOK=${CMAKE_CURRENT_BINARY_DIR}/book
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBookFilled.cmake
+    COMMAND ${CMAKE_COMMAND} -DBOOK=${CMAKE_CURRENT_BINARY_DIR}/book
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBookHoldsNoBuildPath.cmake
     COMMAND find ${CMAKE_CURRENT_BINARY_DIR}/book "(" -name ".*" -o -name "*~" ")" -delete
     VERBATIM
 )
@@ -1165,8 +1172,9 @@ psibase_package(
         # The page's address names an account and a tab by its path (`/<account>/<tab>`, which Home shows at
         # home.<network>/@accounts/<account>/<tab>): single-page (`_spa`), so that such a path is the page.
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/site-settings/_spa /_spa
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/site-postinstall.json
     DEPENDS ${Plugins_DEP} ${Accounts_js_DEP} ClientPlugins
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -2014,7 +2022,8 @@ psibase_package(
         # Its settings are files of that folder, word for word what `sites` was told in postinstall.
         SITE GLOB ${CMAKE_CURRENT_BINARY_DIR}/book/html/* /
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/doc/site-settings/_csp /_csp
-    PACKAGE_DEPENDS "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/doc/postinstall.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     DEPENDS doc ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
 )
 

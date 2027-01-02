@@ -17,14 +17,16 @@ frame-ancestors 'self' home.{{root}}
 
 in the app's own content policy. Nothing else may frame it.
 
-**THE APP STATES THIS ITSELF. NOTHING ADDS IT FOR YOU.** A site that sets no
-policy gets the default, and the default is `frame-ancestors 'self'`: in the
-file store (`Ipfs/query-service/src/site.rs`, `DEFAULT_CSP`) and in the old
-store (`Sites/src/Sites.cpp`, `DEFAULT_CSP_HEADER`), the same words. Neither
-names the dock, and neither HttpServer nor the dock puts it in on the way:
-what HttpServer does for the dock is about the SESSION (it serves the
-document of a frame the dock asks for without one, section 2), never about
-who may frame the page. So:
+**A SITE THAT SETS NO POLICY IS SERVED WITH THE SAME WORDS.** The default is
+`frame-ancestors 'self' home.{{root}}`: in the file store
+(`Ipfs/query-service/src/site.rs`, `DEFAULT_CSP`) and in the old store
+(`Sites/src/Sites.cpp`, `DEFAULT_CSP_HEADER`), the same words.
+
+**AN APP THAT WRITES A POLICY STATES IT ITSELF. NOTHING ADDS IT FOR YOU.**
+Neither HttpServer nor the dock puts it in on the way: what HttpServer does
+for the dock is about the SESSION (it serves the document of a frame the
+dock asks for without one, section 2) and about where a browser tab is sent
+(`http.setOwnAddress`), never about who may frame the page. So:
 
 - an app whose site is in Files writes its whole policy in
   `site-settings/_csp` of its package (Forum's is the example), an app
@@ -32,12 +34,17 @@ who may frame the page. So:
   `sites.setCsp` in its `postinstall.json`;
 - that policy names `home.{{root}}` in `frame-ancestors`
   (`{{root}}` is filled in by the node with the network's own host);
-- **an app with no policy of its own cannot open in the dock.** The browser
-  refuses to draw it there, its page never says hello, and after a moment
-  the dock says "<App> cannot open inside this page" and offers a tab of
-  its own (Home `desk.ts` `whyNotShown`). Escrow was found exactly so
-  (gofractally/psibase#2514: it had the default), and the Bitcoin wallet
-  with a policy of its own that forbade every frame.
+- **an app whose policy leaves the dock out cannot open in the dock.** The
+  browser refuses to draw it there, its page never says hello, and after a
+  moment the dock says "<App> cannot open inside this page" and offers a
+  tab of its own (Home `desk.ts` `whyNotShown`). Escrow was found exactly so
+  (gofractally/psibase#2514: it had the default of that time, which named
+  the site alone), and the Bitcoin wallet with a policy of its own that
+  forbade every frame;
+- **an app that shuts the dock out says that it has a page at its own
+  address** (`http.setOwnAddress(true)` in its install step). A browser tab
+  that opens the address of an app that has not said so is sent into the
+  dock, where such an app cannot be drawn.
 
 ## 2. Reach your plugin only through `clientPlugin()` — there
 

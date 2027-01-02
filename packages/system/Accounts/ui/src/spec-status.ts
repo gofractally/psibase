@@ -309,7 +309,7 @@ export const SPEC: SpecRow[] = [
             at("packages/user/Home/site-settings/_csp-paths", [], "per-path policies in use"),
             at("packages/user/Supervisor/site-settings/_csp-paths", [], "per-path policies in use"),
             at("packages/user/Vault/site-settings/_csp-paths", [], "per-path policies in use"),
-            at("packages/user/Ipfs/query-service/src/site.rs", ["DEFAULT_CSP", "\"frame-ancestors 'self';\""], "the default: frame-ancestors 'self'"),
+            at("packages/user/Ipfs/query-service/src/site.rs", ["DEFAULT_CSP", "\"frame-ancestors 'self' home.{{root}};\""], "the default: frame-ancestors 'self' home.{{root}}"),
             ...AUTH_CSP,
             at("packages/system/Accounts/site-settings/_csp", ["frame-src supervisor.{{root}}", "frame-ancestors 'self' home.{{root}}"]),
         ],

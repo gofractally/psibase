@@ -1,7 +1,11 @@
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/Rpc.hpp>
 
+#include <psibase/DefaultTestChain.hpp>
 #include <psibase/tester.hpp>
+#include <services/system/Accounts.hpp>
+#include <services/system/AuthAny.hpp>
+#include <services/system/HttpServer.hpp>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/BrowserSubmission.hpp>
 
@@ -675,4 +679,397 @@ TEST_CASE("only the dock's host and the operator console may submit from a brows
    CHECK_FALSE(may({{"Origin", "https://supervisor.psibase.io.example.org"}}));
    for (auto header : {"Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Referer"})
       CHECK_FALSE(may({{header, "present"}}));
+}
+
+TEST_CASE("an app says for itself whether it has a page at its own address")
+{
+   using Http = SystemService::HttpServer;
+   DefaultTestChain t;
+   const auto       app   = t.addAccount("ownpage");
+   const auto       other = t.addAccount("otherapp");
+   auto has = [&](AccountNumber account)
+   {
+      return t.from(other).to<Http>().hasOwnAddress(account).returnVal();
+   };
+   auto isPublic = [&](AccountNumber account)
+   {
+      return t.from(other).to<Http>().isPublic(account).returnVal();
+   };
+
+   CHECK_FALSE(has(app));
+   REQUIRE(t.from(other).to<Http>().setPublic(true).succeeded());
+   CHECK_FALSE(has(other));
+
+   REQUIRE(t.from(app).to<Http>().setOwnAddress(true).succeeded());
+   CHECK(has(app));
+   CHECK_FALSE(isPublic(app));
+   CHECK_FALSE(has(other));
+
+   REQUIRE(t.from(other).to<Http>().setOwnAddress(false).succeeded());
+   CHECK(has(app));
+   CHECK(isPublic(other));
+
+   REQUIRE(t.from(other).to<Http>().setOwnAddress(true).succeeded());
+   REQUIRE(t.from(app).to<Http>().setOwnAddress(false).succeeded());
+   CHECK_FALSE(has(app));
+   CHECK(has(other));
+
+   const AccountNumber child{app, 1};
+   REQUIRE(t.from(app)
+               .to<SystemService::Accounts>()
+               .newAccount(child, SystemService::AuthAny::service,
+                           SystemService::NewAccountMode::requireNew)
+               .succeeded());
+   CHECK(t.from(child).to<Http>().setOwnAddress(true).failed(
+       "Subaccounts do not have domain names"));
+   CHECK_FALSE(has(child));
+}
+
+namespace
+{
+   const HttpHeader tabDocument{"Sec-Fetch-Dest", "document"};
+   const HttpHeader typedAddress{"Sec-Fetch-Site", "none"};
+
+   int replyStatus(const HttpReply& reply)
+   {
+      return static_cast<int>(reply.status);
+   }
+   std::string replyHeader(const HttpReply& reply, std::string_view name)
+   {
+      return std::string{reply.getHeader(name).value_or(std::string_view{})};
+   }
+   std::string sentTo(const HttpReply& reply)
+   {
+      auto where = replyHeader(reply, "Location");
+      auto at    = where.find("://");
+      return at == std::string::npos ? where : where.substr(at + 3);
+   }
+   bool sentOn(const HttpReply& reply)
+   {
+      return replyStatus(reply) == 303 || !replyHeader(reply, "Location").empty();
+   }
+   bool variesByDest(const HttpReply& reply)
+   {
+      return replyHeader(reply, "Vary").find("Sec-Fetch-Dest") != std::string::npos;
+   }
+   HttpReply tabOpens(TestChain&              t,
+                      std::string_view        app,
+                      std::string_view        target,
+                      std::vector<HttpHeader> more = {})
+   {
+      std::vector<HttpHeader> headers{tabDocument, navigate, typedAddress};
+      for (auto& header : more)
+         headers.push_back(std::move(header));
+      return t.http(asked(app, "GET", target, std::move(headers)));
+   }
+   void dockDeclares(DefaultTestChain& t)
+   {
+      const auto home = t.addAccount("home");
+      REQUIRE(t.from(home).to<SystemService::HttpServer>().setOwnAddress(true).succeeded());
+   }
+   bool sameAnswer(const HttpReply& one, const HttpReply& other)
+   {
+      return replyStatus(one) == replyStatus(other) && one.contentType == other.contentType &&
+             one.body == other.body;
+   }
+}  // namespace
+
+TEST_CASE("a tab is sent into the dock only where the dock said it has a page at its own address")
+{
+   using Http = SystemService::HttpServer;
+   DefaultTestChain t;
+   const auto       fetched = t.http(asked("http", "GET", "/", {}));
+   REQUIRE(replyStatus(fetched) == 200);
+   auto servedAsBefore = [&]
+   {
+      auto tab = tabOpens(t, "http", "/");
+      return !sentOn(tab) && sameAnswer(tab, fetched) && variesByDest(tab);
+   };
+
+   CHECK(servedAsBefore());
+   const auto home = t.addAccount("home");
+   CHECK(servedAsBefore());
+
+   REQUIRE(t.from(home).to<Http>().setOwnAddress(true).succeeded());
+   CHECK(replyStatus(tabOpens(t, "http", "/")) == 303);
+
+   REQUIRE(t.from(home).to<Http>().setOwnAddress(false).succeeded());
+   CHECK(servedAsBefore());
+}
+
+TEST_CASE("a tab that opens an app's own address is sent to the same place in the dock")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   REQUIRE(replyStatus(t.http(asked("http", "GET", "/", {}))) == 200);
+
+   auto page = tabOpens(t, "http", "/");
+   CHECK(replyStatus(page) == 303);
+   CHECK(sentTo(page) == "home.psibase.io/@http/");
+   CHECK(replyHeader(page, "Cache-Control") == "no-store");
+   CHECK(variesByDest(page));
+   CHECK(page.body.empty());
+
+   auto deep = tabOpens(t, "transact", "/stats?since=1&of=a%2Fb");
+   CHECK(replyStatus(deep) == 303);
+   CHECK(sentTo(deep) == "home.psibase.io/@transact/stats?since=1&of=a%2Fb");
+
+   REQUIRE_FALSE(AccountNumber{"nosuch"}.isHashed());
+   auto nobody = tabOpens(t, "nosuch", "/x");
+   CHECK(replyStatus(nobody) == 303);
+   CHECK(sentTo(nobody) == "home.psibase.io/@nosuch/x");
+}
+
+TEST_CASE("the redirect of a tab leads to the dock's host and no other")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   const std::string place = "home.psibase.io/@http";
+   for (auto header : {HttpHeader{"X-Forwarded-Host", "evil.example"},
+                       HttpHeader{"Forwarded", "host=evil.example"},
+                       HttpHeader{"Referer", "https://evil.example/"}})
+   {
+      INFO(header.name);
+      auto reply = tabOpens(t, "http", "/", {header});
+      CHECK(replyStatus(reply) == 303);
+      CHECK(sentTo(reply) == place + "/");
+   }
+   for (std::string target : {"/?path=https://evil.example/&app=evil", "/@evil.example/x",
+                              "/x?next=//evil.example", "/https://evil.example/"})
+   {
+      INFO(target);
+      auto reply = tabOpens(t, "http", target);
+      CHECK(replyStatus(reply) == 303);
+      CHECK(sentTo(reply) == place + target);
+   }
+
+   auto port = tabOpens(t, "http", "/", {{"Host", "http.psibase.io:8080"}});
+   CHECK(replyStatus(port) == 303);
+   CHECK(sentTo(port) == "home.psibase.io:8080/@http/");
+}
+
+TEST_CASE("a tab's address that cannot be sent on cleanly is served at the app's own address")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   REQUIRE(replyStatus(tabOpens(t, "http", "/")) == 303);
+   for (std::string target :
+        {std::string{"//evil.example/x"}, std::string{"/\\evil.example/x"},
+         std::string{"https://evil.example/"}, std::string{"/a\x01"} + "b",
+         "/" + std::string(2048, 'a')})
+   {
+      INFO(target.substr(0, 40));
+      auto tab = tabOpens(t, "http", target);
+      CHECK_FALSE(sentOn(tab));
+      CHECK(sameAnswer(tab, t.http(asked("http", "GET", target, {}))));
+      CHECK(variesByDest(tab));
+   }
+
+   auto userinfo = tabOpens(t, "http", "/", {{"Host", "http.psibase.io:@evil.example"}});
+   CHECK_FALSE(sentOn(userinfo));
+   CHECK(sameAnswer(userinfo, t.http(asked("http", "GET", "/", {}))));
+}
+
+TEST_CASE("a redirect's address has the port of the Host header only where that is a number")
+{
+   DefaultTestChain t;
+   auto             bareName = [&](std::string host)
+   {
+      return t.http(HttpRequest{.host    = "psibase.io",
+                                .method  = "GET",
+                                .target  = "/x",
+                                .headers = {{"Host", std::move(host)}}});
+   };
+   auto numbered = bareName("psibase.io:8080");
+   CHECK(replyStatus(numbered) == 307);
+   CHECK(sentTo(numbered) == "home.psibase.io:8080/x");
+
+   auto other = bareName("psibase.io:@evil.example");
+   CHECK(replyStatus(other) == 307);
+   CHECK(sentTo(other) == "home.psibase.io/x");
+}
+
+TEST_CASE("only a GET of a tab's document is sent into the dock")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   for (auto method : {"POST", "HEAD"})
+   {
+      INFO(method);
+      auto reply = t.http(asked("http", method, "/", {tabDocument, navigate, typedAddress}));
+      CHECK_FALSE(sentOn(reply));
+      CHECK_FALSE(variesByDest(reply));
+   }
+   CHECK(replyStatus(tabOpens(t, "http", "/")) == 303);
+}
+
+TEST_CASE("the dock's own address is never sent on, and a front page app of its own is served")
+{
+   using Http = SystemService::HttpServer;
+   DefaultTestChain t;
+   dockDeclares(t);
+   auto own = tabOpens(t, "home", "/@http/");
+   CHECK_FALSE(sentOn(own));
+   CHECK_FALSE(variesByDest(own));
+
+   auto first = tabOpens(t, "http", "/x?y=1");
+   REQUIRE(replyStatus(first) == 303);
+   auto where = sentTo(first);
+   auto slash = where.find('/');
+   REQUIRE(slash != std::string::npos);
+   auto second = t.http(HttpRequest{.host    = where.substr(0, slash),
+                                    .method  = "GET",
+                                    .target  = where.substr(slash),
+                                    .headers = {tabDocument, navigate, typedAddress}});
+   CHECK_FALSE(sentOn(second));
+
+   REQUIRE(t.from(Http::service).to<Http>().setFrontPage(Http::service).succeeded());
+   auto chosen = tabOpens(t, "http", "/");
+   CHECK(replyStatus(chosen) == 200);
+   CHECK_FALSE(sentOn(chosen));
+   CHECK(variesByDest(chosen));
+   CHECK_FALSE(sentOn(tabOpens(t, "home", "/x")));
+   auto other = tabOpens(t, "transact", "/x");
+   CHECK(replyStatus(other) == 303);
+   CHECK(sentTo(other) == "home.psibase.io/@transact/x");
+}
+
+TEST_CASE("the supervisor's own address is not sent on")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   REQUIRE_FALSE(AccountNumber{"supervisor"}.isHashed());
+   auto reply = tabOpens(t, "supervisor", "/sign-in.html?app=http&path=%2F");
+   CHECK_FALSE(sentOn(reply));
+   CHECK_FALSE(variesByDest(reply));
+}
+
+TEST_CASE("the vault's own address is not sent on")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   REQUIRE_FALSE(AccountNumber{"vault"}.isHashed());
+   auto reply = tabOpens(t, "vault", "/enter.html");
+   CHECK_FALSE(sentOn(reply));
+   CHECK_FALSE(variesByDest(reply));
+}
+
+TEST_CASE("a host whose label begins with x- is not sent on")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   REQUIRE_FALSE(AccountNumber{"x-a"}.isHashed());
+   auto reply = tabOpens(t, "x-a", "/");
+   CHECK_FALSE(sentOn(reply));
+   CHECK_FALSE(variesByDest(reply));
+}
+
+TEST_CASE("the platform's routes under /common/ are not sent on")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   for (auto target : {"/common/rootdomain", "/common/enter?path=%2F"})
+   {
+      INFO(target);
+      auto reply = tabOpens(t, "http", target);
+      CHECK_FALSE(sentOn(reply));
+      CHECK_FALSE(variesByDest(reply));
+   }
+   CHECK(replyStatus(tabOpens(t, "http", "/")) == 303);
+}
+
+TEST_CASE("an address under /proxy/ is refused to a tab and is never sent on")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   auto tab = tabOpens(t, "http", "/proxy/transact/stats");
+   CHECK(replyStatus(tab) == 403);
+   CHECK(replyHeader(tab, "Location").empty());
+
+   auto script = t.http(asked("http", "GET", "/proxy/transact/stats",
+                              {{"Sec-Fetch-Dest", "empty"},
+                               {"Sec-Fetch-Mode", "cors"},
+                               {"Sec-Fetch-Site", "same-origin"}}));
+   CHECK_FALSE(sentOn(script));
+   CHECK_FALSE(variesByDest(script));
+}
+
+TEST_CASE("an app that declared a page at its own address is served there")
+{
+   using Http = SystemService::HttpServer;
+   DefaultTestChain t;
+   dockDeclares(t);
+   const auto other = t.addAccount("otherapp");
+   REQUIRE(replyStatus(tabOpens(t, "http", "/")) == 303);
+
+   REQUIRE(t.from(other).to<Http>().setOwnAddress(true).succeeded());
+   CHECK(replyStatus(tabOpens(t, "http", "/")) == 303);
+
+   REQUIRE(t.from(Http::service).to<Http>().setOwnAddress(true).succeeded());
+   auto served = tabOpens(t, "http", "/");
+   CHECK(replyStatus(served) == 200);
+   CHECK(served.contentType == "text/html");
+   CHECK_FALSE(sentOn(served));
+   CHECK(variesByDest(served));
+
+   REQUIRE(t.from(Http::service).to<Http>().setOwnAddress(false).succeeded());
+   CHECK(replyStatus(tabOpens(t, "http", "/")) == 303);
+}
+
+TEST_CASE("a frame's document and a plain fetch are served, and say what the answer depends on")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   auto isPage = [](const HttpReply& reply)
+   {
+      return replyStatus(reply) == 200 && reply.contentType == "text/html" &&
+             std::string_view{reply.body.data(), reply.body.size()}.find("SimpleUI.mjs") !=
+                 std::string_view::npos;
+   };
+
+   auto frame = t.http(asked("http", "GET", "/",
+                             {sameSite,
+                              navigate,
+                              {"Sec-Fetch-Dest", "iframe"},
+                              {"Referer", origin("home") + "/"}}));
+   CHECK(isPage(frame));
+   CHECK_FALSE(sentOn(frame));
+   CHECK(variesByDest(frame));
+
+   auto fetched = t.http(asked("http", "GET", "/", {}));
+   CHECK(isPage(fetched));
+   CHECK_FALSE(sentOn(fetched));
+   CHECK(variesByDest(fetched));
+
+   auto script = t.http(asked("http", "GET", "/",
+                              {{"Sec-Fetch-Dest", "empty"},
+                               {"Sec-Fetch-Mode", "cors"},
+                               {"Sec-Fetch-Site", "same-origin"}}));
+   CHECK(isPage(script));
+   CHECK(variesByDest(script));
+
+   auto missing = t.http(asked("http", "GET", "/no-such-page", {}));
+   CHECK(replyStatus(missing) == 404);
+   CHECK(variesByDest(missing));
+}
+
+TEST_CASE("where visitors must sign in, a tab is still sent into the dock")
+{
+   DefaultTestChain t;
+   dockDeclares(t);
+   const std::string on = R"({"required":true})";
+   REQUIRE(replyStatus(t.http(HttpRequest{.host        = "x-http.psibase.io",
+                                          .method      = "PUT",
+                                          .target      = "/identity_gate",
+                                          .contentType = "application/json",
+                                          .body = std::vector<char>(on.begin(), on.end())})) ==
+           200);
+
+   auto fetched = t.http(asked("http", "GET", "/", {}));
+   REQUIRE(replyStatus(fetched) == 401);
+   CHECK(variesByDest(fetched));
+
+   auto tab = tabOpens(t, "http", "/");
+   CHECK(replyStatus(tab) == 303);
+   CHECK(sentTo(tab) == "home.psibase.io/@http/");
 }

@@ -223,9 +223,11 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
         r_ipfs::site::DEFAULT_CSP,
         "the default policy of a site in ipfs is no longer the one in sites"
     );
-    assert_eq!(
-        header(&get(&chain, "alice", "/"), "Content-Security-Policy"),
-        default.replace("{{root}}", HOST)
+    let sent = header(&get(&chain, "alice", "/"), "Content-Security-Policy");
+    assert_eq!(sent, default.replace("{{root}}", HOST));
+    assert!(
+        sent.contains(";frame-ancestors 'self' home.psibase.io;") && !sent.contains("{{"),
+        "{sent}"
     );
     // ... with the port the browser used, as sites writes it.
     let ported = ask(
@@ -1334,11 +1336,14 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
         (200, "br", &stored[..]),
         "as stored, to a client that takes Brotli"
     );
-    for method in ["GET", "HEAD"] {
+    for (method, vary) in [
+        ("GET", "Accept-Encoding, Sec-Fetch-Dest"),
+        ("HEAD", "Accept-Encoding"),
+    ] {
         let reply = ask(&chain, "alice", method, "/large.js", &[]);
         assert_eq!(
             (reply.status, header(&reply, "Vary").as_str()),
-            (406, "Accept-Encoding"),
+            (406, vary),
             "{method}, not decoded: {}",
             body(&reply)
         );
@@ -1361,7 +1366,7 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
             header(&reply, "Vary").as_str(),
             header(&reply, "Cache-Control").as_str()
         ),
-        (406, "Accept-Encoding", "no-store"),
+        (406, "Accept-Encoding, Sec-Fetch-Dest", "no-store"),
         "{}",
         body(&reply)
     );
@@ -1646,7 +1651,7 @@ fn the_shared_library_is_served_on_every_host_from_common_apis_folder_and_from_n
             header(&reply, "Vary").as_str(),
             header(&reply, "ETag").as_str()
         ),
-        ("Accept, Accept-Encoding", "")
+        ("Accept, Accept-Encoding, Sec-Fetch-Dest", "")
     );
     // An account that does not exist gets it too.
     assert_eq!(

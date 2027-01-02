@@ -288,7 +288,7 @@ fn by_name_a_compressed_file_is_sent_as_brotli_or_refused_and_by_id_it_is_its_st
                 header(&reply, "Content-Encoding").as_str(),
                 header(&reply, "Vary").as_str()
             ),
-            ("br", "Accept-Encoding"),
+            ("br", "Accept-Encoding, Sec-Fetch-Dest"),
             "{target}"
         );
         assert_eq!(
@@ -333,7 +333,7 @@ fn by_name_a_compressed_file_is_sent_as_brotli_or_refused_and_by_id_it_is_its_st
             ),
             (
                 "text/plain; charset=utf-8",
-                "Accept-Encoding",
+                "Accept-Encoding, Sec-Fetch-Dest",
                 format!("\"{big_id}\"")
             ),
             "{target}"
@@ -394,7 +394,7 @@ fn by_name_a_compressed_file_is_sent_as_brotli_or_refused_and_by_id_it_is_its_st
                     header(&reply, "Content-Encoding").as_str(),
                     header(&reply, SEND_ROWS_HEADER).as_str()
                 ),
-                ("Accept-Encoding", "", "")
+                ("Accept-Encoding, Sec-Fetch-Dest", "", "")
             );
         }
     }
@@ -418,7 +418,7 @@ fn by_name_a_compressed_file_is_sent_as_brotli_or_refused_and_by_id_it_is_its_st
             header(&reply, "Content-Encoding").as_str(),
             header(&reply, "Vary").as_str()
         ),
-        (200, "image/png", "", "")
+        (200, "image/png", "", "Sec-Fetch-Dest")
     );
     assert_eq!(header(&reply, "ETag"), format!("\"{plain}\""));
 
@@ -432,7 +432,7 @@ fn by_name_a_compressed_file_is_sent_as_brotli_or_refused_and_by_id_it_is_its_st
                 header(&reply, "Content-Encoding").as_str(),
                 header(&reply, "Vary").as_str()
             ),
-            (200, "application/octet-stream", "", "")
+            (200, "application/octet-stream", "", "Sec-Fetch-Dest")
         );
         assert!(reply.body[..] == small_stored[..] && core::handle_of(&reply.body[..]) == small_id);
         let reply = ask(&chain, "ipfs", "GET", &format!("/ipfs/{big_id}"), headers);
@@ -564,7 +564,11 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
                 header(&reply, "Vary").as_str(),
                 header(&reply, "ETag")
             ),
-            ("br", "Accept-Encoding", format!("\"{cid}\"")),
+            (
+                "br",
+                "Accept-Encoding, Sec-Fetch-Dest",
+                format!("\"{cid}\"")
+            ),
             "{target}"
         );
         assert_eq!(header(&reply, "Psibase-Site-Version"), version, "{target}");
@@ -623,7 +627,7 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
         ),
         (
             "application/wasm",
-            "Accept-Encoding",
+            "Accept-Encoding, Sec-Fetch-Dest",
             format!("\"{cid}\""),
             version.clone()
         )
@@ -644,7 +648,7 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
                 header(&reply, "Vary").as_str(),
                 header(&reply, "Psibase-Site-Version")
             ),
-            (406, "Accept-Encoding", version.clone()),
+            (406, "Accept-Encoding, Sec-Fetch-Dest", version.clone()),
             "{target}"
         );
         assert!(

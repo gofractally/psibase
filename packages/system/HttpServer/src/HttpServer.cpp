@@ -655,6 +655,14 @@ namespace SystemService
              .has_value();
       }
 
+      bool declaredOwnAddress(AccountNumber app)
+      {
+         return HttpServer::Tables(HttpServer::service, KvMode::read)
+             .open<OwnAddressTable>()
+             .get(app)
+             .has_value();
+      }
+
       // Whether this request to `app`'s host is answered for someone who is
       // not signed in to an account. The one place that decides it.
       //
@@ -691,6 +699,80 @@ namespace SystemService
       // of another app's host may make it: read from the request's headers
       // by functions x-http goes by too (HttpServerRequest.hpp).
       using http_detail::isNavigation;
+
+      AccountNumber frontPageApp()
+      {
+         auto front =
+             HttpServer::Tables(HttpServer::service, KvMode::read).open<FrontPageTable>().get({});
+         return front ? front->app : HttpServer::frontPageDefault;
+      }
+
+      constexpr auto dockService = AccountNumber{http_detail::dockHost};
+
+      // Mirrored by `keepsOwnAddress` of packages/user/Home/ui/src/desk.ts: keep the two in step.
+      bool keepsOwnAddress(AccountNumber app, std::string_view label)
+      {
+         return app == dockService || app == supervisorService || app == vaultService ||
+                label.starts_with("x-");
+      }
+
+      bool answerVariesByDestination(AccountNumber      app,
+                                     std::string_view   root,
+                                     const HttpRequest& req)
+      {
+         std::string_view target{req.target};
+         if (req.method != "GET" || target.starts_with(HttpServer::commonApiPrefix) ||
+             target.starts_with("/proxy/"))
+            return false;
+         std::string_view label{req.host};
+         label.remove_suffix(root.size() + 1);
+         return !keepsOwnAddress(app, label);
+      }
+
+      bool isTabDocument(const HttpRequest& req)
+      {
+         auto dest = req.getHeader("sec-fetch-dest");
+         return dest && *dest == "document";
+      }
+
+      bool isLocalTarget(std::string_view target)
+      {
+         return !target.empty() && target.size() <= 2048 && target[0] == '/' &&
+                !target.starts_with("//") && target.find('\\') == std::string_view::npos &&
+                std::ranges::none_of(target,
+                                     [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+      }
+
+      bool hostPortIsNumber(const HttpRequest& req)
+      {
+         auto port = hostHeaderPortSuffix(req);
+         return port.empty() ||
+                (port.size() > 1 && port.size() <= 6 &&
+                 std::ranges::all_of(port.substr(1),
+                                     [](unsigned char c) { return c >= '0' && c <= '9'; }));
+      }
+
+      bool opensInDock(AccountNumber app, const HttpRequest& req)
+      {
+         return isTabDocument(req) && isLocalTarget(req.target) && hostPortIsNumber(req) &&
+                declaredOwnAddress(dockService) && !declaredOwnAddress(app) &&
+                app != frontPageApp();
+      }
+
+      void variesByDestination(std::vector<HttpHeader>& headers)
+      {
+         bool found = false;
+         for (auto& header : headers)
+         {
+            if (!header.matches("Vary"))
+               continue;
+            found = true;
+            if (header.value != "*")
+               header.value += ", Sec-Fetch-Dest";
+         }
+         if (!found)
+            headers.push_back({"Vary", "Sec-Fetch-Dest"});
+      }
 
       std::string percentEncode(std::string_view in)
       {
@@ -1269,9 +1351,7 @@ namespace SystemService
       if (!service_opt)
       {
          // To the app the network chose for its bare name (setFrontPage)
-         auto front =
-             Tables(HttpServer::service, KvMode::read).open<FrontPageTable>().get({});
-         redirect(front ? front->app : frontPageDefault);
+         redirect(frontPageApp());
          return;
       }
 
@@ -1336,6 +1416,30 @@ namespace SystemService
                    R"({"error":"/proxy/ answers data to a page's script, and pictures: not a page, a frame, a script, a style or a worker"})");
             return;
          }
+      }
+
+      const bool variesByDest = answerVariesByDestination(*service_opt, root, req);
+      auto       answer       = [&](AccountNumber           replier,
+                                    HttpReply&&             reply,
+                                    Via                     route = Via::direct,
+                                    std::vector<HttpHeader> own   = {})
+      {
+         if (variesByDest)
+            variesByDestination(reply.headers);
+         sendReplyImpl(replier, sock, std::move(reply), route, std::move(own));
+      };
+      if (variesByDest && opensInDock(*service_opt, req))
+      {
+         auto loc = getSiblingUrl(req, std::optional{sock}, dockService, false);
+         loc.pop_back();
+         loc += "/@" + registeredName(*service_opt) + req.target;
+         auto hdrs = allowCors();
+         hdrs.push_back({"Location", loc});
+         hdrs.push_back({"Cache-Control", "no-store"});
+         answer(HttpServer::service, {.status      = HttpStatus::seeOther,
+                                      .contentType = "text/html",
+                                      .headers     = std::move(hdrs)});
+         return;
       }
 
       // No app code runs for a request that nobody can be billed for. And an
@@ -1409,11 +1513,7 @@ namespace SystemService
                // ... and only for a target the page will take as the way
                // back (as CommonApi's isLocalPath): any other goes to the
                // sign-in page as before, not to a refusal.
-               std::string_view target{req.target};
-               if (target.empty() || target.size() > 2048 || target[0] != '/' ||
-                   target.starts_with("//") || target.find('\\') != std::string_view::npos ||
-                   std::ranges::any_of(target,
-                                       [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
+               if (!isLocalTarget(req.target))
                   return false;
                HttpRequest ask;
                ask.host   = vaultService.str() + "." + root;
@@ -1462,21 +1562,19 @@ namespace SystemService
             auto hdrs = allowCors();
             hdrs.push_back({"Location", loc});
             hdrs.push_back({"Cache-Control", "no-store"});
-            sendReplyImpl(HttpServer::service, sock,
-                          {.status      = HttpStatus::found,
-                           .contentType = "text/html",
-                           .headers     = withAnonCookie(std::move(hdrs))});
+            answer(HttpServer::service, {.status      = HttpStatus::found,
+                                         .contentType = "text/html",
+                                         .headers     = withAnonCookie(std::move(hdrs))});
          }
          else
          {
             std::string_view msg  = R"({"error":"sign-in required"})";
             auto             hdrs = allowCors();
             hdrs.push_back({"Cache-Control", "no-store"});
-            sendReplyImpl(HttpServer::service, sock,
-                          {.status      = HttpStatus::unauthorized,
-                           .contentType = "application/json",
-                           .body        = std::vector(msg.begin(), msg.end()),
-                           .headers     = std::move(hdrs)});
+            answer(HttpServer::service, {.status      = HttpStatus::unauthorized,
+                                         .contentType = "application/json",
+                                         .body        = std::vector(msg.begin(), msg.end()),
+                                         .headers     = std::move(hdrs)});
          }
          return;
       }
@@ -1693,7 +1791,7 @@ namespace SystemService
                if (dest && *dest == "document" && user && *user == "?1" && ourPage)
                   own.push_back({"Server-Timing", std::string{switchByVisitor}});
             }
-            sendReplyImpl(server, sock, std::move(*result), via(), std::move(own));
+            answer(server, std::move(*result), via(), std::move(own));
          }
          else if (req.method == "OPTIONS")
          {
@@ -1705,12 +1803,12 @@ namespace SystemService
          else if (auto page = notFoundPage(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service),
                                            recurse().to<SystemService::Sites>(SystemService::Sites::service), service, req))
          {
-            sendReplyImpl(server, sock, std::move(*page), via());
+            answer(server, std::move(*page), via());
          }
          else
          {
             std::string msg = "The resource '" + req.target + "' was not found";
-            sendReplyImpl(server, sock, plainRefusal(HttpStatus::notFound, msg), via());
+            answer(server, plainRefusal(HttpStatus::notFound, msg), via());
          }
       }
    }  // serve()
@@ -1851,7 +1949,8 @@ namespace SystemService
 
       std::string url = scheme + siblingUrlHost;
 
-      url.append(hostHeaderPortSuffix(req));
+      if (hostPortIsNumber(req))
+         url.append(hostHeaderPortSuffix(req));
 
       url += (keepTarget ? req.target : "/");
 
@@ -1897,6 +1996,22 @@ namespace SystemService
       check(getSender() == getReceiver(), "Only the http service sets the network's front page");
       check(!app.subaccount() && app != AccountNumber{}, "Not an app with a domain name");
       Tables{getReceiver()}.open<FrontPageTable>().put(FrontPageRow{.app = app});
+   }
+
+   void HttpServer::setOwnAddress(bool ownAddress)
+   {
+      auto sender = getSender();
+      check(!sender.subaccount(), "Subaccounts do not have domain names");
+      auto table = Tables{getReceiver()}.open<OwnAddressTable>();
+      if (ownAddress)
+         table.put(OwnAddressRow{.account = sender});
+      else
+         table.erase(sender);
+   }
+
+   bool HttpServer::hasOwnAddress(AccountNumber app)
+   {
+      return declaredOwnAddress(app);
    }
 
    void HttpServer::clearRedirect()

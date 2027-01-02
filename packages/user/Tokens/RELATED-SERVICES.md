@@ -58,7 +58,7 @@ A token's icon is a file in the content store (the Files app, service `ipfs`). `
 
 ## The terms service
 
-`terms` (`terms-service/`) is a service of this package whose whole code is one call of the terms library (`terms/`, `tokens-terms`). An issuer that is a plain account names it as the server of its host (`http-server.registerServer("terms")`), and its host then answers the terms pages of its tokens. An issuer whose account runs a service calls the library from its own `serveSys`. `TERMS-PAGE.md` has the convention.
+`terms` (`terms-service/`) is a service of this package whose whole code is one call of the terms library (`terms/`, `tokens-terms`). An issuer that is a plain account names it as the server of its host (`http-server.registerServer("terms")`), and its host then answers the terms pages of its tokens. An issuer whose account runs a service calls the library from its own `serveSys`. Either issuer says that its host has a page at its own address (`http-server.setOwnAddress(true)`): the terms page is framed by nobody, and a browser tab at any other app's address is sent into the dock. `TERMS-PAGE.md` has the convention.
 
 ## nft
 
