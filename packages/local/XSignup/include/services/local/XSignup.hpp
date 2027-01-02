@@ -617,7 +617,8 @@ namespace LocalService
    ///   `text/plain`, the first of these that holds: 503 while no invite
    ///   service is named (told whatever the Origin, which is not looked
    ///   at before, and with no CORS header); 403 for any other Origin or
-   ///   none; 405 for a method that is not POST; 413 for a body over
+   ///   none; 405 for a method that is not POST (this one as `text/html`
+   ///   and with no CORS header); 413 for a body over
    ///   1024 bytes; 400 for a body that is not the record, a hand-off
    ///   that is not 32 bytes, or a key that does not begin 0x04; 503
    ///   while the host is closed or lacks something for signing; 404 a

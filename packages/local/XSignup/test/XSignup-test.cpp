@@ -1355,8 +1355,13 @@ TEST_CASE("x-signup: a host that signs invitations is closed, and says why, whil
               "invitations for.");
    closedWith(HostSettings{.perIdentity = std::nullopt},
               "Sign-up by invitation is closed: this host's limits on invitations are not set.");
-   closedWith(HostSettings{.inAll = std::nullopt},
-              "Sign-up by invitation is closed: this host's limits on invitations are not set.");
+   const std::string noLimits =
+       "Sign-up by invitation is closed: this host's limits on invitations are not set.";
+   closedWith(HostSettings{.inAll = std::nullopt}, noLimits);
+   f.t.lockVault();
+   CHECK(opening().why == noLimits);
+   beginsNone(noLimits);
+   f.t.unlockVault();
 
    f.configure(HostSettings{.open = false}.members());
    {

@@ -1780,8 +1780,6 @@ namespace
       auto config = readConfig();
       if (!chainIsBooted() || !config.open)
          return ownError(HttpStatus::forbidden, closedText);
-      if (!NodeVault::unlocked())
-         return ownError(HttpStatus::serviceUnavailable, lockedText);
       std::string why;
       auto        issuing = issuingNow(config, why);
       if (!issuing)
