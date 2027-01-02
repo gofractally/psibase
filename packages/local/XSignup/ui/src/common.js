@@ -1,4 +1,4 @@
-// What both pages share. The pages ask only this host.
+// What the first page uses (how.js). The page asks only this host.
 export const $ = (id) => document.getElementById(id);
 
 /** The network's host, with its port: this host without its first label. */
@@ -12,8 +12,6 @@ const APP = /^(?=.{1,24}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const appName = (value) => (typeof value === "string" && APP.test(value) && value !== "vault" && value !== "supervisor" ? value : undefined);
 /** A page within a host, or "/". */
 export const localPath = (value) => (typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") ? value : "/");
-
-export const TICKET = /^[A-Za-z0-9_-]{16,128}$/;
 
 const PLAIN = "Something went wrong. Try again.";
 
@@ -121,6 +119,8 @@ export const noAccountsWords = (network) => ({
     lede: closedWords(network),
 });
 
+export const whyClosedWords = (status) => (typeof status?.why === "string" && status.why.trim() && status.why.length <= 300 ? status.why.trim() : undefined);
+
 /** The line under the heading: whose sign-up service this is, by the node's host. */
 export const hostLine = (host) => `The sign-up service of ${host}`;
 
@@ -132,9 +132,13 @@ export const providerErrorWords = (code) =>
         refused: "The sign-in provider refused this request. The operator's provider settings may be wrong.",
         "has-account": 'That sign-in has an account already. Log in with its username. If its passkey is gone, enter the username and choose "Recover it".',
         "other-browser": "This sign-up was started in another browser; start again here.",
+        used: "This sign-up link was used already; start again here.",
+        closed: "This host is not giving invitations right now.",
+        "limit-identity": "You have been given as many invitations as one sign-in gets for now. Come back later.",
+        "limit-all": "This host has given out all the invitations it gives for now. Come back later.",
     })[typeof code === "string" && PROVIDER_CODES.includes(code) ? code : ""] ?? "That sign-in did not complete. Try again.";
 
-const PROVIDER_CODES = ["cancelled", "timeout", "refused", "has-account", "other-browser"];
+const PROVIDER_CODES = ["cancelled", "timeout", "refused", "has-account", "other-browser", "used", "closed", "limit-identity", "limit-all"];
 
 /**
  * Why a sign-up could not be begun, by the status of the answer; the service's own words where it has no plain ones.
@@ -145,19 +149,3 @@ export const beginErrorWords = (status, said, network) =>
         403: closedWords(network),
         404: "That way of signing up is no longer offered here. Reload this page to see the ways that are.",
     })[[403, 404].includes(status) ? status : 0] ?? (typeof said === "string" && said ? said : "Something went wrong. Try again.");
-
-const INVITE_CODES = ["ticket-unknown", "ticket-expired", "other-browser", "not-verified", "has-account", "closed", "limit-day", "limit-total", "limit-identity", "not-confirmed"];
-
-/**
- * Why the invitation was not made. The service says it in words a page can
- * show (`{"error": words, "code"}`), and they are shown as they are for the
- * codes this page knows: a limit the operator set, an identity that has its
- * account, a network that did not confirm in time. Anything else: a plain line.
- */
-export const inviteErrorWords = (code, said, network) => {
-    if (code === "other-browser") return providerErrorWords("other-browser");
-    if (code === "ticket-unknown" || code === "ticket-expired") return "This sign-up ran out of time. Start again.";
-    if (typeof code === "string" && INVITE_CODES.includes(code) && typeof said === "string" && said) return said;
-    if (code === undefined && typeof said === "string" && /^Could not reach/.test(said)) return said;
-    return `${network} could not make your invitation. Try again.`;
-};
