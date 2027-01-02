@@ -46,7 +46,7 @@ namespace SystemService
       /// [Accounts::useTxSeq] changes it. The row has this field from the
       /// account's creation, so storing a sequence rewrites the row at the
       /// size it has.
-      std::uint32_t txSequence = 0;
+      std::uint64_t txSequence = 0;
       /// A name, packed (`psibase::packAccountName`). Of a primary account:
       /// the name it was registered with, also where its number encodes
       /// the name itself. Of a sub-account: its own name, the label its
@@ -123,7 +123,7 @@ namespace SystemService
    /// above its account's last (gofractally/psibase#2512)
    inline std::string txSequenceUsed(psibase::AccountNumber account,
                                      std::uint64_t          sequence,
-                                     std::uint32_t          last)
+                                     std::uint64_t          last)
    {
       return "transaction sequence " + std::to_string(sequence) + " is not above the last of " +
              account.str() + ", " + std::to_string(last) +
@@ -255,7 +255,7 @@ namespace SystemService
       /// Transact's rule, not checked here.
       ///
       /// Only the Transact service may call this.
-      psibase::AccountNumber useTxSeq(psibase::AccountNumber account, std::uint32_t sequence);
+      psibase::AccountNumber useTxSeq(psibase::AccountNumber account, std::uint64_t sequence);
 
       /// Return value indicates whether the account `name` exists
       bool exists(psibase::AccountNumber name);
