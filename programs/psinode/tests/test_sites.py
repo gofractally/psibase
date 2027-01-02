@@ -102,7 +102,7 @@ class TestSites(unittest.TestCase):
             reply.raise_for_status()
             self.assertEqual(reply.headers['Cache-Control'], 'no-cache')
             quoted = reply.headers['ETag']
-            self.assertEqual(reply.headers['Vary'], 'Accept-Encoding')
+            self.assertEqual(reply.headers['Vary'], 'Accept-Encoding, Sec-Fetch-Dest')
         # An entity tag is quoted; the version it names is what is inside
         self.assertRegex(quoted, r'^"[0-9A-Fa-f]{16}"$')
         etag = quoted[1:-1]
@@ -316,6 +316,7 @@ class TestSites(unittest.TestCase):
         with tempfile.TemporaryDirectory() as dir:
             make_package_repository(dir, [apps])
             a.install(['Apps'], sources=[dir])
+        a.push_action('foo', 'http', 'setOwnAddress', {'ownAddress': True})
         a.wait(new_block())
         origin = lambda service: 'https://%s.%s' % (service, a.hostname)
         transact = Transact(a)
@@ -482,6 +483,7 @@ class TestSites(unittest.TestCase):
         with tempfile.TemporaryDirectory() as dir:
             make_package_repository(dir, [apps])
             a.install(['Apps'], sources=[dir])
+        a.push_action('foo', 'http', 'setOwnAddress', {'ownAddress': True})
         a.wait(new_block())
         # (The test's own waiting for a block asks a query without a session,
         # so the gate is open while the chain is being set up.)
@@ -1663,7 +1665,7 @@ class TestSites(unittest.TestCase):
 
     def assertDefaultPage(self, response, page):
         self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.headers.get('Vary'), 'Accept, Accept-Encoding')
+        self.assertEqual(response.headers.get('Vary'), 'Accept, Accept-Encoding, Sec-Fetch-Dest')
         self.assertNotIn('ETag', response.headers)
         self.assertEqual(response.headers.get('Content-Encoding'), 'br')
         self.assertEqual(response.raw.read(decode_content=False), page)

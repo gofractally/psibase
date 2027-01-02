@@ -1334,11 +1334,14 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
         (200, "br", &stored[..]),
         "as stored, to a client that takes Brotli"
     );
-    for method in ["GET", "HEAD"] {
+    for (method, vary) in [
+        ("GET", "Accept-Encoding, Sec-Fetch-Dest"),
+        ("HEAD", "Accept-Encoding"),
+    ] {
         let reply = ask(&chain, "alice", method, "/large.js", &[]);
         assert_eq!(
             (reply.status, header(&reply, "Vary").as_str()),
-            (406, "Accept-Encoding"),
+            (406, vary),
             "{method}, not decoded: {}",
             body(&reply)
         );
@@ -1361,7 +1364,7 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
             header(&reply, "Vary").as_str(),
             header(&reply, "Cache-Control").as_str()
         ),
-        (406, "Accept-Encoding", "no-store"),
+        (406, "Accept-Encoding, Sec-Fetch-Dest", "no-store"),
         "{}",
         body(&reply)
     );
@@ -1411,7 +1414,8 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
 
 /// THE ENTERING PAGE, WITH THE VAULT'S PAGES IN FILES (the http service,
 /// `vaultTakesEntries`; the review's finding 1). A signed-out visitor
-/// loading an app's page is sent to the entering page on that app's own
+/// loading the page of an app that offers one at its own address
+/// (`setOwnAddress`) is sent to the entering page on that app's own
 /// host if the vault has one (`/enter.html`), and to the supervisor's
 /// sign-in page if it has none. The http service used to look for it in
 /// `sites` alone: with the vault's site kept in its `site` folder, every
@@ -1428,6 +1432,10 @@ fn a_signed_out_page_load_is_sent_to_the_entering_page_when_the_vaults_pages_are
     // (The package Vault is not in this chain: the account is made here, with no row in `sites`.)
     let _ = chain.new_account(vault);
     publish(&chain, alice, "/site", &[("index.html", b"<p>hi</p>")]);
+    http_server::Wrapper::push_from(&chain, alice)
+        .setOwnAddress(true)
+        .get()?;
+    chain.finish_block();
     // Only a test node's own connection may say so: its vault is unlocked as a test node's is.
     chain.unlock_vault();
     let reply = chain.http(&HttpRequest {
@@ -1646,7 +1654,7 @@ fn the_shared_library_is_served_on_every_host_from_common_apis_folder_and_from_n
             header(&reply, "Vary").as_str(),
             header(&reply, "ETag").as_str()
         ),
-        ("Accept, Accept-Encoding", "")
+        ("Accept, Accept-Encoding, Sec-Fetch-Dest", "")
     );
     // An account that does not exist gets it too.
     assert_eq!(

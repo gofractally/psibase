@@ -32,6 +32,7 @@ class TestProxy(unittest.TestCase):
         apps.service('qux')
         apps.add_file('script/postinstall.json', json.dumps([
             {'sender': 'qux', 'service': 'http', 'method': 'setRedirect', 'data': {'destination': 'foo'}},
+            {'sender': 'foo', 'service': 'http', 'method': 'setOwnAddress', 'data': {'ownAddress': True}},
         ]))
         with tempfile.TemporaryDirectory() as dir:
             make_package_repository(dir, [apps])

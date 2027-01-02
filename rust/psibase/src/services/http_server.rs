@@ -178,17 +178,28 @@ mod service {
     /// Sets the app that the network's bare name (the root host, with no
     /// subdomain) leads to. Until it is set, that is `home`, the dock: the
     /// base system has no other front page. Only this service may set it.
-    /// It moves the bare name and nothing else: every app's own host goes
-    /// on serving that app.
+    /// It moves the bare name, and with it the place a browser tab is sent
+    /// to from an app's own address (`setOwnAddress`): the front page app
+    /// is where such a tab goes, and its own host is never sent on. Every
+    /// app's own host goes on answering for that app.
     #[action]
     fn setFrontPage(app: AccountNumber) {
         unimplemented!()
     }
 
     /// Says whether the sender's subdomain offers a page at its own
-    /// address. By default it does not. An app says it for itself, in a
-    /// row of its own: whether the app is public (`setPublic`) is another
-    /// question. A sub-account, which has no subdomain, is refused.
+    /// address. By default it does not: a browser tab that opens an
+    /// address of the subdomain is sent to the same place inside the
+    /// front page app, `<front page app>.<root>/@<app>/<path>` (303),
+    /// which shows the app's page in a frame. The subdomain of an app
+    /// that says it does is served to a tab as it is to a frame. A client
+    /// that does not say it loads a tab's document
+    /// (`Sec-Fetch-Dest: document`) is served at the app's own address
+    /// either way.
+    ///
+    /// An app says it for itself, in a row of its own: whether the app is
+    /// public (`setPublic`) is another question. A sub-account, which has
+    /// no subdomain, is refused.
     #[action]
     fn setOwnAddress(ownAddress: bool) {
         unimplemented!()
