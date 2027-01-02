@@ -2627,6 +2627,7 @@ const begin = async () => {
         return activateStep(activateNamed(query), back, {
             going: { app: destination.app, path: destination.path },
             note: () => takeActivationNote(window.localStorage, Date.now()),
+            endQuiet: () => window.sessionStorage.removeItem(QUIET_KEY),
             held: async () => {
                 const handle = lastHandle();
                 return handle ? unlockedByHandle(handle) : undefined;

@@ -42,6 +42,12 @@
 //                        outcome, or none, the log-in goes on as one nobody pressed for: nothing is refused and
 //                        nothing is said, and the vault's own page, where the entry goes by it, asks what it asks.
 //
+// THIS TAB'S NOTE OF A QUIET ROUND (./quiet.ts) IS ENDED WHERE THE STEP TAKES THE ROUND UP, on this page's own
+// evidence of it: a note it took that is this round's, or this tab's record of its visit to the vault's page for this
+// round. The log-in at the end of the step asks whether its round is a quiet one, and the tab's note of a round that
+// the dock's page began by itself within the last minute would answer that for this one. NOT ENDED for an address
+// that names a round and finds no note of it, nor for a return that is another's: the tab's note stays as it lies.
+//
 // THE STEP WRITES NO KEY AND NO APP. The outcome that says a vault was made, with the round's app and the new
 // account's two keys, is the enrollment's step's to write (./enroll-round.ts). This step sets words on that outcome
 // or takes them off (../enroll-note.ts `keepWords`: nothing is written where no such outcome is kept for the round),
@@ -90,6 +96,8 @@ export interface ActivateHands {
     going: { app: string; path: string };
     /** The note, taken (../enroll-note.ts `takeActivationNote`). */
     note: () => ActivationNote | undefined;
+    /** Ends this tab's note of a quiet round (./quiet.ts `QUIET_KEY`), as the page does where a quiet round is over. */
+    endQuiet: () => void;
     /** What the vault still holds under the handle this tab has of the passkey's last use; nothing: it holds none (passkey.ts `lastHandle`, `unlockedByHandle`). */
     held: () => Promise<Unlocked | undefined>;
     /** Sends the visitor to the vault's page to use the name's passkey, with the round, the name and the digest kept for the way back: the page is left, and this does not answer. It rejects where the visitor was not sent. */
@@ -172,12 +180,16 @@ export const activateStep = async (named: ActivateNamed | undefined, back: Retur
             back.unlocked?.wipe();
             return hands.home();
         }
+        // (The round is taken up, on this tab's own record of its visit there.)
+        hands.endQuiet();
         // (It brought nothing: the person gave it up, or the passkey could not be used.)
         if (!back.unlocked) return needs();
         unlocked = back.unlocked;
     } else {
         const note = hands.note();
         if (!note || note.word !== round.word || note.name !== round.name || note.path !== hands.going.path || note.digest !== digest) return hands.home();
+        // (The round is taken up, on the note this load took.)
+        hands.endQuiet();
         unlocked = await hands.held();
         if (!unlocked) return ask();
     }

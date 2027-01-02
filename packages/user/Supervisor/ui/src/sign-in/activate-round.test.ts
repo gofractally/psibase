@@ -1,8 +1,9 @@
 // A NEW ACCOUNT'S FIRST TRANSACTION ON THE SIGN-IN PAGE (activate-round.ts): what the page does for an address that
-// names a round and carries what the app asked, with its hands stood in for: the note it takes, what the vault still
-// holds, the visit to the vault's page, the guest session, the passkey's keys, the chain's record, the send, the
-// page's own log-in, the words it sets on the round's outcome or takes off it, the outcome it ends a round with, the
-// outcome kept for the round as its reader hands it on, and the way back to the dock.
+// names a round and carries what the app asked, with its hands stood in for: the note it takes, the end of the tab's
+// note of a quiet round, what the vault still holds, the visit to the vault's page, the guest session, the passkey's
+// keys, the chain's record, the send, the page's own log-in, the words it sets on the round's outcome or takes off
+// it, the outcome it ends a round with, the outcome kept for the round as its reader hands it on, and the way back to
+// the dock.
 import { describe, expect, it, vi } from "vitest";
 
 import { activationDigest } from "../activation-digest";
@@ -60,6 +61,7 @@ const unlocked = (did: string[], from: string): Unlocked => ({ from, wipe: () =>
  * `record`: what the chain holds of the name (nothing given: no record), or the error of a read that failed. `session`,
  * `keys`, `send`: what that hand fails with, where it fails. `enters`: whether the page's log-in enters the person.
  * `outcome`: what the outcome's reader hands the step, whatever word and name it is asked by (`askedFor` has those).
+ * `quietEnded`: each time the tab's note of a quiet round was ended, after which of the things done (`did`).
  */
 const hands = (
     at: { note?: ActivationNote; app?: string; held?: boolean; visit?: boolean; record?: Held | Error; session?: Error; keys?: Error; send?: Error; enters?: boolean; outcome?: KeptOutcome } = {},
@@ -69,6 +71,7 @@ const hands = (
     const kept: KeptByStep[] = [];
     const sent: Activation[] = [];
     const presses: (() => void)[] = [];
+    const quietEnded: string[] = [];
     let note = at.note;
     const own: ActivateHands = {
         going: { app: at.app ?? "home", path: PATH },
@@ -78,6 +81,7 @@ const hands = (
             note = undefined;
             return taken;
         },
+        endQuiet: () => void quietEnded.push(`after ${did.at(-1) ?? "nothing"}`),
         held: async () => {
             did.push("held");
             return at.held ? unlocked(did, "the vault's hold") : undefined;
@@ -130,7 +134,7 @@ const hands = (
         },
         home: () => void did.push("home"),
     };
-    return { own, did, kept, sent, presses, askedFor };
+    return { own, did, kept, sent, presses, askedFor, quietEnded };
 };
 const back = (over: Partial<Returned> = {}): Returned => ({ resume: { kind: "activate", name: "alice", word: WORD, digest: DIGEST }, ...over });
 /** What the step does from the guest session to the chain's record, for a hold of the vault's. */
@@ -351,6 +355,41 @@ describe("the tab is back from the vault's page", () => {
         const h = hands({ app: "shop" });
         await activateStep(ROUND, back({ unlocked: unlocked(h.did, "the return") }), h.own);
         expect([h.did, h.kept]).toEqual([["given up", "home"], []]);
+    });
+});
+
+describe("this tab's note of a quiet round", () => {
+    it.each([
+        ["the vault still holds what the passkey unlocked, and the step goes on to the log-in", { held: true }, "enter alice with the vault's hold"],
+        ["the vault holds it no more, and the visitor was not sent to the vault's page", { visit: false }, "needs alice"],
+    ])("ENDED ON A NOTE TAKEN THAT IS THIS ROUND'S (%s): once, as the note is taken, before the vault is asked for anything", async (_what, at, last) => {
+        const h = hands({ note: NOTE, ...at });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.quietEnded, h.did.at(-1)]).toEqual([["after note"], last]);
+    });
+
+    it.each([
+        ["with what the passkey unlocked there", (did: string[]) => back({ unlocked: unlocked(did, "the return") }), "enter alice with the return"],
+        ["with nothing (the person gave the passkey up)", () => back({ error: new Cancelled() }), "needs alice"],
+    ])("ENDED ON A RETURN FROM THE VAULT'S PAGE THAT IS THIS ROUND'S, %s: once, before anything else is done, and no note is taken", async (_what, returned, last) => {
+        const h = hands({ note: NOTE });
+        await activateStep(ROUND, returned(h.did), h.own);
+        expect([h.quietEnded, h.did.at(-1), h.did.includes("note")]).toEqual([["after nothing"], last, false]);
+    });
+
+    it.each<[string, ActivateNamed | undefined, Returned | undefined, Parameters<typeof hands>[0]]>([
+        ["the address names a round and no note lies there", ROUND, undefined, { held: true }],
+        ["the note that lies there is another round's", ROUND, undefined, { held: true, note: { ...NOTE, word: OTHER } }],
+        ["the note that lies there has the digest of other arguments", ROUND, undefined, { held: true, note: { ...NOTE, digest: activationDigest({ ...ROUND, data: changed(0) }) } }],
+        ["the tab is back with what it asked for there for another round", ROUND, back({ resume: { kind: "activate", name: "alice", word: OTHER, digest: DIGEST } }), {}],
+        ["the tab is back with what it asked for there as a sign-in", ROUND, back({ resume: { kind: "signin", name: "alice" } }), {}],
+        ["the address names another app than the dock, though this round's note lies there", ROUND, undefined, { held: true, note: NOTE, app: "shop" }],
+        ["the address names another app than the dock, and the tab is back as for this round", ROUND, back(), { app: "shop" }],
+        ["the address names no round whole, though a note lies there", undefined, undefined, { held: true, note: NOTE }],
+    ])("NOT ENDED WHERE %s: the tab's note stays as it lies, and the tab goes back", async (_what, named, returned, at) => {
+        const h = hands(at);
+        await activateStep(named, returned, h.own);
+        expect([h.quietEnded, h.did.at(-1)]).toEqual([[], "home"]);
     });
 });
 
