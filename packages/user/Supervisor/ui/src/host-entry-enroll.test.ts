@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { recordRequest } from "../../../Vault/ui/src/auth-record";
-import { type EnrollOutcome, keepOutcome, outcomeOf, takeNote } from "./enroll-note";
+import { type EnrollOutcome, endOutcomeFor, keepOutcome, outcomeOf, takeNote } from "./enroll-note";
 import { enrollStep } from "./sign-in/enroll-round";
 import type { Unlocked } from "./sign-in/passkey";
 
@@ -178,6 +178,7 @@ describe("what the frame asks with its own hands", () => {
         await enrollStep({ word: WORD, name: "alice" }, { resume: { kind: "enroll", name: "alice", word: WORD, app: "shop" }, unlocked }, {
             going: { app: "home", path: "/@shop/new" },
             note: () => undefined,
+            end: (name) => endOutcomeFor(window.localStorage, name),
             make: () => new Promise<never>(() => undefined),
             session: async () => undefined,
             keep: (outcome) => keepOutcome(window.localStorage, outcome),
@@ -186,6 +187,28 @@ describe("what the frame asks with its own hands", () => {
         const said = (await answered({ type: "dock/enrollment", word: WORD, name: "alice" })) as { is: string; owner: unknown; active: unknown };
         expect({ is: said.is, owner: said.owner instanceof Uint8Array && hexOf(said.owner), active: said.active instanceof Uint8Array && hexOf(said.active) }).toEqual({ is: "made", owner: hexOf(OWNER), active: hexOf(ACTIVE) });
         expect(stood.request.mock.calls).toEqual([]);
+    });
+
+    it("A NEW ROUND FOR THE SAME NAME, BEGUN IN ANOTHER TAB, HAS ITS NOTE TAKEN BY THE SIGN-IN PAGE: the outcome that says a vault was made for the name is ended before the visitor is sent on, and the first tab's question is answered from then on as a round that made no vault, WITH NO KEY; the chain and the vault's frame are asked nothing", async () => {
+        const SECOND = "b".repeat(32);
+        keepOutcome(window.localStorage, MADE);
+        await answered({ type: "dock/enroll-begin", word: SECOND, name: "alice", path: "/@shop/new", app: "shop" });
+        const sent: string[] = [];
+        void enrollStep({ word: SECOND, name: "alice" }, undefined, {
+            going: { app: "home", path: "/@shop/new" },
+            note: () => takeNote(window.localStorage, Date.now()),
+            end: (name) => endOutcomeFor(window.localStorage, name),
+            // (The visitor is sent on and the page is left: the visit answers nothing here, and the second round keeps no outcome.)
+            make: (round) => {
+                sent.push(round.name);
+                return new Promise<never>(() => undefined);
+            },
+            session: async () => undefined,
+            keep: (outcome) => keepOutcome(window.localStorage, outcome),
+            home: () => undefined,
+        });
+        await vi.waitFor(() => expect(sent).toEqual(["alice"]));
+        expect([await answered({ type: "dock/enrollment", word: WORD, name: "alice" }), asked, stood.request.mock.calls]).toEqual([{ is: "cancelled", cause: "not-made" }, [], []]);
     });
 
     it("dock/enrollment, a vault was made, and this browser holds no guest session: the record is asked with no token (a node that asks who reads refuses it, which is \"not read\")", async () => {

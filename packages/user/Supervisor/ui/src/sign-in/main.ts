@@ -56,7 +56,7 @@ import {
 } from "./handover-request";
 import { arrivedFrom } from "./arrived-from";
 import { nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt, takeRecorded, takeServed } from "./destination";
-import { keepOutcome, madeKept, takeNote } from "../enroll-note";
+import { endOutcomeFor, keepOutcome, madeKept, takeNote } from "../enroll-note";
 import { enrollNamed, enrollStep } from "./enroll-round";
 import { sessionAccepted } from "./session-probe";
 import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
@@ -2366,6 +2366,8 @@ const begin = async () => {
         return enrollStep(enrollNamed(query), back, {
             going: { app: destination.app, path: destination.path },
             note: () => takeNote(window.localStorage, Date.now()),
+            // (Whatever outcome this origin keeps for the name, before the visitor is sent on.)
+            end: (name) => endOutcomeFor(window.localStorage, name),
             // (The app the note named goes with the tab's own record of the visit, and into no address.)
             make: ({ name, word, app }) => makePasskey(name, { isNew: true, fresh: false }, { kind: "enroll", name, word, app }),
             // (The new passkey's own session, as a sign-up's is made: `guestLogin`. It is the one thing this page

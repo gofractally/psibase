@@ -18,8 +18,10 @@
 //                lies there (`takeNote`); read by the frame when it is asked what became of a round that has no
 //                outcome, and removed by it where the note is still that round's (`noteUntaken`).
 //   the outcome  written by the sign-in page (`keepOutcome`); read by the frame (`outcomeOf`) and, only for whether
-//                one that says a vault was made is kept, by the sign-in page (`madeKept`); removed by the frame
-//                (`endOutcome`).
+//                one that says a vault was made is kept, by the sign-in page (`madeKept`); removed by the frame, as it
+//                says a cancelled one (`endOutcome`), and by the sign-in page, whatever is kept for a NAME, once it
+//                has taken a new round's note for that name and before it sends the visitor to the vault's page
+//                (`endOutcomeFor`).
 // ONE OF EACH IS KEPT: what a later round writes takes the place of an earlier round's, whichever tab began it.
 //
 // A BROWSER KEEPS A FRAMED ORIGIN'S STORAGE IN ONE OF THREE WAYS (signed-mark.ts). What becomes of a round in each:
@@ -184,11 +186,23 @@ export const outcomeOf = (kept: Kept, word: string, name: string): EnrollOutcome
 
 /**
  * THE OUTCOME'S END, by the frame that read it: the outcome of `word` is kept no longer. It goes when it was handed
- * out as cancelled, once. (One that says a vault was made stays until a new round's outcome takes its place:
- * `keepOutcome`.) Another round's outcome is left as it is.
+ * out as cancelled, once. (One that says a vault was made stays until a new round's outcome takes its place,
+ * `keepOutcome`, or a new round for its name begins on the sign-in page, `endOutcomeFor`.) Another round's outcome
+ * is left as it is.
  */
 export const endOutcome = (kept: Kept, word: string): void => {
     if (read(kept, OUTCOME_KEY)?.word === word) drop(kept, OUTCOME_KEY);
+};
+
+/**
+ * THE OUTCOME'S END BY NAME, by the sign-in page that has taken a round's note for `name` and is about to send the
+ * visitor to the vault's page: WHATEVER IS KEPT FOR THAT NAME GOES, whichever round's it is and whatever it says. The
+ * vault's page makes the name's unfinished vault anew, with another passkey and other keys; an outcome that says a
+ * vault was made for the name would go on naming the earlier keys to the tab that began that round, for as long as
+ * this tab keeps no outcome of its own. Another name's outcome is left as it lies.
+ */
+export const endOutcomeFor = (kept: Kept, name: string): void => {
+    if (read(kept, OUTCOME_KEY)?.name === name) drop(kept, OUTCOME_KEY);
 };
 
 /**

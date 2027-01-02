@@ -1,6 +1,7 @@
 // AN ENROLLMENT'S ROUND ON THE SIGN-IN PAGE (enroll-round.ts): what the page does for an address that names a round,
-// with its hands stood in for: the note it takes, the visit to the vault's page, the new passkey's guest session, the
-// outcome it keeps (with the new account's two public keys where a vault was made), and the way back to the dock.
+// with its hands stood in for: the note it takes, the outcome it ends for the name before the visit, the visit to the
+// vault's page, the new passkey's guest session, the outcome it keeps (with the new account's two public keys where a
+// vault was made), and the way back to the dock.
 import { describe, expect, it, vi } from "vitest";
 
 import type { EnrollNote, EnrollOutcome } from "../enroll-note";
@@ -40,6 +41,7 @@ const hands = (at: { note?: EnrollNote; app?: string; sent?: boolean; session?: 
             note = undefined;
             return taken;
         },
+        end: (name) => void did.push(`end ${name}`),
         make: (named) => {
             asked.push(named);
             did.push(`make ${named.name} ${named.word === WORD ? "this round" : "another round"} for ${named.app}`);
@@ -89,14 +91,14 @@ describe("the round an address names", () => {
 });
 
 describe("the tab arrives from the dock", () => {
-    it("THE NOTE IS THIS ROUND'S (its word, its name, its path, and the address names the dock): the visitor is sent to the vault's page for the new name, WITH THE APP THE NOTE NAMED for the tab's record of the visit (not the app the address names, which is the dock), and the page does nothing more", async () => {
+    it("THE NOTE IS THIS ROUND'S (its word, its name, its path, and the address names the dock): WHATEVER OUTCOME IS KEPT FOR THE NAME IS ENDED FIRST, and then the visitor is sent to the vault's page for the new name, WITH THE APP THE NOTE NAMED for the tab's record of the visit (not the app the address names, which is the dock), and the page does nothing more", async () => {
         const h = hands({ note: NOTE });
         void enrollStep(ROUND, undefined, h.own);
-        await vi.waitFor(() => expect(h.did).toEqual(["note", "make alice this round for shop"]));
+        await vi.waitFor(() => expect(h.did).toEqual(["note", "end alice", "make alice this round for shop"]));
         expect(h.kept).toEqual([]);
     });
 
-    it("NO NOTE (an address names a round and makes nothing by itself): nothing is made and nothing is kept; the tab goes back to the dock", async () => {
+    it("NO NOTE (an address names a round and makes nothing by itself): nothing is ended, nothing is made and nothing is kept; the tab goes back to the dock", async () => {
         const h = hands();
         await enrollStep(ROUND, undefined, h.own);
         expect([h.did, h.kept]).toEqual([["note", "home"], []]);
@@ -106,28 +108,28 @@ describe("the tab arrives from the dock", () => {
         ["another round's word", { ...NOTE, word: OTHER }],
         ["another name", { ...NOTE, name: "bob" }],
         ["another path", { ...NOTE, path: "/@shop/other" }],
-    ])("THE NOTE THAT LIES THERE HAS %s: it is taken, nothing is made and nothing is kept; the tab goes back", async (_what, note) => {
+    ])("THE NOTE THAT LIES THERE HAS %s: it is taken, nothing is ended, nothing is made and nothing is kept; the tab goes back", async (_what, note) => {
         const h = hands({ note });
         await enrollStep(ROUND, undefined, h.own);
         expect([h.did, h.kept]).toEqual([["note", "home"], []]);
     });
 
-    it("THE ADDRESS NAMES ANOTHER APP THAN THE DOCK: no round. The note is not taken, nothing is made, and the tab goes where the address says", async () => {
+    it("THE ADDRESS NAMES ANOTHER APP THAN THE DOCK: no round. The note is not taken, nothing is ended, nothing is made, and the tab goes where the address says", async () => {
         const h = hands({ note: NOTE, app: "shop" });
         await enrollStep(ROUND, undefined, h.own);
         expect(h.did).toEqual(["home"]);
     });
 
-    it("THE ADDRESS NAMES NO ROUND WHOLE: the note is not taken, nothing is made, and the tab goes back", async () => {
+    it("THE ADDRESS NAMES NO ROUND WHOLE: the note is not taken, nothing is ended, nothing is made, and the tab goes back", async () => {
         const h = hands({ note: NOTE });
         await enrollStep(undefined, undefined, h.own);
         expect(h.did).toEqual(["home"]);
     });
 
-    it("THE VISITOR WAS NOT SENT TO THE VAULT'S PAGE (its frame here did not begin the visit): kept as a round that made no vault, and the tab goes back", async () => {
+    it("THE VISITOR WAS NOT SENT TO THE VAULT'S PAGE (its frame here did not begin the visit): the outcome kept for the name was ended BEFORE the visit was asked for, and THIS ROUND'S OWN is kept after it, as a round that made no vault; the tab goes back", async () => {
         const h = hands({ note: NOTE, sent: false });
         await enrollStep(ROUND, undefined, h.own);
-        expect([h.did, h.kept]).toEqual([["note", "make alice this round for shop", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);
+        expect([h.did, h.kept]).toEqual([["note", "end alice", "make alice this round for shop", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);
     });
 });
 

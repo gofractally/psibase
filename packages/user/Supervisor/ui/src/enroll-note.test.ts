@@ -3,7 +3,7 @@
 // where a vault was made. Each over a storage of the test's own.
 import { describe, expect, it } from "vitest";
 
-import { type EnrollOutcome, type Kept, endOutcome, isWord, keepOutcome, keyOf, leaveNote, madeKept, noteUntaken, outcomeOf, takeNote } from "./enroll-note";
+import { type EnrollOutcome, type Kept, endOutcome, endOutcomeFor, isWord, keepOutcome, keyOf, leaveNote, madeKept, noteUntaken, outcomeOf, takeNote } from "./enroll-note";
 
 /** Two rounds' words, made up here: 32 characters each. */
 const WORD = "a".repeat(32);
@@ -169,6 +169,24 @@ describe("the outcome (the sign-in page -> the frame under the dock)", () => {
         expect(outcomeOf(kept, WORD, "alice")).toEqual(MADE_READ);
         endOutcome(kept, WORD);
         expect([outcomeOf(kept, WORD, "alice"), rows.size]).toEqual([undefined, 0]);
+    });
+
+    it.each([
+        ["one that says a vault was made, kept under another round's word", { ...MADE, word: OTHER }],
+        ["one that says no vault was made", TAKEN],
+    ] as [string, EnrollOutcome<string>][])("IS ENDED BY ITS NAME (the sign-in page, for a new round of that name), whichever round's it is and whatever it says. %s: it is gone, read by nobody, and no \"a vault was made is kept\"", (_what, outcome) => {
+        const { kept, rows } = storage();
+        keepOutcome(kept, outcome);
+        endOutcomeFor(kept, "alice");
+        expect([rows.size, outcomeOf(kept, outcome.word, "alice"), madeKept(kept)]).toEqual([0, undefined, false]);
+    });
+
+    it("ANOTHER NAME'S OUTCOME IS LEFT AS IT LIES BY AN END BY NAME: it is read as it was kept, with its two keys", () => {
+        const { kept, rows } = storage();
+        keepOutcome(kept, MADE);
+        const lay = rows.get(OUTCOME_KEY);
+        endOutcomeFor(kept, "bob");
+        expect([rows.get(OUTCOME_KEY) === lay, outcomeOf(kept, WORD, "alice")]).toEqual([true, MADE_READ]);
     });
 
     it.each([

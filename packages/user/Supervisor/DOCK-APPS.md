@@ -1096,9 +1096,12 @@ person.
    second tab can begin a round for a name while the first tab's round
    for it is open. The Vault's page then makes that name's unfinished
    vault anew, with another passkey and other keys than the first tab
-   was given. The first tab is answered as before, with its own round's
-   two keys, until a round of the second tab has an outcome; a second
-   tab that does not come back from the Vault's page leaves none.
+   was given. So the first tab's round ends as the second goes on: once
+   the sign-in page has taken the second round's note, it ends whatever
+   outcome is kept for the name, before it sends the visitor to the
+   Vault's page, and the first tab's next question is answered
+   `cancelled`, `not-made`. That is so too where the second round then
+   makes nothing, and the first round's passkey and vault still stand.
 3. A NAVIGATION THE PERSON STOPS. Where `enroll` was taken and the tab
    then does not leave, the dock goes on holding that an `enroll` has
    not left: `enroll` and `enrollment` are refused `busy`, and
