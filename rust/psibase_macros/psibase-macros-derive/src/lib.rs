@@ -412,13 +412,20 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// are another account's, are each a compile error.
 ///
 /// `interface` is the path of the interface's module from the root of
-/// its crate (`crate::..` for a module of this crate). `tables` with a
-/// leading `::` (or `crate::`) is the path of a tables module likewise:
-/// tables in a crate of their own, which say themselves whose they are
-/// (`#[psibase::service_tables(service = "..")]`). `recursive`,
-/// `ui_events` and `query` are options of the implementation. Events,
-/// the annotations of an action and every option that names a generated
-/// item belong to the interface.
+/// its crate (`crate::..` for a module of this crate).
+///
+/// `tables` names the tables module. Beside `interface` it is the path
+/// of that module from the root of its crate where it begins with `::`
+/// or `crate::`, and the name of a module beside this one otherwise. In
+/// both forms the tables module says itself whose tables they are
+/// (`#[psibase::service_tables(service = "..")]`). Without `interface`,
+/// `tables` is the name of a module beside this one, which takes its
+/// account from the service module; a value that begins with `::` or
+/// `crate::` is refused.
+///
+/// `recursive`, `ui_events` and `query` are options of the
+/// implementation. Events, the annotations of an action and every option
+/// that names a generated item belong to the interface.
 #[proc_macro_error]
 #[proc_macro_attribute]
 pub fn service(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -522,9 +529,10 @@ pub fn ui_events(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// # Options
 ///
 /// `service = "nft_interface::SERVICE"` names the account whose tables
-/// these are. It is for a tables module in a crate of its own; tables that
-/// a service module of the same crate names with its `tables` option take
-/// the account from that module.
+/// these are. It is for the tables module that an implementation
+/// (`interface = ".."`) names, in a crate of its own or beside the
+/// implementation; tables that a service module without `interface`
+/// names with its `tables` option take the account from that module.
 ///
 /// `psibase_mod = "crate"` names the psibase crate where it is not
 /// `psibase`.

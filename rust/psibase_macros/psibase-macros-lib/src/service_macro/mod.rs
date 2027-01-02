@@ -89,6 +89,14 @@ fn process_mod(
     if let Some(interface) = &options.interface {
         return implementation::process_implementation(options, psibase_mod, impl_mod, interface);
     }
+    if let Some(tables) = &options.tables {
+        if tables.starts_with("::") || tables.starts_with("crate::") {
+            abort!(
+                impl_mod.ident,
+                "`tables` is a path from the root of a crate only beside `interface`: here it names a module beside this one"
+            );
+        }
+    }
     let service_account = &options.name;
     let constant = proc_macro2::TokenStream::from_str(&options.constant).unwrap();
     let actions = proc_macro2::TokenStream::from_str(&options.actions).unwrap();
