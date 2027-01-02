@@ -6560,7 +6560,7 @@ TEST_CASE("Transact sequenced: a sequence above 32 bits is stored whole, and rea
       return "the last transaction sequence of " + std::string{name} +
              " is above the 32 bits it is answered in";
    };
-   for (std::string_view member : {"txSequence", "authService"})
+   for (std::string_view member : {"txSequence", "authService", "hasCode"})
    {
       const auto alices = asked("alice", member);
       INFO(member << ": " << alices.second);
