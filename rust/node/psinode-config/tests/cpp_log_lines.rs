@@ -207,9 +207,9 @@ fn written<'a>(data: &'a [u8], probe: &'a [u8], output: Option<&'a [u8]>) -> &'a
 #[test]
 // Waits for the node program written in C++ to name a claim's code by its whole hash, and
 // for `capture/log_capture.py` to be run on it again: the stored records hold each block
-// header as that program wrote it, a claim's first member `service` (gofractally/psibase#3275).
+// header as that program wrote it, with no `merkleRoot`, and a claim's first member `service` (gofractally/psibase#3275).
 // Take this mark out in the commit that lands that capture: a pass is red.
-#[should_panic(expected = r#"missing required member \"verifier\" of Claim"#)]
+#[should_panic(expected = r#"missing required member \"merkleRoot\" of BlockHeader"#)]
 fn every_format_gives_the_line_the_cpp_node_wrote() {
     // The attributes some record of some capture has.
     let mut seen: std::collections::BTreeSet<&str> = Default::default();

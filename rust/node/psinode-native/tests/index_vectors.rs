@@ -90,7 +90,7 @@ fn index_bytes_vectors() {
         "# index-config-key <key>",
         "# index-config <maxCannotFailEventsPerTransaction> <maxCannotFailEventsPerBlock> <eventRootService> <value>",
         "#   The row IndexConfigRow of the native database. The first line is the row a chain without one is taken to have.",
-        "# state-checksum <serviceRoot> <nativeRoot> <events1 root> <events2 root> <events3 root> <rows in events1> <in events2> <in events3> <headDelta: id/size, or \"-\"> <bytes>",
+        "# state-checksum <serviceRoot> <nativeRoot> <stateRoot> <events1 root> <events2 root> <events3 root> <rows in events1> <in events2> <in events3> <headDelta: id/size, or \"-\"> <bytes>",
         "#   The packed StateChecksum (what producers sign is sha256 of it after 4 fixed bytes).",
         "#   With no row in the three databases the member eventsRoots is absent.",
         "#   headDelta names the state delta of the block the state is of (doc/consensus/state-deltas.md, section 6a):",
@@ -332,7 +332,7 @@ fn index_bytes_vectors() {
             hex(&root_of(rows)[..])
         ));
     }
-    let (service_root, native_root) = ([0x11u8; 32], [0x22u8; 32]);
+    let (service_root, native_root, state_root) = ([0x11u8; 32], [0x22u8; 32], [0x44u8; 20]);
     let some = root_of(&rows);
     // The same checksums for `doc/consensus/vectors/state-checksum.json`
     let mut checksum_cases: Vec<String> = Vec::new();
@@ -349,13 +349,14 @@ fn index_bytes_vectors() {
             size: 0x0102_0304,
         };
         for head_delta in [None, Some(head_delta)] {
-            let checksum = psibase::StateChecksum::with_events(
+            let mut checksum = psibase::StateChecksum::with_events(
                 service_root.into(),
                 native_root.into(),
                 roots,
                 counts,
             )
             .with_head_delta(head_delta);
+            checksum.stateRoot = state_root;
             assert!(checksum.is_canonical());
             let packed = psio::to_pssz(&checksum);
             // The fixed part: its size, the three roots, then a place of
@@ -397,11 +398,12 @@ fn index_bytes_vectors() {
                     None => "null".to_string(),
                 };
                 checksum_cases.push(format!(
-                    "    {{\n      \"name\": \"eventsRoots {}, headDelta {}\",\n      \"serviceRoot\": \"{}\",\n      \"nativeRoot\": \"{}\",\n      \"eventsRows\": [{}, {}, {}],\n      \"eventsRoots\": {events},\n      \"headDelta\": {delta},\n      \"size\": {},\n      \"packed\": \"{}\",\n      \"signed\": \"{}\"\n    }}",
+                    "    {{\n      \"name\": \"eventsRoots {}, headDelta {}\",\n      \"serviceRoot\": \"{}\",\n      \"nativeRoot\": \"{}\",\n      \"stateRoot\": \"{}\",\n      \"eventsRows\": [{}, {}, {}],\n      \"eventsRoots\": {events},\n      \"headDelta\": {delta},\n      \"size\": {},\n      \"packed\": \"{}\",\n      \"signed\": \"{}\"\n    }}",
                     if counts == [0; 3] { "absent".to_string() } else { format!("there (rows {}, {}, {})", counts[0], counts[1], counts[2]) },
                     if head_delta.is_some() { "there" } else { "absent" },
                     full(&service_root),
                     full(&native_root),
+                    full(&state_root),
                     counts[0],
                     counts[1],
                     counts[2],
@@ -411,9 +413,10 @@ fn index_bytes_vectors() {
                 ));
             }
             lines.push(format!(
-                "state-checksum\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "state-checksum\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 hex(&service_root),
                 hex(&native_root),
+                hex(&state_root),
                 hex(&roots[0][..]),
                 hex(&roots[1][..]),
                 hex(&roots[2][..]),
@@ -445,7 +448,7 @@ fn index_bytes_vectors() {
     {
         let refused = psio::to_pssz(&twice);
         let text = format!(
-            "{{\n  \"definition\": \"doc/consensus/state-deltas.md, section 6a; doc/consensus/header-v2.md, section 10\",\n  \"note\": \"bytes are lower-case hex. packed is the PSSZ of StateChecksum {{serviceRoot, nativeRoot, eventsRoots?, headDelta?}}. signed is what a producer signs: 00 ce a8 43, then sha256 of packed. eventsRows is the number of rows in events1, events2, events3: eventsRoots is absent exactly when all three are 0. The same bytes are the lines state-checksum of rust/node/psinode-native/tests/data/index-bytes-vectors.txt. refused: packed bytes a node does not take (a checksum has one form).\",\n  \"vectors\": [\n{}\n  ],\n  \"refused\": [\n    {{\"name\": \"eventsRoots there with three empty databases\", \"packed\": \"{}\"}}\n  ]\n}}\n",
+            "{{\n  \"definition\": \"doc/consensus/state-deltas.md, section 6a; doc/consensus/header-v2.md, section 10\",\n  \"note\": \"bytes are lower-case hex. packed is the PSSZ of StateChecksum {{serviceRoot, nativeRoot, stateRoot, eventsRoots?, headDelta?}}, stateRoot 20 bytes. signed is what a producer signs: 00 ce a8 43, then sha256 of packed. eventsRows is the number of rows in events1, events2, events3: eventsRoots is absent exactly when all three are 0. The same bytes are the lines state-checksum of rust/node/psinode-native/tests/data/index-bytes-vectors.txt. refused: packed bytes a node does not take (a checksum has one form).\",\n  \"vectors\": [\n{}\n  ],\n  \"refused\": [\n    {{\"name\": \"eventsRoots there with three empty databases\", \"packed\": \"{}\"}}\n  ]\n}}\n",
             checksum_cases.join(",\n"),
             full(&refused)
         );
@@ -479,6 +482,10 @@ fn index_bytes_vectors() {
             assert_eq!(
                 full(&checksum.nativeRoot[..]),
                 case["nativeRoot"].as_str().unwrap()
+            );
+            assert_eq!(
+                full(&checksum.stateRoot),
+                case["stateRoot"].as_str().unwrap()
             );
             assert_eq!(
                 checksum.eventsRoots.is_some(),

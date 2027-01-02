@@ -2398,11 +2398,14 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     while let Some(part) = sender.next().unwrap() {
         sent.entry(part.db as u32).or_default().extend(part.rows);
     }
-    assert_eq!(sent.keys().copied().collect::<Vec<_>>(), [0, 2, 6, 17, 18, 19]);
+    assert_eq!(
+        sent.keys().copied().collect::<Vec<_>>(),
+        [0, 2, 6, 17, 18, 19]
+    );
     for db in [DbId::Events1, DbId::Events2, DbId::Events3] {
         assert_eq!(sent[&(db as u32)], node.rows(db));
     }
-    // A node without index requests sends what it sent before
+    // A node without index requests sends none of the three
     let mut empty = Node::new("checksum-empty", Mode::Threads);
     empty.produce_genesis(Load::Standard);
     let mut sender = SnapshotSender::new(&empty.system_context, empty.revision.clone());
@@ -2410,7 +2413,7 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     while let Some(part) = sender.next().unwrap() {
         dbs.insert(part.db as u32);
     }
-    assert_eq!(dbs.into_iter().collect::<Vec<_>>(), [0, 2]);
+    assert_eq!(dbs.into_iter().collect::<Vec<_>>(), [0, 2, 6]);
 }
 
 #[test]
@@ -3972,7 +3975,7 @@ fn recorded_blocks_vectors() {
     // block on, and no block writes more
     let root = |num: u32| field(&of("header", num)[0], 5);
     assert_ne!(root(2), root(3));
-    assert_eq!([4, 5, 6].map(root), [root(3); 3]);
+    assert_eq!([4, 5, 6].map(root), [3, 3, 3].map(root));
 
     // The file's bytes, on two nodes that never saw the producer
     for mode in [Mode::Threads, Mode::Inline] {
