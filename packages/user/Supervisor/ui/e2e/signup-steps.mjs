@@ -107,8 +107,12 @@ export const equip = async (p, page, hasPrf, from) => {
  * the carrying with its words. ONE SCREEN OF THE VAULT DOES ASK FOR ITS PRESS TWICE, BY DESIGN: "Destroy keys",
  * which says "Press the button again" when the visitor is back from the passkey. No walk is carried through it by
  * this; one that is to be needs that screen allowed here, by what its page says, and not a count for every screen.
+ *
+ * `press`: how the button is pressed, given the button; what it throws is a press that could not be made. `carryOn`
+ * gives none (a click). A step that holds more of a press (person-by-key.mjs: the button drawn inside the window)
+ * gives its own, and keeps this one rule.
  */
-const vaultButton = () => {
+export const vaultButton = (press = (act) => act.click({ timeout: 5000 })) => {
     const screens = new Map();
     /** Each press, in order: `{ at, heading, button }`. */
     const pressed = [];
@@ -160,7 +164,7 @@ const vaultButton = () => {
                         { screen: { ...screen } },
                     );
             }
-            if (!up.pressed && (await act.click({ timeout: 5000 }).then(() => true, () => false))) {
+            if (!up.pressed && (await Promise.resolve().then(() => press(act)).then(() => true, () => false))) {
                 up.pressed = true;
                 up.screen.pressed++;
                 pressed.push({ at: up.screen.at, heading: up.screen.heading, button: up.screen.button });
