@@ -1,5 +1,6 @@
 //! Provable state: the hash rules, the root of the state tree, and proofs
-//! that a key holds a value or that it is absent.
+//! that a key holds a value or that it is absent; and the same for a
+//! block's events and a range of blocks.
 //!
 //! The tree is a binary radix tree over the 160 bits of a path, with no
 //! node of one child. The set of (path, value hash) fixes the root, in
@@ -20,8 +21,12 @@ const PATH: u8 = 0x50;
 const VALUE: u8 = 0x51;
 const LEAF: u8 = 0x52;
 const FORK: u8 = 0x53;
-const EMPTY: u8 = 0x54;
 const TOP: u8 = 0x55;
+const INNER: u8 = 0x56;
+const STATE: u8 = 0x57;
+
+/// A tree with no leaf: the state's, a block's events, or a range.
+pub const EMPTY: Hash = [0; 20];
 
 /// What a path names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,9 +72,18 @@ pub fn fork(bit: u8, left: &Hash, right: &Hash) -> Hash {
     hash(&[&[FORK, bit], left, right])
 }
 
-/// The root of a tree with no leaf.
-pub fn empty() -> Hash {
-    hash(&[&[EMPTY]])
+// A root commits to the number of leaves, and to which tree it is of
+fn counted(tree: u8, count: u64, root: &Hash) -> Hash {
+    if count == 0 {
+        EMPTY
+    } else {
+        hash(&[&[tree], &count.to_le_bytes(), root])
+    }
+}
+
+/// The state root, of the hash at the top of a tree of `count` leaves.
+pub fn state_root(count: u64, top: &Hash) -> Hash {
+    counted(STATE, count, top)
 }
 
 /// What a header carries: the two roots the block before left.
@@ -131,71 +145,45 @@ fn split<'a>(leaves: Sorted<'a>) -> (u8, Sorted<'a>, Sorted<'a>) {
     (bit, left, right)
 }
 
-fn root_of(leaves: Sorted) -> Hash {
+fn top_of(leaves: Sorted) -> Hash {
     match leaves {
-        [] => empty(),
+        [] => EMPTY,
         [(path, value)] => leaf(path, value),
         _ => {
             let (bit, left, right) = split(leaves);
-            fork(bit, &root_of(left), &root_of(right))
+            fork(bit, &top_of(left), &top_of(right))
         }
     }
 }
 
+/// The state root of these leaves.
 pub fn root(leaves: &Leaves) -> Hash {
-    root_of(&leaves.iter().collect::<Vec<_>>())
+    let top = top_of(&leaves.iter().collect::<Vec<_>>());
+    state_root(leaves.len() as u64, &top)
 }
 
-/// The way from a leaf to the root.
+/// What the tree says of one path: the leaf the path's own bits lead to,
+/// and the way from it to the root. If that leaf is another path's, the
+/// path has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Siblings {
+pub struct Proof {
+    /// The leaves of the tree. 0: the rest is zero and empty.
+    pub count: u64,
+    pub path: Hash,
+    pub value: Hash,
     /// The bits of the forks on the way, bit 0 the highest of byte 0.
     pub forks: Hash,
     /// The other child of each, from the leaf up (falling bit).
-    pub hashes: Vec<Hash>,
-}
-
-impl Siblings {
-    // The root the leaf of `path` is under, if the form holds
-    fn root(&self, path: &Hash, value: &Hash) -> Option<Hash> {
-        if *value == REMOVED {
-            return None;
-        }
-        let mut hashes = self.hashes.iter();
-        let mut at = leaf(path, value);
-        for bit in (0..160).rev().filter(|&bit| bit_of(&self.forks, bit)) {
-            let other = hashes.next()?;
-            at = if bit_of(path, bit) {
-                fork(bit, other, &at)
-            } else {
-                fork(bit, &at, other)
-            };
-        }
-        hashes.next().is_none().then_some(at)
-    }
-}
-
-/// What the tree says of one path.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Proof {
-    Present {
-        value: Hash,
-        siblings: Siblings,
-    },
-    /// The leaf the path's own bits lead to is another one's.
-    Absent {
-        path: Hash,
-        value: Hash,
-        siblings: Siblings,
-    },
-    /// The tree has no leaf.
-    Empty,
+    pub siblings: Vec<Hash>,
 }
 
 pub fn prove(leaves: &Leaves, path: &Hash) -> Proof {
     let sorted: Vec<_> = leaves.iter().collect();
     let mut at = &sorted[..];
-    let mut siblings = Siblings::default();
+    let mut proof = Proof {
+        count: leaves.len() as u64,
+        ..Proof::default()
+    };
     while at.len() > 1 {
         let (bit, left, right) = split(at);
         let (next, other) = if bit_of(path, bit) {
@@ -203,45 +191,135 @@ pub fn prove(leaves: &Leaves, path: &Hash) -> Proof {
         } else {
             (left, right)
         };
-        siblings.forks[bit as usize / 8] |= 0x80 >> (bit % 8);
-        siblings.hashes.push(root_of(other));
+        proof.forks[bit as usize / 8] |= 0x80 >> (bit % 8);
+        proof.siblings.push(top_of(other));
         at = next;
     }
-    siblings.hashes.reverse();
-    match at {
-        [] => Proof::Empty,
-        [(found, value)] if *found == path => Proof::Present {
-            value: **value,
-            siblings,
-        },
-        [(found, value), ..] => Proof::Absent {
-            path: **found,
-            value: **value,
-            siblings,
-        },
+    proof.siblings.reverse();
+    if let [(path, value)] = at {
+        (proof.path, proof.value) = (**path, **value);
+    }
+    proof
+}
+
+/// What `proof` shows of `path` under the state root `root`:
+/// `Some(Some(value hash))`, or `Some(None)` that the path has no leaf, or
+/// `None`: it shows nothing.
+pub fn check(root: &Hash, path: &Hash, proof: &Proof) -> Option<Option<Hash>> {
+    if proof.count == 0 {
+        return (*root == EMPTY && *proof == Proof::default()).then_some(None);
+    }
+    if proof.value == REMOVED {
+        return None;
+    }
+    let mut siblings = proof.siblings.iter();
+    let mut at = leaf(&proof.path, &proof.value);
+    for bit in (0..160).rev().filter(|&bit| bit_of(&proof.forks, bit)) {
+        let right = bit_of(&proof.path, bit);
+        // At every fork on the way the path goes the same way as the leaf.
+        // Were the path in the tree, that way would end at its own leaf.
+        if bit_of(path, bit) != right {
+            return None;
+        }
+        let other = siblings.next()?;
+        at = if right {
+            fork(bit, other, &at)
+        } else {
+            fork(bit, &at, other)
+        };
+    }
+    if siblings.next().is_some() || state_root(proof.count, &at) != *root {
+        return None;
+    }
+    Some((proof.path == *path).then_some(proof.value))
+}
+
+/// A tree over leaves in the order they came, left subtrees filled first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Ordered {
+    /// A block's events; a leaf is [`event`].
+    Events = 0x58,
+    /// A range of blocks; a leaf is a block's event root, [`EMPTY`] for a
+    /// block without events.
+    Range = 0x59,
+}
+
+/// The leaf of an event.
+pub fn event(emitter: u64, key: &[u8], value: &[u8]) -> Hash {
+    leaf(&path(Kind::Event, emitter, key), &value_hash(value))
+}
+
+fn inner(left: &Hash, right: &Hash) -> Hash {
+    hash(&[&[INNER], left, right])
+}
+
+// Where a tree of `n` leaves, two or more, parts: the largest power of two
+// below `n`
+fn left_of(n: u64) -> u64 {
+    1 << (n - 1).ilog2()
+}
+
+fn ordered_top(leaves: &[Hash]) -> Hash {
+    match leaves {
+        [] => EMPTY,
+        [leaf] => *leaf,
+        _ => {
+            let (left, right) = leaves.split_at(left_of(leaves.len() as u64) as usize);
+            inner(&ordered_top(left), &ordered_top(right))
+        }
     }
 }
 
-/// What `proof` shows of `path` under `root`: `Some(Some(value hash))`, or
-/// `Some(None)` that the path has no leaf, or `None`: it shows nothing.
-pub fn check(root: &Hash, path: &Hash, proof: &Proof) -> Option<Option<Hash>> {
-    match proof {
-        Proof::Present { value, siblings } => {
-            (siblings.root(path, value)? == *root).then_some(Some(*value))
-        }
-        Proof::Absent {
-            path: found,
-            value,
-            siblings,
-        } => {
-            // At every fork on the way the path goes the same way as the
-            // leaf found. Were the path in the tree, that way would end at
-            // its own leaf.
-            let same_way = (0..160)
-                .filter(|&bit| bit_of(&siblings.forks, bit))
-                .all(|bit| bit_of(found, bit) == bit_of(path, bit));
-            (found != path && same_way && siblings.root(found, value)? == *root).then_some(None)
-        }
-        Proof::Empty => (*root == empty()).then_some(None),
+impl Ordered {
+    pub fn root(self, leaves: &[Hash]) -> Hash {
+        counted(self as u8, leaves.len() as u64, &ordered_top(leaves))
     }
+
+    /// Whether `leaf` is the one at `index` (from 0) of the `count` leaves
+    /// under `root`. `siblings` as [`siblings`] gives them.
+    pub fn check(
+        self,
+        root: &Hash,
+        leaf: &Hash,
+        index: u64,
+        count: u64,
+        siblings: &[Hash],
+    ) -> bool {
+        fn top(leaf: &Hash, index: u64, count: u64, siblings: &[Hash]) -> Option<Hash> {
+            if count == 1 {
+                return siblings.is_empty().then_some(*leaf);
+            }
+            let (last, rest) = siblings.split_last()?;
+            let left = left_of(count);
+            Some(if index < left {
+                inner(&top(leaf, index, left, rest)?, last)
+            } else {
+                inner(last, &top(leaf, index - left, count - left, rest)?)
+            })
+        }
+        index < count
+            && top(leaf, index, count, siblings)
+                .is_some_and(|top| counted(self as u8, count, &top) == *root)
+    }
+}
+
+/// The siblings of the leaf at `index`, from the leaf up. `index` is below
+/// the number of leaves.
+pub fn siblings(mut leaves: &[Hash], mut index: usize) -> Vec<Hash> {
+    assert!(index < leaves.len());
+    let mut out = vec![];
+    while leaves.len() > 1 {
+        let (left, right) = leaves.split_at(left_of(leaves.len() as u64) as usize);
+        if index < left.len() {
+            out.push(ordered_top(right));
+            leaves = left;
+        } else {
+            index -= left.len();
+            out.push(ordered_top(left));
+            leaves = right;
+        }
+    }
+    out.reverse();
+    out
 }

@@ -37,6 +37,12 @@ fn tree(n: u32) -> Leaves {
     leaves
 }
 
+fn events(n: u32) -> Vec<Hash> {
+    (0..n)
+        .map(|i| event(7, &i.to_be_bytes(), &i.to_be_bytes()))
+        .collect()
+}
+
 /// The expected values are make_vectors.py's, not this library's.
 #[test]
 fn the_hashes_and_roots_are_as_the_vectors_say() {
@@ -65,13 +71,19 @@ fn the_hashes_and_roots_are_as_the_vectors_say() {
                     &paths.into_iter().map(|p| (p, value_hash(&p))).collect(),
                 ))
             }
-            "top" => hex(&merkle_root(&empty(), &value_hash(b"events"))),
+            "top" => hex(&merkle_root(&EMPTY, &value_hash(b"events"))),
+            "events" => hex(&Ordered::Events.root(&events(f[1].parse().unwrap()))),
+            "range" => hex(&Ordered::Range.root(
+                &(0..f[1].parse().unwrap())
+                    .map(|b: u32| Ordered::Events.root(&events(b % 3)))
+                    .collect::<Vec<_>>(),
+            )),
             other => panic!("{other}"),
         };
         assert_eq!(&got, f.last().unwrap(), "{line}");
         seen += 1;
     }
-    assert_eq!(seen, 17);
+    assert_eq!(seen, 30);
 }
 
 #[test]
@@ -118,27 +130,24 @@ fn a_present_key_is_proven_with_its_value_and_no_other() {
                 check(&root, &key(i), &proof),
                 Some(Some(value_hash(&i.to_be_bytes())))
             );
-            // Of another path, or under another root, it shows nothing
-            assert_eq!(check(&root, &key(n), &proof), None);
-            assert_eq!(check(&empty(), &key(i), &proof), None);
-            let Proof::Present { value, siblings } = proof else {
-                panic!()
+            // Of a path that has no leaf it never shows a value; under
+            // another root it shows nothing
+            assert!(!matches!(check(&root, &key(n), &proof), Some(Some(_))));
+            assert_eq!(check(&EMPTY, &key(i), &proof), None);
+            let refused = |change: &dyn Fn(&mut Proof)| {
+                let mut changed = proof.clone();
+                change(&mut changed);
+                assert_eq!(check(&root, &key(i), &changed), None);
             };
-            let with = |value, siblings| Proof::Present { value, siblings };
-            let refused = |proof| assert_eq!(check(&root, &key(i), &proof), None);
-            refused(with(value_hash(b"other"), siblings.clone()));
-            refused(with(REMOVED, siblings.clone()));
+            refused(&|p| p.value = value_hash(b"other"));
+            refused(&|p| p.value = REMOVED);
+            refused(&|p| p.count += 1);
+            refused(&|p| p.count = 0);
             // A hash too many, one too few, one changed
-            let mut more = siblings.clone();
-            more.hashes.push([1; 20]);
-            refused(with(value, more));
+            refused(&|p| p.siblings.push([1; 20]));
             if n > 1 {
-                let mut fewer = siblings.clone();
-                fewer.hashes.pop();
-                refused(with(value, fewer));
-                let mut changed = siblings.clone();
-                changed.hashes[0][0] ^= 1;
-                refused(with(value, changed));
+                refused(&|p| p.siblings.truncate(p.siblings.len() - 1));
+                refused(&|p| p.siblings[0][0] ^= 1);
             }
         }
     }
@@ -154,9 +163,9 @@ fn an_absent_key_is_proven_absent() {
         }
     }
     let none = Leaves::new();
-    assert_eq!(prove(&none, &key(0)), Proof::Empty);
-    assert_eq!(check(&root(&none), &key(0), &Proof::Empty), Some(None));
-    assert_eq!(check(&root(&tree(1)), &key(0), &Proof::Empty), None);
+    assert_eq!(prove(&none, &key(0)), Proof::default());
+    assert_eq!(check(&root(&none), &key(0), &Proof::default()), Some(None));
+    assert_eq!(check(&root(&tree(1)), &key(0), &Proof::default()), None);
 }
 
 /// The one that matters to a refund: no leaf of the tree, true as its own
@@ -167,15 +176,8 @@ fn a_present_key_cannot_be_shown_absent() {
     let root = root(&leaves);
     for target in 0..100 {
         for witness in 0..100 {
-            let Proof::Present { value, siblings } = prove(&leaves, &key(witness)) else {
-                panic!()
-            };
-            let claim = Proof::Absent {
-                path: key(witness),
-                value,
-                siblings,
-            };
-            assert_eq!(check(&root, &key(target), &claim), None);
+            let shown = check(&root, &key(target), &prove(&leaves, &key(witness)));
+            assert_eq!(shown.is_some(), target == witness);
         }
     }
 }
@@ -192,4 +194,65 @@ fn a_removed_value_is_no_evidence() {
             None
         );
     }
+}
+
+/// An empty value is a value: not a removal, and not any other value.
+#[test]
+fn an_empty_value_is_proven() {
+    let mut leaves = tree(3);
+    let without = root(&leaves);
+    let value = value_hash(b"");
+    apply(
+        &mut leaves,
+        &[Entry {
+            path: key(9),
+            value,
+        }],
+    );
+    assert_ne!(root(&leaves), without);
+    assert_eq!(
+        check(&root(&leaves), &key(9), &prove(&leaves, &key(9))),
+        Some(Some(value))
+    );
+    apply(&mut leaves, &[remove(9)]);
+    assert_eq!(root(&leaves), without);
+}
+
+#[test]
+fn a_leaf_is_proven_at_its_place_and_no_other() {
+    for n in 1..20 {
+        let leaves = events(n);
+        let (count, root) = (n as u64, Ordered::Events.root(&leaves));
+        for i in 0..count {
+            let leaf = &leaves[i as usize];
+            let way = siblings(&leaves, i as usize);
+            let check =
+                |place, count, way: &[Hash]| Ordered::Events.check(&root, leaf, place, count, way);
+            assert!(check(i, count, &way));
+            for place in (0..=count).filter(|place| *place != i) {
+                assert!(!check(place, count, &way));
+            }
+            // Of three leaves the last has the path it would have of two
+            for other in (0..2 * count).filter(|other| *other != count) {
+                assert!(!check(i, other, &way), "{i} of {count} as of {other}");
+            }
+            assert!(!check(i, count, &[&way[..], &[[1; 20]]].concat()));
+        }
+    }
+}
+
+/// The same leaves, and as many, in another kind of tree: another root.
+#[test]
+fn a_root_of_one_kind_is_no_root_of_another() {
+    let one = Leaves::from([(key(0), value_hash(b"v"))]);
+    let leaf = [leaf(&key(0), &value_hash(b"v"))];
+    let (state, events, range) = (
+        root(&one),
+        Ordered::Events.root(&leaf),
+        Ordered::Range.root(&leaf),
+    );
+    assert!(state != events && events != range && state != range);
+    assert!(Ordered::Events.check(&events, &leaf[0], 0, 1, &[]));
+    assert!(!Ordered::Events.check(&range, &leaf[0], 0, 1, &[]));
+    assert!(!Ordered::Events.check(&state, &leaf[0], 0, 1, &[]));
 }
