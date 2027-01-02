@@ -162,9 +162,7 @@ namespace
    }
 
    // The optional members a header can have. authCode is never in the
-   // bytes that are hashed, so never in a proof's header. deploymentRoot
-   // is in every header (a block without it is no block), so it is no
-   // shape of its own: makeCase sets it in all of them.
+   // bytes that are hashed, so never in a proof's header.
    enum class Header
    {
       plain,      // previousDelta where the count is odd, as the first cases
@@ -228,7 +226,7 @@ namespace
       c.header.term           = 7;
       c.header.commitNum      = c.header.blockNum - 2;
       c.header.consensusState = hashOf("consensus");
-      c.header.eventMerkleRoot = hashOf("events");
+      c.header.merkleRoot     = hashOf("merkle root");
       // (a member after authCode, so that the place of authCode is in
       // the hashed bytes and holds nothing)
       if (shape == Header::plain ? count % 2 == 1 : (shape == Header::deltas || shape == Header::all))
@@ -238,11 +236,6 @@ namespace
       if (shape == Header::producers || shape == Header::bft || shape == Header::aggregate ||
           shape == Header::all)
          c.header.newConsensus = consensusOf(shape);
-      // Every block's header has the root of the deployment tree. Here it
-      // is the hash of a text and the root of no tree: a proof says which
-      // block a transaction is in, and its reader checks the root against
-      // nothing (it is 32 of the bytes the block's id is the hash of).
-      c.header.deploymentRoot = hashOf("deployment root");
       c.proofHash = hashOf("proofs of " + c.name);
 
       for (std::uint32_t i = 0; i < count; ++i)
@@ -622,7 +615,7 @@ TEST_CASE("A proof made from a block's tree is the record built by hand, and pro
          CHECK(read.newConsensus == c.header.newConsensus);
          CHECK(read.previousDelta == c.header.previousDelta);
          CHECK(read.deltaSet == c.header.deltaSet);
-         CHECK(read.deploymentRoot == hashOf("deployment root"));
+         CHECK(read.merkleRoot == c.header.merkleRoot);
          CHECK(!read.authCode);
          CHECK(read.previous == c.header.previous);
          CHECK(read.blockNum == c.header.blockNum);
@@ -718,37 +711,42 @@ TEST_CASE("A record that is changed anywhere proves nothing", "[inclusion-proof]
       CHECK(BlockInfo{with}.blockId == c.blockId);
       CHECK(!inclusionProofBlock(c.transactionId, changed));
    }
-   // A header a reader that skips would take: one place more at the end
-   // of its fixed part, a sixth that no node knows, which holds nothing
-   // (the form sixthEmptyAfterDeploymentRoot of block-header-v2.json,
-   // made here from a header of five places: the last of its own is that
-   // of deploymentRoot).
-   // Not the bytes a header is packed to, so not a header here (the rule
-   // of psibase/exactPssz.hpp); refused before its hash is asked.
+   // A header a reader that skips would take: one place more after the
+   // fourth, which no node knows and which holds 32 bytes (the form
+   // unknownFifthHolds32BytesAfterDeltaSet of block-header-v2.json, where
+   // headers had the root of the deployment tree; made here from a header
+   // of four places). Not the bytes a header is packed to, so not a header
+   // here (the rule of psibase/exactPssz.hpp); refused before its hash is
+   // asked.
    {
-      REQUIRE(c.header.previousDelta);
-      REQUIRE(c.header.deploymentRoot);
-      auto          changed = c.expected;
-      auto&         h       = changed.header;
+      auto with = c.header;
+      if (!with.deltaSet)
+         with.deltaSet = DeltaSetRef{with.blockNum - 3, hashOf("delta set")};
+      REQUIRE(with.previousDelta);
+      auto changed   = c.expected;
+      changed.header = psio::to_pssz(with);
+      auto&         h = changed.header;
       std::uint32_t fixed;
       std::memcpy(&fixed, h.data(), 4);
-      REQUIRE(fixed == 152 + 20);
-      // (the length of the fixed part, and each of the five places)
-      for (std::size_t at : {0u, 4u + 152u, 4u + 156u, 4u + 160u, 4u + 164u, 4u + 168u})
+      REQUIRE(fixed == 152 + 16);
+      const auto packed = h;
+      // (the length of the fixed part, and each of the four places)
+      for (std::size_t at : {0u, 4u + 152u, 4u + 156u, 4u + 160u, 4u + 164u})
       {
          std::uint32_t v;
          std::memcpy(&v, h.data() + at, 4);
          v += 4;
          std::memcpy(h.data() + at, &v, 4);
       }
-      // (where the header ends, counted as the places count: from the
+      // (where the header ended, counted as the places count: from the
       // first byte after the length; four bytes more and four not counted)
-      const auto    end = static_cast<std::uint32_t>(h.size() + 4 - 4);
-      const char*   e   = reinterpret_cast<const char*>(&end);
+      const auto  end = static_cast<std::uint32_t>(h.size() + 4 - 4);
+      const char* e   = reinterpret_cast<const char*>(&end);
       h.insert(h.begin() + 4 + fixed, e, e + 4);
+      h.insert(h.end(), 1, '\1');
+      h.insert(h.end(), 32, '\7');
       REQUIRE(psio::validate_pssz<BlockHeader>(std::span<const char>{h}).ok());
-      CHECK(psio::to_pssz(psio::from_pssz<BlockHeader>(std::span<const char>{h})) ==
-            c.headerBytes);
+      CHECK(psio::to_pssz(psio::from_pssz<BlockHeader>(std::span<const char>{h})) == packed);
       CHECK(!inclusionProofBlock(c.transactionId, changed));
    }
    // Bytes that are no header at all

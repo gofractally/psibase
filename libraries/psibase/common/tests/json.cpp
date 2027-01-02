@@ -288,6 +288,8 @@ TEST_CASE("json: DbId is its name; its bytes are a u32", "[json]")
    CHECK(psio::to_ijson(DbId::blockLog) == R"("blockLog")");
    CHECK(psio::to_ijson(DbId::blockProof) == R"("blockProof")");
    CHECK(psio::to_ijson(DbId::prevAuthServices) == R"("prevAuthServices")");
+   CHECK(psio::to_ijson(DbId::merkleRows) == R"("merkleRows")");
+   CHECK(psio::to_ijson(DbId::merkleTree) == R"("merkleTree")");
    CHECK(psio::to_ijson(DbId::subjective) == R"("subjective")");
    CHECK(psio::to_ijson(DbId::nativeSubjective) == R"("nativeSubjective")");
    CHECK(psio::to_ijson(DbId::session) == R"("session")");
@@ -297,7 +299,7 @@ TEST_CASE("json: DbId is its name; its bytes are a u32", "[json]")
    CHECK(psio::to_ijson(DbId::beginIndependent) == R"("subjective")");
    CHECK(psio::to_ijson(DbId::endPersistent) == R"("session")");
    CHECK(psio::to_ijson(DbId::endIndependent) == R"("temporary")");
-   CHECK(psio::to_ijson(DbId::numChainDatabases) == "6");
+   CHECK(psio::to_ijson(DbId::numChainDatabases) == "8");
 
    // The name or the number is read.
    CHECK(psio::from_ijson<DbId>(R"("subjective")") == DbId::subjective);
@@ -314,7 +316,7 @@ TEST_CASE("json: DbId is its name; its bytes are a u32", "[json]")
    CHECK(psio::to_pssz(std::tuple{DbId::temporary, std::uint8_t{1}}) ==
          psio::to_pssz(std::tuple{std::uint32_t{68}, std::uint8_t{1}}));
    CHECK(psio::to_key(DbId::nativeSession) == psio::to_key(std::uint32_t{67}));
-   CHECK(psio::from_pssz<DbId>(psio::to_pssz(std::uint32_t{6})) == DbId::numChainDatabases);
+   CHECK(psio::from_pssz<DbId>(psio::to_pssz(std::uint32_t{8})) == DbId::numChainDatabases);
 }
 
 TEST_CASE("json: NewAccountMode is its name and one of three values", "[json]")

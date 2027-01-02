@@ -39,6 +39,10 @@ namespace psibase::snapshot
       auto        key() const { return psio::to_key(std::tuple{table, primaryIndex}); }
       Checksum256 serviceRoot = {};
       Checksum256 nativeRoot  = {};
+      // The state root over what can be proven (the merkle rows): with the
+      // event root in `native` it gives the merkleRoot of the next header
+      // (doc/consensus/provable-state.md)
+      std::array<std::uint8_t, 20> stateRoot = {};
       // The roots of the databases of index threads 1 to 3. Absent when
       // all three have no row, and only then (isCanonical): a chain that
       // makes no index request signs the bytes it signed before. events0
@@ -56,7 +60,7 @@ namespace psibase::snapshot
       // is not in it is refused wherever one is taken from outside.
       bool isCanonical() const { return !eventsRoots || *eventsRoots != EventsRoots{}; }
       friend bool operator==(const StateChecksum&, const StateChecksum&) = default;
-      PSIO_REFLECT(StateChecksum, serviceRoot, nativeRoot, eventsRoots, headDelta);
+      PSIO_REFLECT(StateChecksum, serviceRoot, nativeRoot, stateRoot, eventsRoots, headDelta);
    };
 
    struct StateSignature

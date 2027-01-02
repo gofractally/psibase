@@ -348,6 +348,32 @@ namespace psibase
       PSIBASE_NATIVE(kvGetStorageUsage)
       std::int64_t kvGetStorageUsage(char* dest, std::int32_t destSize);
 
+      /// Commits to a key and a value, which the node hashes: the
+      /// `merkleRoot` of the next block's header covers them
+      ///
+      /// A `valueLen` of 0xffffffff takes the key out; `value` is then not
+      /// read.
+      PSIBASE_NATIVE(merkleSet)
+      void merkleSet(const char*   key,
+                     std::uint32_t keyLen,
+                     const char*   value,
+                     std::uint32_t valueLen);
+
+      /// Appends a merkle event to the block's, and returns its place among
+      /// them
+      ///
+      /// `emitter`: the calling service, or for a privileged service any.
+      PSIBASE_NATIVE(merkleEvent)
+      std::uint32_t merkleEvent(std::uint64_t emitter,
+                                const char*   key,
+                                std::uint32_t keyLen,
+                                const char*   value,
+                                std::uint32_t valueLen);
+
+      /// How many times this transaction called `merkleSet` so far
+      PSIBASE_NATIVE(merkleCount)
+      std::uint32_t merkleCount();
+
       /// Gets the current value of a clock in nanoseconds.
       ///
       /// This function is non-deterministic and is only available in subjective services.
@@ -1374,6 +1400,34 @@ namespace psibase
       auto size = raw::kvGetStorageUsage(packed, sizeof(packed));
       check(size == sizeof(packed), "kvGetStorageUsage: not a StorageUsage");
       return psio::from_pssz<StorageUsage>(std::span<const char>{packed});
+   }
+
+   /// Commits to `key` and `value` (none: the key is taken out). The
+   /// `merkleRoot` of the next block's header covers them; the value itself
+   /// is kept nowhere.
+   inline void merkleSet(std::span<const char>                key,
+                         std::optional<std::span<const char>> value)
+   {
+      raw::merkleSet(key.data(), static_cast<std::uint32_t>(key.size()),
+                     value ? value->data() : nullptr,
+                     value ? static_cast<std::uint32_t>(value->size()) : 0xffffffffu);
+   }
+
+   /// Appends a merkle event of `emitter` to the block's and returns its
+   /// place among them. Another service than the calling one: privileged
+   /// services only.
+   inline std::uint32_t merkleEvent(AccountNumber         emitter,
+                                    std::span<const char> key,
+                                    std::span<const char> value)
+   {
+      return raw::merkleEvent(emitter.value, key.data(), static_cast<std::uint32_t>(key.size()),
+                              value.data(), static_cast<std::uint32_t>(value.size()));
+   }
+
+   /// How many times this transaction called `merkleSet` so far
+   inline std::uint32_t merkleCount()
+   {
+      return raw::merkleCount();
    }
 
    /// Get the maximum key-value pair which has key as a prefix

@@ -57,6 +57,9 @@ namespace
    {
       StateChecksum result{.serviceRoot = checksum(c["serviceRoot"]),
                            .nativeRoot  = checksum(c["nativeRoot"])};
+      const auto stateRoot = unhex(c["stateRoot"]);
+      REQUIRE(stateRoot.size() == result.stateRoot.size());
+      std::memcpy(result.stateRoot.data(), stateRoot.data(), stateRoot.size());
       if (!c["eventsRoots"].IsNull())
          result.eventsRoots = EventsRoots{checksum(c["eventsRoots"]["events1"]),
                                           checksum(c["eventsRoots"]["events2"]),
@@ -105,7 +108,7 @@ TEST_CASE("state checksum: the vectors", "[state-checksum][snapshot]")
 
       // The four sizes (section 6a, 5)
       const std::size_t size =
-          65 + (read.eventsRoots ? 97 : 0) + (read.headDelta ? 42 : 0) -
+          85 + (read.eventsRoots ? 97 : 0) + (read.headDelta ? 42 : 0) -
           (read.eventsRoots && read.headDelta ? 1 : 0);
       CHECK(packed.size() == size);
 

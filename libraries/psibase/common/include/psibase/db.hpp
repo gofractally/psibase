@@ -54,6 +54,19 @@ namespace psibase
       /// joint consensus, it is empty.
       prevAuthServices,
 
+      /// What services and the node committed to: a path, 20 bytes, to the
+      /// hash of its value, 20 bytes
+      ///
+      /// Not accessible to WASM: a service adds to it with `merkleSet`. It
+      /// is state: in state deltas and in snapshots.
+      merkleRows,
+
+      /// The tree over `merkleRows` as a node stores it
+      ///
+      /// Not accessible to WASM, and in no delta and no snapshot: a node can
+      /// make it from the rows.
+      merkleTree,
+
       /// [[doc(hidden)]]
       numChainDatabases,
 
@@ -163,6 +176,8 @@ namespace psibase
                      blockLog,
                      blockProof,
                      prevAuthServices,
+                     merkleRows,
+                     merkleTree,
                      events1,
                      events2,
                      events3,

@@ -39,7 +39,7 @@ namespace
       BlockNum                                    commitNum       = 0;
       Checksum256                                 consensusState  = {};
       Checksum256                                 trxHash         = {};
-      Checksum256                                 eventMerkleRoot = {};
+      Checksum256                                 merkleRoot = {};
       std::optional<Consensus>                    newConsensus;
       std::optional<std::vector<BlockHeaderCode>> authCode;
       std::optional<StateDeltaRef>                previousDelta;
@@ -53,7 +53,7 @@ namespace
                    commitNum,
                    consensusState,
                    trxHash,
-                   eventMerkleRoot,
+                   merkleRoot,
                    newConsensus,
                    authCode,
                    previousDelta,
@@ -105,7 +105,7 @@ namespace
       {
          header.consensusState  = hashOf(0x22);
          header.trxHash         = hashOf(0x33);
-         header.eventMerkleRoot = hashOf(0x44);
+         header.merkleRoot = hashOf(0x44);
       }
       return header;
    }
@@ -143,7 +143,7 @@ TEST_CASE("block time: the header's fixed part is 152 bytes, 4 of them the time"
    header.commitNum       = 8;
    header.consensusState  = hashOf(0x22);
    header.trxHash         = hashOf(0x33);
-   header.eventMerkleRoot = hashOf(0x44);
+   header.merkleRoot = hashOf(0x44);
    const auto packed      = psio::to_pssz(header);
    // The size of the fixed part, then the members every header has
    REQUIRE(packed.size() == 4 + 152);
@@ -157,7 +157,7 @@ TEST_CASE("block time: the header's fixed part is 152 bytes, 4 of them the time"
    CHECK(le32(packed, 4 + 52) == 8);
    CHECK(std::memcmp(packed.data() + 4 + 56, header.consensusState.data(), 32) == 0);
    CHECK(std::memcmp(packed.data() + 4 + 88, header.trxHash.data(), 32) == 0);
-   CHECK(std::memcmp(packed.data() + 4 + 120, header.eventMerkleRoot.data(), 32) == 0);
+   CHECK(std::memcmp(packed.data() + 4 + 120, header.merkleRoot.data(), 32) == 0);
    CHECK(isExactPssz<BlockHeader>(packed));
 
    // The same header before the change: 4 bytes more, and no header now
@@ -170,7 +170,7 @@ TEST_CASE("block time: the header's fixed part is 152 bytes, 4 of them the time"
 // No chain or stored block of before the change is read as one of after.
 // What stands in the way is the header: its fixed part was 4 bytes longer,
 // so a reader now finds every member after the time 4 bytes early, and
-// takes the last four bytes of eventMerkleRoot for the place of
+// takes the last four bytes of merkleRoot for the place of
 // newConsensus. Whatever those four bytes are, and whichever of its
 // optional members the header has, none of this program's readers takes
 // the bytes for a header: not the reader that validates, not the exact
