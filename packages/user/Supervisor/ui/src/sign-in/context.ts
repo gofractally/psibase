@@ -134,6 +134,9 @@ export const pushPreparedBytes = async (transactOrigin: string, bytes: Uint8Arra
         res = await fetch(`${transactOrigin}/push_transaction?wait_for=block`, {
             method: "POST", credentials: "omit", redirect: "error",
             headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
+            // Keep the deadline through the response body too. A stalled node must
+            // release the dock's single pending send even if the page has gone away.
+            signal: AbortSignal.timeout(100_000),
             body: new Blob([bytes]),
         });
         return res;

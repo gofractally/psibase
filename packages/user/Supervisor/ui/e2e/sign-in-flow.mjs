@@ -81,7 +81,7 @@ const C = process.argv[5] ?? readableName("fc1");
 // A SIGN-UP ENDS IN ANOTHER WINDOW: the vault's, which goes on to Home. The visitor's page is `p.page` afterwards,
 // not the page the step began with. And a passkey opens its account only in the window it was made in (signin-lib.mjs
 // `openVault`): the order of the steps below keeps every later log-in in that window.
-/** The request by which the invite's page creates the account: the creating transaction, sent from that page. */
+/** Supervisor sends the account creation transaction on behalf of the invite page. */
 const CREATION = (u) => u.host === `transact.${root}` && u.pathname === "/push_transaction";
 // (In the Safari storage mode too an account's first entry into the app takes no passkey, for an account chosen for
 // the app a moment after it was made and at the end of a sign-up that goes on to the app: the vault's own page hands

@@ -47,7 +47,13 @@ describe("the browser submission boundary", () => {
             expect(await submitProved(node, "example", signed, "alice")).toMatchObject({status: 200, applied});
             expect(post).toHaveBeenLastCalledWith(node, signed, "example", "alice");
         }
-        post.mockResolvedValueOnce(new Response(null, {status: 403}));
-        expect(await submitProved(node, "example", signed)).toEqual({status: 403, applied: false});
+    });
+    it("keeps the node's refusal, bounded to the same length as an application error", async () => {
+        post.mockResolvedValueOnce(new Response("transaction has expired\n", {status: 500}));
+        expect(await submitProved(node, "example", proof())).toEqual({status: 500, applied: false, error: "transaction has expired"});
+        post.mockResolvedValueOnce(new Response("x".repeat(1025), {status: 403}));
+        expect(await submitProved(node, "example", proof())).toEqual({status: 403, applied: false, error: "x".repeat(1024)});
+        post.mockResolvedValueOnce(Response.json({outcome: "trial_failed", error: "No balance"}));
+        expect(await submitProved(node, "example", proof())).toEqual({status: 200, applied: false, error: "No balance"});
     });
 });

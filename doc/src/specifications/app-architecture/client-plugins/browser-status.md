@@ -23,8 +23,10 @@ and `packages/user/Chat/ui/src/identity.ts`.
 
 Use a client plugin for a normal transaction. The page asks Home, which carries
 the request to its Supervisor frame. Supervisor checks the transaction and
-uses the ordinary approval and Vault path. The browser host refuses a raw
-plugin push outside a checked transaction.
+uses the ordinary approval and Vault path. The browser host refuses an arbitrary plugin push.
+The legacy Transact plugin may finish the transaction Home called it
+to send. A request to send a pre-approved action still requires Home
+and the dedicated checks for that action.
 
 For independent signatures, a signed-in foreground app can ask
 `dock.submitSigned(bytes)` with a complete signed transaction of up to

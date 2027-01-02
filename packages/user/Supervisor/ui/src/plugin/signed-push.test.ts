@@ -89,7 +89,7 @@ describe("a plugin's push is written down before it leaves, with what the node a
 
     it("rejects a raw push when there is no checked transaction", () => {
         sendingFor = undefined;
-        expect(() => host.sendRequest(push())).toThrow(/dock.submitSigned/);
+        expect(() => host.sendRequest(push())).toThrow(/Open the app in Home to submit a transaction/);
         expect(notedNames()).toEqual([]);
     });
 
@@ -106,7 +106,7 @@ describe("a plugin's push is written down before it leaves, with what the node a
         expect(host.sendRequest(push()).status).toBe(200);
         expect(theNote()).toMatchObject({ path: "plugin", app: "wallet", size: 3 });
         finishing = false;
-        expect(() => host.sendRequest(push())).toThrow(/dock.submitSigned/);
+        expect(() => host.sendRequest(push())).toThrow(/Open the app in Home to submit a transaction/);
         expect(notedNames()).toHaveLength(1);
     });
 

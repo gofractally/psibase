@@ -43,13 +43,19 @@ describe("independent app signatures", () => {
         for (const change of [{app: "other"}, {person: "carol"}, {frame: example().scope.frame}])
             await host.request({...scope, ...change}, proof());
         expect(ask).toHaveBeenCalledTimes(4);
+        // The loop just replaced the example grant with a different frame's.
+        // Restore it and prove it is live immediately before revoking it.
+        await host.request(scope, proof());
+        await host.request(scope, proof());
+        expect(ask).toHaveBeenCalledTimes(5);
         host.revoke("example");
         await host.request(scope, proof());
+        expect(ask).toHaveBeenCalledTimes(6);
         scope.frame.dispatchEvent(new Event("load"));
         await host.request(scope, proof());
         host.forget();
         await host.request(scope, proof());
-        expect(ask).toHaveBeenCalledTimes(7);
+        expect(ask).toHaveBeenCalledTimes(8);
     });
     it("does not transfer an approval to a replacement frame or a second request", async () => {
         const { ask, send, host, scope } = example();

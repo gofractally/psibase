@@ -293,7 +293,7 @@ export class PluginHost implements HostInterface {
         // A client plugin's transaction is being signed: what leaves is what was checked, or nothing (Supervisor.hostSubmit).
         this.supervisor.checkOutgoing(req);
         if (isPush(req) && !this.supervisor.sendingFor?.() && !this.supervisor.takeFinishingPush?.())
-            throw Error("Send a checked client transaction or ask Home with dock.submitSigned.");
+            throw Error("Open the app in Home to submit a transaction.");
         // A READING A TRANSACTION IS FORMED FROM (`OUTSIDE_MEMORY`: the chain's head with a signing in hand, which
         // code checks a key): answered by what the list says and by NOTHING ELSE. It is not looked for in either
         // memory below and it enters neither. Any other request, and the head with no signing in hand

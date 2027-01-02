@@ -16,7 +16,7 @@ namespace SystemService::http_detail
          return (!mode || *mode == "cors") && !req.getHeader("sec-fetch-site") &&
                 !req.getHeader("sec-fetch-dest") && !req.getHeader("referer");
       }
-      // The operator's boot console must install Home and Supervisor before they can run.
+      // Only match sibling origins on a recognized network. The operator console can bootstrap the dock.
       return !unknownRoot && (*origin == from("supervisor") || *origin == from("x-admin"));
    }
 }
