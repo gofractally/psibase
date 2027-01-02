@@ -1640,14 +1640,7 @@ async fn build_service(
     generated(&args.psitest, &schema_gen[0], &printed_file).await?;
     let printed = fs::read(&printed_file)
         .with_context(|| format!("Failed to read {}", printed_file.display()))?;
-    let not_printed = |error: String| {
-        anyhow!("The schema generator of the service {service_name} did not print its interface: {error}")
-    };
-    let printed = psio::pssz::decode_strict::<psio::pssz::Pssz, GeneratedInterface>(&printed)
-        .map_err(|error| not_printed(error.to_string()))?;
-    printed
-        .interface()
-        .map_err(|error| not_printed(error.to_string()))?;
+    let printed = printed_interface(&printed, &service_name)?;
     write_wrapper_sections(tmp_crate.path(), &printed)?;
 
     let files = build_service_impl(&manifest, "--lib", &rustc_args.module).await?;
@@ -1695,6 +1688,23 @@ async fn build_service(
     fs::write(&made_from, record)
         .with_context(|| format!("Failed to write {}", made_from.display()))?;
     Ok(())
+}
+
+fn printed_interface(printed: &[u8], service: &str) -> Result<GeneratedInterface, Error> {
+    let printed = psio::pssz::decode_strict::<psio::pssz::Pssz, GeneratedInterface>(printed)
+        .map_err(|error| {
+            anyhow!(
+                "The schema generator of the service {service} did not print an interface as \
+                 this cargo-psibase reads one ({error}): the psibase crate the service is built \
+                 with and this cargo-psibase do not agree on the interface's form"
+            )
+        })?;
+    printed.interface().map_err(|error| {
+        anyhow!(
+            "The schema generator of the service {service} did not print its interface: {error}"
+        )
+    })?;
+    Ok(printed)
 }
 
 fn carries_an_interface(module: &Path) -> bool {
@@ -2621,6 +2631,44 @@ mod tests {
         fs::write(&file, module_with(&[("service.psif", b"not a frame")])).unwrap();
         assert!(!carries_an_interface(&file));
         assert!(!carries_an_interface(&dir.path().join("none.wasm")));
+    }
+
+    #[test]
+    fn what_a_generator_printed_in_another_form_is_said_to_be_that() {
+        let printed = printed_by("example");
+        assert_eq!(
+            printed_interface(&psio::to_pssz(&printed), "example").unwrap(),
+            printed
+        );
+
+        let said = printed_interface(b"the bytes of another form", "example")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            said.starts_with(
+                "The schema generator of the service example did not print an interface as \
+                 this cargo-psibase reads one ("
+            ),
+            "{said}"
+        );
+        assert!(
+            said.ends_with(
+                "): the psibase crate the service is built with and this cargo-psibase do not \
+                 agree on the interface's form"
+            ),
+            "{said}"
+        );
+
+        let mut tables_for_the_service = printed.clone();
+        tables_for_the_service.service = printed.table.clone().unwrap();
+        assert_eq!(
+            printed_interface(&psio::to_pssz(&tables_for_the_service), "example")
+                .unwrap_err()
+                .to_string(),
+            "The schema generator of the service example did not print its interface: the \
+             custom section service.psif does not hold what its name says: it holds a service's \
+             tables"
+        );
     }
 
     #[test]
