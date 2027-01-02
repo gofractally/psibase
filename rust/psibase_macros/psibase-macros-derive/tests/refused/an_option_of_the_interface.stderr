@@ -1,0 +1,53 @@
+error: `constant` is an option of the module that declares the interface, not of its implementation
+ --> tests/refused/an_option_of_the_interface.rs:8:5
+  |
+8 | mod constant {}
+  |     ^^^^^^^^
+
+error: `actions` is an option of the module that declares the interface, not of its implementation
+  --> tests/refused/an_option_of_the_interface.rs:15:5
+   |
+15 | mod actions {}
+   |     ^^^^^^^
+
+error: `wrapper` is an option of the module that declares the interface, not of its implementation
+  --> tests/refused/an_option_of_the_interface.rs:22:5
+   |
+22 | mod wrapper {}
+   |     ^^^^^^^
+
+error: `structs` is an option of the module that declares the interface, not of its implementation
+  --> tests/refused/an_option_of_the_interface.rs:29:5
+   |
+29 | mod structs {}
+   |     ^^^^^^^
+
+error: `history_events` is an option of the module that declares the interface, not of its implementation
+  --> tests/refused/an_option_of_the_interface.rs:36:5
+   |
+36 | mod history_events {}
+   |     ^^^^^^^^^^^^^^
+
+error: `merkle_events` is an option of the module that declares the interface, not of its implementation
+  --> tests/refused/an_option_of_the_interface.rs:43:5
+   |
+43 | mod merkle_events {}
+   |     ^^^^^^^^^^^^^
+
+error: `event_structs` is an option of the module that declares the interface, not of its implementation
+  --> tests/refused/an_option_of_the_interface.rs:50:5
+   |
+50 | mod event_structs {}
+   |     ^^^^^^^^^^^^^
+
+error: `pub_constant` is an option of the module that declares the interface, not of its implementation
+  --> tests/refused/an_option_of_the_interface.rs:57:5
+   |
+57 | mod pub_constant {}
+   |     ^^^^^^^^^^^^
+
+error: `gql` is an option of the module that declares the interface, not of its implementation
+  --> tests/refused/an_option_of_the_interface.rs:60:5
+   |
+60 | mod gql {}
+   |     ^^^

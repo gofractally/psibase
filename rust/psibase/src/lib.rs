@@ -179,3 +179,154 @@ pub use lazy_static;
 // example code until then.
 pub use ::anyhow;
 pub use anyhow::{anyhow, Error};
+
+#[cfg(doctest)]
+enum HeldToItsInterface {
+    /// ```no_run
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AsTheInterfaceDeclares,
+
+    /// ```compile_fail,E0046
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AnActionMissing,
+
+    /// ```compile_fail,E0407
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    ///
+    ///     #[action]
+    ///     fn put(owner: u64) {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AnActionTooMany,
+
+    /// ```compile_fail,E0053
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u32) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AParameterOfAnotherType,
+
+    /// ```compile_fail,E0026
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, count: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AParameterOfAnotherName,
+
+    /// ```compile_fail,E0080
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(n: u64, owner: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    ParametersInAnotherOrder,
+
+    /// ```compile_fail,E0053
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u32 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AnotherResult,
+}

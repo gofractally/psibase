@@ -452,4 +452,99 @@ mod tests {
             assert!(implementation.iter().any(|declared| declared == held));
         }
     }
+
+    fn without_spaces(tokens: impl quote::ToTokens) -> String {
+        tokens
+            .to_token_stream()
+            .to_string()
+            .split_whitespace()
+            .collect()
+    }
+
+    fn unnamed_constants_of_the_service_module(written: proc_macro2::TokenStream) -> Vec<String> {
+        let file: syn::File = syn::parse2(written).unwrap();
+        let module = file
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Mod(module) if module.ident == "service" => module.content.as_ref(),
+                _ => None,
+            })
+            .expect("the service module");
+        module
+            .1
+            .iter()
+            .filter(|item| matches!(item, syn::Item::Const(item) if item.ident == "_"))
+            .map(without_spaces)
+            .collect()
+    }
+
+    fn the_pattern_that_names_each_parameter(action: &str, parameters: &[&str]) -> String {
+        let record: syn::Path = syn::parse_str(&format!(
+            "::sums_interface::service::action_structs::{action}"
+        ))
+        .unwrap();
+        let names = parameters
+            .iter()
+            .map(|name| syn::Ident::new(name, proc_macro2::Span::call_site()));
+        without_spaces(quote::quote! {
+            const _: fn(#record) = |#record { #(#names: _),* }| {};
+        })
+    }
+
+    fn the_assertion_of_the_parameters_order(action: &str, parameters: &[&str]) -> String {
+        let record: syn::Path = syn::parse_str(&format!(
+            "::sums_interface::service::action_structs::{action}"
+        ))
+        .unwrap();
+        let refusal = format!(
+            "the parameters of `{action}` are not in the order its interface names them in"
+        );
+        without_spaces(quote::quote! {
+            const _: () = assert!(
+                __in_the_order_of(
+                    <#record as psibase::psio::interface::Method>::PARAM_NAMES,
+                    &[#(#parameters),*],
+                ),
+                #refusal
+            );
+        })
+    }
+
+    #[test]
+    fn an_implementation_holds_the_parameters_of_each_action_to_the_interface() {
+        use quote::quote;
+
+        let constants = unnamed_constants_of_the_service_module(service_macro_impl(
+            quote! { name = "sums", interface = "sums_interface::service" },
+            quote! {
+                mod service {
+                    #[action]
+                    fn add(a: i32, b: i32) -> i32 {
+                        a + b
+                    }
+
+                    #[action]
+                    fn scale(value: i64, by: i64) -> i64 {
+                        value * by
+                    }
+                }
+            },
+            &method_number,
+        ));
+        for (action, parameters) in [("add", ["a", "b"]), ("scale", ["value", "by"])] {
+            let pattern = the_pattern_that_names_each_parameter(action, &parameters);
+            assert_eq!(
+                constants.iter().filter(|held| **held == pattern).count(),
+                1,
+                "{action}: {pattern}"
+            );
+            let order = the_assertion_of_the_parameters_order(action, &parameters);
+            assert_eq!(
+                constants.iter().filter(|held| **held == order).count(),
+                1,
+                "{action}: {order}"
+            );
+        }
+    }
 }

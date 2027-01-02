@@ -1,0 +1,5 @@
+error: an event is declared by the interface, which is where `stored` belongs
+ --> tests/refused/an_event_of_an_implementation.rs:6:8
+  |
+6 |     fn stored(n: u64) {}
+  |        ^^^^^^
