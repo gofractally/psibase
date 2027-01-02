@@ -370,8 +370,9 @@ namespace SystemService
    PSIO_REFLECT(AccountOwnerReads, method(recoveryOf, account))
 
    /// Whether the owner of `account` froze it, asked of the accounts
-   /// service (`recoveryOf`), which alone says who is frozen. For a
-   /// service of a chain that has booted; one call.
+   /// service (`recoveryOf`): its answer reaches a sub-account of a
+   /// frozen account, which the bit of the sub-account's own row does
+   /// not. For a service of a chain that has booted; one call.
    inline bool frozenByItsOwner(psibase::AccountNumber account)
    {
       return psibase::to<AccountOwnerReads>().recoveryOf(account).frozen;

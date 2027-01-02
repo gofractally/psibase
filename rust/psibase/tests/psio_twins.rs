@@ -1243,11 +1243,12 @@ fn rust_callers_pack_what_cpp_packs() {
 
 #[test]
 // Waits for the C++ declaration of setcode to have authEntry and setEntry
-// (gofractally/psibase#3374), holdCode and releaseCode (gofractally/psibase#3275)
-// and setCodeByHash (gofractally/psibase#3612).
+// (gofractally/psibase#3374), holdCode and releaseCode (gofractally/psibase#3275),
+// setCodeByHash (gofractally/psibase#3612) and removeAllCode (the
+// TODO(cpp-catch-up) block at the top of SetCode.cpp).
 // Remove this mark when the test passes: a pass is red.
 #[should_panic(
-    expected = r#"setcode: functions (only in Rust: ["authEntry", "holdCode", "releaseCode", "setCodeByHash", "setEntry"]; only in C++: [])"#
+    expected = r#"setcode: functions (only in Rust: ["authEntry", "holdCode", "releaseCode", "removeAllCode", "setCodeByHash", "setEntry"]; only in C++: [])"#
 )]
 fn rust_and_cpp_declare_the_same_services() {
     use psibase::services::{auth_delegate, setcode};
@@ -1334,12 +1335,13 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 // of Accounts.cpp and Transact.cpp), for the C++
 // declaration of setcode to have authEntry and setEntry
 // (gofractally/psibase#3374), holdCode and releaseCode
-// (gofractally/psibase#3275) and setCodeByHash (gofractally/psibase#3612),
+// (gofractally/psibase#3275), setCodeByHash (gofractally/psibase#3612) and
+// removeAllCode (the TODO(cpp-catch-up) block at the top of SetCode.cpp),
 // and for the C++ declaration of producers to have nameRelease, propose,
 // setCard, takeKey, vote and withdraw (gofractally/psibase#2484: the Rust
 // service has them first).
 // Remove this mark when the test passes: a pass is red.
-#[should_panic(expected = "differences: 34\n\
+#[should_panic(expected = "differences: 35\n\
     accounts::acceptOwner: in the view, not in C++\n\
     accounts::canAuthUserSys: in the view, not in C++\n\
     accounts::cancelRequest: in the view, not in C++\n\
@@ -1370,6 +1372,7 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
     setcode::authEntry: in the view, not in C++\n\
     setcode::holdCode: in the view, not in C++\n\
     setcode::releaseCode: in the view, not in C++\n\
+    setcode::removeAllCode: in the view, not in C++\n\
     setcode::setCodeByHash: in the view, not in C++\n\
     setcode::setEntry: in the view, not in C++\n\
     transact::asOwner: in the view, not in C++\n\
