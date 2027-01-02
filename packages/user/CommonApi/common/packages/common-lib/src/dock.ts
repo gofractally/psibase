@@ -157,17 +157,25 @@ export class DockEnrollRefused extends Error {
     }
 }
 
+const ENROLL_CAUSES = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart"] as const;
+/**
+ * Why a round made no vault, as the dock names it (`DockEnrollment`'s `cause`). NOT A REFUSAL'S `why`: `not-read`
+ * and `not-made` name refusals too (`DockEnrollWhy`; a refused `submitSigned`), and stand for other things there.
+ */
+export type DockEnrollCause = (typeof ENROLL_CAUSES)[number];
+
 /**
  * WHAT BECAME OF A NEW ACCOUNT'S ROUND (`dock.enrollment`). `none`: no round of this app is open in this tab.
  * `made`: a passkey, a vault and the keys exist for `name`, and the chain's record of the name does not hold the
- * keys yet. `active`: it holds them. `cancelled`: no vault was made; `words` say why, for the person; said once,
- * and `none` after it. `request`: the bytes this app gave `dock.enroll`. `owner`, `active`: the new account's two
- * PUBLIC keys, each as the chain holds a key (`SubjectPublicKeyInfo` bytes). No other key reaches the app.
+ * keys yet. `active`: it holds them. `cancelled`: no vault was made; `cause` names why, for the app, and `words`
+ * say it, for the person; said once, and `none` after it. `request`: the bytes this app gave `dock.enroll`.
+ * `owner`, `active`: the new account's two PUBLIC keys, each as the chain holds a key (`SubjectPublicKeyInfo`
+ * bytes). No other key reaches the app.
  */
 export type DockEnrollment =
     | { state: "none" }
     | { state: "made" | "active"; name: string; request: Uint8Array; owner: Uint8Array; active: Uint8Array }
-    | { state: "cancelled"; name: string; request: Uint8Array; words: string };
+    | { state: "cancelled"; name: string; request: Uint8Array; cause: DockEnrollCause; words: string };
 
 /** A round of the account's that an app's page cannot make inside a frame: the dock makes it, at the top. */
 export type DockRound = "sign-in" | "switch" | "manage" | "sign-out";
@@ -1347,16 +1355,18 @@ export const dock = {
     /**
      * WHAT BECAME OF THE ROUND `enroll` BEGAN IN THIS TAB (see `DockEnrollment`). The dock is asked each time:
      * nothing is kept here. Rejects with a `DockEnrollRefused` where the dock refuses, and with an `Error` on a
-     * page the dock does not frame or for an answer that is none of those shapes (a key that is not bytes).
+     * page the dock does not frame or for an answer that is none of those shapes (a key that is not bytes, a cause
+     * that is none of `DockEnrollCause`).
      */
     async enrollment(): Promise<DockEnrollment> {
-        const said = (await askDock({ type: "enrollment" })) as { ok?: unknown; why?: unknown; words?: unknown; state?: unknown; name?: unknown; request?: unknown; owner?: unknown; active?: unknown } | null;
+        const said = (await askDock({ type: "enrollment" })) as { ok?: unknown; why?: unknown; words?: unknown; state?: unknown; name?: unknown; request?: unknown; owner?: unknown; active?: unknown; cause?: unknown } | null;
         if (said?.ok === false) throw new DockEnrollRefused(said.why, said.words);
         if (said?.state === "none") return { state: "none" };
         if (typeof said?.name === "string" && said.request instanceof Uint8Array) {
             if ((said.state === "made" || said.state === "active") && said.owner instanceof Uint8Array && said.active instanceof Uint8Array)
                 return { state: said.state, name: said.name, request: said.request, owner: said.owner, active: said.active };
-            if (said.state === "cancelled" && typeof said.words === "string") return { state: "cancelled", name: said.name, request: said.request, words: said.words };
+            if (said.state === "cancelled" && ENROLL_CAUSES.includes(said.cause as DockEnrollCause) && typeof said.words === "string")
+                return { state: "cancelled", name: said.name, request: said.request, cause: said.cause as DockEnrollCause, words: said.words };
         }
         throw Error(ENROLL_UNREAD);
     },

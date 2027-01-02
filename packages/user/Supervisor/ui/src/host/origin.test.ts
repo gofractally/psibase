@@ -1,5 +1,5 @@
 // Which origins a supervisor frame takes for an app of its network (origin.ts).
-import { DockEnrollRefused, type DockEnrollWhy, type DockEnrollment } from "@psibase/common-lib";
+import { DockEnrollRefused, type DockEnrollCause, type DockEnrollWhy, type DockEnrollment } from "@psibase/common-lib";
 import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
@@ -124,9 +124,10 @@ describe("an app's page shown by the dock", () => {
 });
 
 describe("what the shared library's entry hands an app's page for a new account's round", () => {
-    it("is the dock module's own refusal, with the names of its reasons and of what became of the round", () => {
+    it("is the dock module's own refusal, with the names of its reasons, of what became of the round, and of why a round made no vault", () => {
         const why: DockEnrollWhy = "busy";
         const became: DockEnrollment = { state: "none" };
-        expect([DockEnrollRefused, new DockEnrollRefused(why, "").why, became.state]).toEqual([DockModuleEnrollRefused, "busy", "none"]);
+        const cause: DockEnrollCause = "kept-apart";
+        expect([DockEnrollRefused, new DockEnrollRefused(why, "").why, became.state, cause]).toEqual([DockModuleEnrollRefused, "busy", "none", "kept-apart"]);
     });
 });

@@ -8,7 +8,7 @@
 //                                      ANSWERED ONLY WHERE IT IS REFUSED: where the round begins the tab leaves.
 //   enrollment                         What became of it: nothing (`none`); a vault was made, with the new account's
 //                                      two public keys (`made`; `active` once the chain's record of the name holds
-//                                      them); or no vault was made, and why in words (`cancelled`, said once).
+//                                      them); or no vault was made: the cause and its words (`cancelled`, said once).
 //   submit-signed { signed }           The app's ONE signed transaction for the new account, sent through the
 //                                      supervisor's frame with nobody asked. Only for a visitor: a signed-in frame's
 //                                      goes on to the desk of that road as it came (proved-send.ts `proofDesk`).
@@ -98,10 +98,14 @@ export type EnrollWhy = "not-sign-up-app" | "no-sign-up-app" | "signed-in" | "no
 export type SendWhy = "not-in-front" | "sign-in" | "not-read" | "not-made" | "bad-transaction" | "on-its-way" | "in-a-block" | "not-sent" | "no-answer";
 
 export type Refused = { ok: false; why: EnrollWhy; words: string };
+/**
+ * What `enrollment` is answered. `cause`: why no vault was made, for the app; `words`: its sentence, for the person.
+ * A CAUSE IS NOT A REFUSAL'S `why`: `not-read` and `not-made` name refusals too, and stand for other things there.
+ */
 export type Enrollment =
     | { state: "none" }
     | { state: "made" | "active"; name: string; request: Uint8Array; owner: Uint8Array; active: Uint8Array }
-    | { state: "cancelled"; name: string; request: Uint8Array; words: string };
+    | { state: "cancelled"; name: string; request: Uint8Array; cause: Cause; words: string };
 /** What a visitor's `submit-signed` is answered: the node's answer as the supervisor's frame gave it, or a refusal with its code. */
 export type Sent = { status: number; applied?: boolean; error?: string } | { status: 0; applied: false; why: SendWhy; error: string };
 
@@ -300,7 +304,7 @@ export const enrollDesk = (hands: {
         const cancelled = (cause: Cause): Enrollment => {
             // (SAID ONCE: the record goes with it, and the next asking is answered `none`.)
             dropRound(hands.tab);
-            return { state: "cancelled", name: round.name, request, words: SAID.cancelled[cause](round.name) };
+            return { state: "cancelled", name: round.name, request, cause, words: SAID.cancelled[cause](round.name) };
         };
         if (round.ended) return cancelled(round.ended);
         const said = await became(round);

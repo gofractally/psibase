@@ -418,12 +418,12 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
         ["no-secret", "This device made a passkey, but it can't produce the secret this network derives your keys from."],
         ["not-made", "Setting up a passkey for alice was not completed."],
         ["kept-apart", "alice was not set up in this browser. Try another browser or another device."],
-    ])("NO VAULT WAS MADE (`%s`): said ONCE, in its sentence, with the name and the app's own value; the record goes with it, and the next asking is answered none with the frame not asked", async (cause, words) => {
+    ])("NO VAULT WAS MADE (`%s`): said ONCE, with that cause by its name and in its sentence, the name and the app's own value; the record goes with it, and the next asking is answered none with the frame not asked", async (cause, words) => {
         const d = await begun({ became: { is: "cancelled", cause } });
         const first = await d.says(ENROLLMENT);
         const kept = d.record();
         const second = await d.says(ENROLLMENT);
-        expect([first.said, kept, second.said, d.types()]).toEqual([[{ state: "cancelled", name: "alice", request: REQUEST, words }], undefined, [{ state: "none" }], ["dock/sign-up-app", "dock/enrollment", "dock/sign-up-app"]]);
+        expect([first.said, kept, second.said, d.types()]).toEqual([[{ state: "cancelled", name: "alice", request: REQUEST, cause, words }], undefined, [{ state: "none" }], ["dock/sign-up-app", "dock/enrollment", "dock/sign-up-app"]]);
     });
 
     it("THE VAULT MADE FOR THE NAME IS THERE NO MORE: none, and the record goes", async () => {
@@ -527,7 +527,7 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
         expect([then, kept, first.said, second.said, d.types()]).toEqual([
             [answer],
             "held",
-            [{ state: "cancelled", name: "alice", request: REQUEST, words: "This browser already has a vault for alice." }],
+            [{ state: "cancelled", name: "alice", request: REQUEST, cause: "held", words: "This browser already has a vault for alice." }],
             [{ state: "none" }],
             ["dock/sign-up-app", "dock/sign-up-app"],
         ]);
@@ -641,7 +641,7 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         expect([sent.said, again.said, first.said, second.said, d.types(), d.sends]).toEqual([
             [unsent("not-made", "No new account is being made in this tab.")],
             [unsent("not-made", "No new account is being made in this tab.")],
-            [{ state: "cancelled", name: "alice", request: REQUEST, words: "alice is already taken. Choose another name." }],
+            [{ state: "cancelled", name: "alice", request: REQUEST, cause: "taken", words: "alice is already taken. Choose another name." }],
             [{ state: "none" }],
             ["dock/sign-up-app", "dock/sign-up-app", "dock/sign-up-app"],
             [],
@@ -837,7 +837,7 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         const [first, second] = [await d.says(ENROLLMENT), await d.says(ENROLLMENT)];
         expect([then, first.said, second.said, d.types(), d.sends]).toEqual([
             [unsent("not-in-front", "This app is not the one in front.")],
-            [{ state: "cancelled", name: "alice", request: REQUEST, words: "This device made a passkey, but it can't produce the secret this network derives your keys from." }],
+            [{ state: "cancelled", name: "alice", request: REQUEST, cause: "no-secret", words: "This device made a passkey, but it can't produce the secret this network derives your keys from." }],
             [{ state: "none" }],
             ["dock/sign-up-app", "dock/sign-up-app"],
             [],
