@@ -9,6 +9,10 @@
 // and no handle is in any address. And where this browser already holds the name (its vault, or its signing key with
 // no vault), the visit ends BEFORE the device is asked: no passkey is made for such a name.
 //
+// AND THE CHAIN IS ASKED WHETHER THE NAME IS AN ACCOUNT'S, BEFORE THE DEVICE IS (name-asked.ts): only its plain "no"
+// goes on. The new account's two public keys are kept with the vault made here, as bytes, while it carries the mark
+// (../store.ts `keepMadeKeys`), and the vault's frame answers them to the supervisor's `host` alone (`ks/made-keys`).
+//
 // `do=create` WITHOUT `new` (a passkey to take an existing account over) makes no vault and is held to none of this.
 //
 // THE PAGE ITSELF IS RUN (as ../own-unlock-page.test.ts runs it): page.ts and its own modules, loaded by an address
@@ -33,6 +37,8 @@ const SIGN_IN = `https://supervisor.${NETWORK}/sign-in.html?app=notes&pk_state=0
 const ID = `${bytesToHex(CHAIN)}:alice`;
 /** The passkey the device makes in this visit, and another that made a vault here before: the number each one's id is made of, and the number its answer is made of. */
 const MADE_NOW = { id: 0x09, answers: 0x2a };
+/** That passkey's id as the password manager is told it: the 16 bytes, in the address form of base64. */
+const MADE_ID = Buffer.from(new Uint8Array(16).fill(MADE_NOW.id)).toString("base64url");
 const ANOTHER = { id: 0x0b, answers: 0x3c };
 /** A secret key as it is typed: its 52 characters, of no account. */
 const TYPED = exportedSecretKey(new Uint8Array(32).fill(0x5a));
@@ -88,7 +94,13 @@ let went: string[];
 /** How often the device was asked to make a passkey. */
 let prompts: number;
 /** What happens elsewhere in this browser while the device's sheet is up. */
-let whileAsked: (() => void) | undefined;
+let whileAsked: (() => unknown) | undefined;
+/** What the node answers when it is asked whether a name is an account's (`/common/account-exists`): "no" unless a row says otherwise. */
+let nameSaid: () => Response;
+/** What was asked, in the order it was asked: the node about a name (the address it was asked at), and the device for a passkey. */
+let asked: string[];
+/** The passkeys the password manager was told are of no further use, by their ids. */
+let dropped: string[];
 /** How many pages this tab has opened. */
 let loads: number;
 
@@ -149,6 +161,9 @@ beforeEach(() => {
     went = [];
     prompts = 0;
     whileAsked = undefined;
+    nameSaid = () => new Response("false", { headers: { "Content-Type": "application/json" } });
+    asked = [];
+    dropped = [];
     loads = 0;
     // (What the page writes to the console where a visit fails is not this file's to show.)
     vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -157,18 +172,22 @@ beforeEach(() => {
     const tab = new Map<string, string>();
     const window: Record<string, unknown> = {
         sessionStorage: { setItem: (name: string, value: string) => void tab.set(name, value), getItem: (name: string) => tab.get(name) ?? null, removeItem: (name: string) => void tab.delete(name) },
-        PublicKeyCredential: {},
+        // THE PASSWORD MANAGER, as far as it can be told that a passkey is of no further use.
+        PublicKeyCredential: { signalUnknownCredential: async (told: { credentialId: string }) => void dropped.push(told.credentialId) },
         addEventListener: () => undefined,
     };
     // (The vault's own page: it is the top of its tab.)
     window.top = window;
+    // (Its address is the page's own, as each visit sets it: what names the vault's host to the password manager.)
+    Object.defineProperty(window, "location", { get: () => (globalThis as { location?: unknown }).location });
     vi.stubGlobal("window", window);
     // THE DEVICE: asked to make a passkey, it makes one at once, which answers the one input it is asked with 32 bytes.
     vi.stubGlobal("navigator", {
         credentials: {
             create: async () => {
                 prompts += 1;
-                whileAsked?.();
+                asked.push("device");
+                await whileAsked?.();
                 return {
                     rawId: new Uint8Array(16).fill(MADE_NOW.id).buffer,
                     response: {},
@@ -192,6 +211,10 @@ beforeEach(() => {
         const method = init?.method ?? "GET";
         if (path === "/common/chainid") return new Response(JSON.stringify(bytesToHex(CHAIN)));
         if (path === "/common/checkers") return new Response(packCheckers(HOST_CHECKERS) as BodyInit, { headers: { "Content-Type": "application/octet-stream" } });
+        if (path.startsWith("/common/account-exists")) {
+            asked.push(path);
+            return nameSaid();
+        }
         if (path.startsWith("/common/transit/") && method === "PUT") {
             transit.set(path, String(init?.body));
             return new Response(null, { status: 204 });
@@ -224,10 +247,10 @@ const unlockedBy = async (of: typeof MADE_NOW) => {
     const passkeys = await import("./passkey");
     return passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(of.id), secret: passkeys.passkeyAnswer({ first: new Uint8Array(32).fill(of.answers) })!, secretIs: "answer" });
 };
-/** Alice's own vault in this browser, made with what the passkey `ANOTHER` makes for her, and open: no mark. */
-const ownVaultHere = async () => {
+/** Alice's own vault in this browser, made with what the passkey `of` makes for her (`ANOTHER`, where none is said), and open: no mark. */
+const ownVaultHere = async (of: typeof MADE_NOW = ANOTHER) => {
     const ops = await import("./ops");
-    const kept = await unlockedBy(ANOTHER);
+    const kept = await unlockedBy(of);
     try {
         await ops.openVaultWith(kept, "alice", false, await ops.unlockBegins("alice"), false, false, false, true);
     } finally {
@@ -323,32 +346,154 @@ describe("a NEW account (`new=1`), and nothing of the name in this browser", () 
         const kept = await unlockedBy(MADE_NOW);
         const keys = ops.publicKeys(kept, "alice", 0n, 0n);
         kept.wipe();
-        expect({ left: left(), prompts, holds: holds() }).toEqual({ left: WITH_A_HANDLE, prompts: 1, holds: 1 });
+        expect({ left: left(), prompts, holds: holds(), dropped }).toEqual({ left: WITH_A_HANDLE, prompts: 1, holds: 1, dropped: [] });
         expect((await described()).made).toEqual({ account: "alice", ...keys });
         expect(record()?.provisional).toBe(true);
     });
 
-    it("THE MAKING FAILS (alice is signed out of this browser while the device's sheet is up): no address carries a handle, nothing is held, and the tab goes back once with the failure mark and the making's own words", { timeout: 60_000 }, async () => {
+    it("THE CHAIN IS ASKED ABOUT THE NAME FIRST, ONCE, AND THE DEVICE AFTER IT: at this page's own host, by the name, and it said the name is no account's", { timeout: 60_000 }, async () => {
+        await visit(true);
+        expect(asked).toEqual(["/common/account-exists?name=alice", "device"]);
+    });
+
+    it("THE MAKING FAILS (alice is signed out of this browser while the device's sheet is up): no address carries a handle, nothing is held, the tab goes back once with the failure mark and the making's own words, AND THE PASSWORD MANAGER IS TOLD THAT THE PASSKEY MADE HERE IS OF NO USE", { timeout: 60_000 }, async () => {
         // (What a sign-out leaves where she had no epoch: an odd number, one above the clock's. ../enter/epoch.ts
         // `raiseEpoch`.)
         whileAsked = () => jar.rewrite(EPOCH, String(RAISED_FIRST));
         await visit(true);
         // (`prompts`: the device WAS asked. This is the making's end, not the look before it.)
-        expect({ left: left(), prompts, holds: holds() }).toEqual({
+        expect({ left: left(), prompts, holds: holds(), dropped }).toEqual({
             left: [{ ...BACK, marks: { ...AS_IT_CAME, pk_error: "failed", pk_message: LOCKED_MEANWHILE } }],
             prompts: 1,
             holds: 0,
+            dropped: [MADE_ID],
+        });
+    });
+});
+
+describe("a NEW account (`new=1`): THE CHAIN IS ASKED WHETHER THE NAME IS AN ACCOUNT'S BEFORE THE DEVICE IS, and only its plain \"no\" goes on", () => {
+    it("THE NAME IS AN ACCOUNT'S: the device is never asked, no passkey and no vault is made, nothing is held, and the tab goes back once with the failure mark, why, and this page's words", { timeout: 60_000 }, async () => {
+        nameSaid = () => new Response("true");
+        await visit(true);
+        expect({ left: left(), prompts, holds: holds(), vault: record() !== undefined, asked }).toEqual({
+            left: [{ ...BACK, marks: { ...AS_IT_CAME, pk_error: "failed", pk_cause: "taken", pk_message: "alice is already an account." } }],
+            prompts: 0,
+            holds: 0,
+            vault: false,
+            asked: ["/common/account-exists?name=alice"],
+        });
+    });
+
+    it.each([
+        ["THE NODE HAS NO SUCH ADDRESS", () => new Response("", { status: 404 })],
+        ["THE NODE REFUSES, and its refusal's body is the word false", () => new Response("false", { status: 401 })],
+        ["THE ANSWER IS THE WORD IN QUOTES, not the plain word", () => new Response('"false"')],
+        ["THE ANSWER IS EMPTY", () => new Response("")],
+        ["THE ANSWER IS ANOTHER WORD", () => new Response("null")],
+        [
+            "NO ANSWER COMES",
+            (): Response => {
+                throw new Error("no answer");
+            },
+        ],
+    ])("%s: that is not \"no such account\": the device is never asked, nothing is made or held, and the tab goes back once with the failure mark, that the chain did not say, and this page's words", { timeout: 60_000 }, async (_what, said) => {
+        nameSaid = said;
+        await visit(true);
+        expect({ left: left(), prompts, holds: holds(), vault: record() !== undefined }).toEqual({
+            left: [{ ...BACK, marks: { ...AS_IT_CAME, pk_error: "failed", pk_cause: "not-read", pk_message: "The network could not be asked about alice. No passkey was made." } }],
+            prompts: 0,
+            holds: 0,
+            vault: false,
+        });
+    });
+});
+
+describe("a NEW account (`new=1`): ITS TWO PUBLIC KEYS ARE KEPT WITH THE VAULT WHILE IT CARRIES THE MARK, as the bytes the chain would hold", () => {
+    /** The two public keys the passkey made in this visit gives alice, as bytes. */
+    const madeNow = async () => {
+        const kept = await unlockedBy(MADE_NOW);
+        try {
+            return (await import("./ops")).publicKeyBytes(kept, "alice", 0n, 0n);
+        } finally {
+            kept.wipe();
+        }
+    };
+    const madeKeysAsked = async (service: string) => (await import("../answer")).answer(service, "host", { op: "ks/made-keys", account: "alice" });
+
+    it("THE RECORD HOLDS THE TWO PUBLIC KEYS AND NOTHING ELSE UNDER THAT NAME, each the 56 bytes of a key as the chain holds one, and the vault's frame answers them to the supervisor's `host` as those bytes", { timeout: 60_000 }, async () => {
+        await visit(true);
+        const keys = await madeNow();
+        expect(record()?.madeKeys).toStrictEqual({ owner: keys.owner, active: keys.active });
+        expect([keys.owner.length, keys.active.length]).toEqual([56, 56]);
+        expect(await madeKeysAsked("host")).toStrictEqual({ owner: keys.owner, active: keys.active });
+    });
+
+    it("ONLY THE SUPERVISOR'S `host` IS ANSWERED: an app that asks the same is refused in words, and is told nothing", { timeout: 60_000 }, async () => {
+        await visit(true);
+        await expect(madeKeysAsked("shop")).rejects.toThrow("not a request an app can make");
+    });
+
+    it("ONLY WHILE THE VAULT CARRIES THE MARK: once the vault is the account's own (`confirm`) the record holds the keys no more; and a record with no mark is answered neither key, whatever is written under that name in it", { timeout: 60_000 }, async () => {
+        await visit(true);
+        const keys = await madeNow();
+        const store = await import("../store");
+        await store.confirm(ID, store.locksOf(record()));
+        expect([record()?.provisional, record()?.madeKeys]).toEqual([undefined, undefined]);
+        // (Such a record is written by nothing: it is put into the browser's store as it lies, for this one question.)
+        rows.set(ID, { ...record(), madeKeys: keys });
+        expect(await madeKeysAsked("host")).toStrictEqual({});
+    });
+
+    it("A VAULT THAT IS THE ACCOUNT'S OWN IS WRITTEN NO KEYS: the writer that keeps them leaves such a record as it is", { timeout: 60_000 }, async () => {
+        await ownVaultHere();
+        const before = structuredClone(record());
+        const store = await import("../store");
+        await store.keepMadeKeys(ID, store.locksOf(record()), await madeNow());
+        expect(record()).toStrictEqual(before);
+    });
+
+    it("THE VAULT'S COUNT MOVED BETWEEN THE MAKING AND THE KEEPING (stood in for: as the page is about to read the vault its making has just left open, the record is left as a lock elsewhere in this browser leaves it, locked and one lock more counted): such a record is written no keys, no address carries a handle, nothing is held, the tab goes back once with the failure mark and the words of a lock that overtook, AND THE PASSWORD MANAGER IS TOLD THAT THE PASSKEY MADE HERE IS OF NO USE", { timeout: 60_000 }, async () => {
+        let moved = false;
+        // (This document's own database, over the same rows, with the one thing that happens elsewhere: once, at the
+        // first read of alice's record after this visit's making wrote its last, the opening, which is the read of
+        // the writer that keeps the keys.)
+        vi.stubGlobal(
+            "indexedDB",
+            fakeIndexedDBOver(rows, (id) => {
+                const there = record();
+                if (id !== ID || moved || !there?.provisional || there.cache === undefined) return;
+                moved = true;
+                const { cache: _open, proved: _proved, ...rest } = there;
+                rows.set(ID, { ...rest, locks: (there.locks ?? 0) + 1 });
+            }),
+        );
+        await visit(true);
+        expect({ moved, keys: record()?.madeKeys, left: left(), prompts, holds: holds(), dropped }).toEqual({
+            moved: true,
+            keys: undefined,
+            left: [{ ...BACK, marks: { ...AS_IT_CAME, pk_error: "failed", pk_message: LOCKED_MEANWHILE } }],
+            prompts: 1,
+            holds: 0,
+            dropped: [MADE_ID],
         });
     });
 });
 
 describe("a NEW account (`new=1`), and a vault of the name here that this visit does not make", () => {
-    it("THE MAKING ANSWERS THAT IT OPENED A VAULT (a sign-up with an invitation left alice's vault and her signing key here, made with a secret key; the node cannot say whether she exists; the same key is typed): no address carries a handle, nothing is held, and the tab goes back once with the failure mark and that a vault is here", { timeout: 60_000 }, async () => {
+    it("WHAT A SIGN-UP WITH AN INVITATION LEFT HERE (alice's vault with the mark, and her signing key beside it; her record cannot be read) GOES, because the chain said the name is no account's: the vault is made anew in this visit, the tab goes back once with the handle, and the key that sign-up kept is here no more", { timeout: 60_000 }, async () => {
         await signUpLeftHere();
         await visit(true, TYPED);
-        expect({ left: left(), holds: holds() }).toEqual({
-            left: [{ ...BACK, marks: { ...AS_IT_CAME, pk_error: "failed", pk_message: "This browser already has a vault for alice." } }],
+        expect({ left: left(), holds: holds(), mark: record()?.provisional, keys: ofAlice().filter(([id]) => id.startsWith("key:")) }).toEqual({ left: WITH_A_HANDLE, holds: 1, mark: true, keys: [] });
+    });
+
+    it("THE MAKING ANSWERS THAT IT OPENED A VAULT, not that it made one (stood in for: a vault of hers with no mark, which what this passkey unlocks opens, is put here while the device's sheet is up): no address carries a handle, nothing is held, the tab goes back once with the failure mark, that this browser holds the name, and this page's words, AND THE PASSWORD MANAGER IS TOLD THAT THE PASSKEY MADE HERE IS OF NO USE", { timeout: 60_000 }, async () => {
+        whileAsked = () => ownVaultHere(MADE_NOW);
+        await visit(true);
+        expect({ left: left(), prompts, holds: holds(), dropped }).toEqual({
+            left: [{ ...BACK, marks: { ...AS_IT_CAME, pk_error: "failed", pk_cause: "held", pk_message: "This browser already has a vault for alice." } }],
+            prompts: 1,
             holds: 0,
+            dropped: [MADE_ID],
         });
     });
 });
@@ -357,13 +502,13 @@ describe("a NEW account (`new=1`) for a name THIS BROWSER ALREADY HOLDS: the vis
     it.each([
         ["HER OWN VAULT IS HERE", ownVaultHere, true],
         ["NO VAULT OF HERS IS HERE, AND HER SIGNING KEY IS", keyHere, false],
-    ])("%s: the device is never asked, no passkey is made, nothing is held, what is kept here is as it was, and the tab goes back once with the failure mark alone", { timeout: 60_000 }, async (_what, kept, vault) => {
+    ])("%s: the device is never asked, no passkey is made, nothing is held, what is kept here is as it was, and the tab goes back once with the failure mark and that this browser holds the name, with no words", { timeout: 60_000 }, async (_what, kept, vault) => {
         await kept();
         const before = structuredClone(ofAlice());
         await visit(true);
         // (Byte for byte: `toStrictEqual` looks into what a row keeps sealed.)
         expect({ left: left(), prompts, holds: holds(), vault: record() !== undefined, kept: ofAlice() }).toStrictEqual({
-            left: [{ ...BACK, marks: { ...AS_IT_CAME, pk_error: "failed" } }],
+            left: [{ ...BACK, marks: { ...AS_IT_CAME, pk_error: "failed", pk_cause: "held" } }],
             prompts: 0,
             holds: 0,
             vault,
@@ -373,10 +518,11 @@ describe("a NEW account (`new=1`) for a name THIS BROWSER ALREADY HOLDS: the vis
 });
 
 describe("a passkey to take an EXISTING account over (`do=create` without `new`) is held to none of it", () => {
-    it("ALICE'S OWN VAULT IS HERE, and the passkey made now opens none of its wrappers: the device is asked once, the tab goes back once with the handle, and what is held under it says nothing of an account made", { timeout: 60_000 }, async () => {
+    it("ALICE'S OWN VAULT IS HERE, and the passkey made now opens none of its wrappers: the device is asked once, the tab goes back once with the handle, what is held under it says nothing of an account made, AND THE CHAIN IS ASKED NOTHING ABOUT THE NAME", { timeout: 60_000 }, async () => {
         await ownVaultHere();
         await visit(false);
         expect({ left: left(), prompts, holds: holds() }).toEqual({ left: WITH_A_HANDLE, prompts: 1, holds: 1 });
         expect((await described()).made).toBeUndefined();
+        expect(asked).toEqual(["device"]);
     });
 });

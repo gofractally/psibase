@@ -641,7 +641,7 @@ await each(`A PAGE WITH A SLOW PICTURE (answered after ${SLOW_MS} ms) is uncover
 const TABLES = [HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS];
 /** A host of files that is nobody's: the line the walk puts in the supervisor's list for the test app. */
 const WALK_HOST = `x-files.slot-walk-${A}.example`;
-/** The one frame of the supervisor's host that the dock's page holds (Home carry.ts `startCarrier`), by the element's own id, once it has said hello. */
+/** The one frame of the supervisor's host that the dock's page holds (Home carry.ts `startHostFrame`), by the element's own id, once it has said hello. */
 const hostFrame = async () => {
     const element = await page.waitForSelector('#iframe-client-host[data-ready="1"]', { state: "attached", timeout: T });
     const f = await element.contentFrame();

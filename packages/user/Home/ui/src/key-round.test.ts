@@ -14,7 +14,7 @@
 //
 // WHAT IS PLAYED: the tab's own storage; for the last group the dock's page as far as the making of the supervisor's
 // frame touches it (a document that makes one frame, a window that takes listeners). WHAT IS REAL: the rule and the
-// round (`keyLead`, `keyRound`, `roundAddress`), the carrier and its listener (carry.ts `startCarrier`), and the
+// round (`keyLead`, `keyRound`, `roundAddress`), the carrier and its frame's listener (carry.ts `startCarrier`, `startHostFrame`), and the
 // keeping of the fragment (kept-fragment.ts). (The tab's storage and the played page are those of the dock's earlier
 // test of a round the supervisor's frame asked for.)
 //
@@ -23,7 +23,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import { MESSAGE, PROTOCOL, READY, REQUEST, startCarrier } from "./carry";
+import { MESSAGE, PROTOCOL, READY, REQUEST, startCarrier, startHostFrame } from "./carry";
 import type { Parted } from "./desk";
 import { type Keeper, placeForRound, takeFragment } from "./kept-fragment";
 import { KEY_MARK, KEY_MARKS, type KeyLead, keepMark, keyLead, keyNote, keyRound, marksOf, roundAddress, signedLetsGo } from "./key-round";
@@ -467,7 +467,7 @@ describe("WHO IS HEARD: the frame the dock made, by its window and its origin; a
         vi.stubGlobal("document", { createElement: () => frame, body: { append: () => undefined } });
         vi.stubGlobal("window", { addEventListener: (type: string, hear: (event: object) => void) => void (type === "message" && listeners.push(hear)) });
         const told: unknown[] = [];
-        const carry = startCarrier(SUPERVISOR, {
+        const carry = startCarrier(startHostFrame(SUPERVISOR), {
             tell: (id, message) => void told.push([id, message]),
             who: () => d.facts.who ?? null,
             present: () => undefined,

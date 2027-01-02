@@ -46,7 +46,7 @@ import { frameDoors } from "./host/sign-out-frame";
 import { frameIdentity } from "./host/identity-frame";
 import { DOCK_APP, ofThisNetwork, requireDockForSubmit, originOfApp, serviceFromOrigin, underDock } from "./host/origin";
 import type { PressedRow } from "./host/publish-roots";
-import { signedButApart, takesUp, vaultSaid } from "./signed-mark";
+import { seesOwnPage, signedButApart, takesUp, vaultSaid } from "./signed-mark";
 
 /** The network's chain id, as `/common/chainid` answers: asked of the node itself, once, as this script starts (host/chain-id.ts). */
 const chainId: Promise<string> = askChainId();
@@ -314,6 +314,66 @@ window.addEventListener("message", (event) => {
             posting = false;
             port.close();
         });
+});
+
+/**
+ * One of the dock's three questions of an enrollment, answered with this frame's own hands (host/enroll.ts says what
+ * each is, and what it answers): this origin's storage; the sign-up service's `/status`, asked with no token; the
+ * vault's frame beside this one, asked as Supervisor's own `host`; and the auth service's record of the new name,
+ * asked as this browser's guest where it has a guest session (guest-session.ts `guestBearerFor`: the session the
+ * sign-in page made for the new passkey).
+ */
+const enrollAnswer = async (ask: unknown) => {
+    const [{ answerEnroll }, { answerOf }, { guestBearerFor }, { vaultRequest }, { AUTH_SERVICE, RECORD_PATH, RECORD_TYPE, recordOf, recordRequest }] = await Promise.all([
+        import("./host/enroll"),
+        import("./sign-in/new-here"),
+        import("./guest-session"),
+        import("./vault-client"),
+        import("../../../Vault/ui/src/auth-record"),
+    ]);
+    const [signup, auth] = [originOfApp("x-signup"), originOfApp(AUTH_SERVICE)];
+    // (Both are there: the listener below takes a question only from an origin of this network, made the same way.)
+    if (!signup || !auth) throw new Error("this frame has no network");
+    const vault = (request: Record<string, unknown>) => vaultRequest("host", "host", request);
+    return answerEnroll(ask, {
+        kept: window.localStorage,
+        now: () => Date.now(),
+        seesOwnPage,
+        status: () => answerOf(fetch(`${signup}/status`, { cache: "no-store" })),
+        madeKeys: (name) => vault({ op: "ks/made-keys", account: name }),
+        vaultApart: async () => {
+            const answer = await vault({ op: "ks/held", app: DOCK_APP });
+            const partition = answer.ok ? (answer.value as { partition?: unknown } | null)?.partition : undefined;
+            return typeof partition === "boolean" ? partition : undefined;
+        },
+        record: async (name) => {
+            const token = guestBearerFor(auth);
+            const res = await fetch(`${auth}${RECORD_PATH}`, {
+                method: "POST",
+                cache: "no-store",
+                headers: { "Content-Type": RECORD_TYPE, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                body: recordRequest(name) as BodyInit,
+            });
+            if (!res.ok) throw new Error("the account's record was not answered");
+            return recordOf(new Uint8Array(await res.arrayBuffer()));
+        },
+    });
+};
+
+// THE DOCK'S THREE QUESTIONS OF AN ENROLLMENT (host/enroll.ts), each with one port for its answer. Taken under the
+// conditions of the listener above, and from nobody else: this frame's parent, which is the top window, at the dock's
+// own origin on this network. Each is answered once on its port, and the port is closed: what could not be answered
+// is answered with nothing in it, which its asker reads as "could not be asked".
+const ENROLL_ASKS: ReadonlySet<unknown> = new Set(["dock/sign-up-app", "dock/enroll-begin", "dock/enrollment"]);
+window.addEventListener("message", (event) => {
+    if (!ENROLL_ASKS.has(event.data?.type) || window.parent !== window.top || !accepted(event) || event.origin !== originOfApp(DOCK_APP) || event.ports.length !== 1) return;
+    const [port] = event.ports;
+    void enrollAnswer(event.data)
+        .then(
+            (answer) => port.postMessage(answer),
+            () => port.postMessage({}),
+        )
+        .finally(() => port.close());
 });
 
 window.addEventListener("message", (event) => {

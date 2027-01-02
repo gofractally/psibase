@@ -433,6 +433,8 @@ export type Resume =
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }
+    /** An enrollment's round (enroll-round.ts): the passkey and the vault are made for the new name; `word` names the round. */
+    | { kind: "enroll"; name: string; word: string }
     /**
      * An owner action on a step of this page. `action` says which, where
      * the step can carry it on by itself when the visitor is back.
@@ -503,7 +505,7 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume): Prom
     const state = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
     // (From the dock's frame: the vault sends the visitor back to this page in a tab of its own. in-dock.ts.)
     const back = topAddress();
-    for (const name of ["pk", "pk_error", "pk_message"]) back.searchParams.delete(name);
+    for (const name of ["pk", "pk_error", "pk_cause", "pk_message"]) back.searchParams.delete(name);
     back.searchParams.set("pk_state", state);
     params = { ...params, ...wayWord(), return: back.href };
     // (And the vault's own page is told, by its frame here, the very address the visitor is sent to, every parameter
@@ -529,6 +531,11 @@ export interface Returned {
     unlocked?: Unlocked;
     /** Why there is nothing unlocked: Cancelled, Unsupported or another error. */
     error?: Error;
+    /**
+     * Beside a failure: the one word the vault's page says of why it made no passkey for a NEW name, where it says one
+     * (`pk_cause`; Vault ui passkey/page.ts `create`), as it came. Read by an enrollment's round alone.
+     */
+    cause?: string;
 }
 
 /**
@@ -543,7 +550,8 @@ export const takeReturn = async (): Promise<Returned | undefined> => {
     // (An address with none of the vault's marks is left as it is.)
     if (!state && !handle && error === null && !here.searchParams.has("pk_message")) return undefined;
     const message = here.searchParams.get("pk_message") ?? "";
-    for (const name of ["pk", "pk_error", "pk_message", "pk_state"]) here.searchParams.delete(name);
+    const cause = here.searchParams.get("pk_cause") ?? undefined;
+    for (const name of ["pk", "pk_error", "pk_cause", "pk_message", "pk_state"]) here.searchParams.delete(name);
     // What the vault's page sealed for the vault's frame in this page, if
     // it had to (`toVaultPage`): the fragment is the vault's, passed on
     // unread and taken out of the address with the rest.
@@ -579,6 +587,7 @@ export const takeReturn = async (): Promise<Returned | undefined> => {
     }
     return {
         resume: hop.resume,
+        ...(cause !== undefined ? { cause } : {}),
         error:
             error === "cancelled"
                 ? new Cancelled()

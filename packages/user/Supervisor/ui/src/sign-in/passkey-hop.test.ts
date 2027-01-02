@@ -13,9 +13,12 @@ vi.mock("../vault-client", () => ({
     },
 }));
 const left: string[] = [];
+/** The page's own address, as the visit finds it. */
+const PAGE = "https://supervisor.net.test/sign-in.html?app=tokens";
+let top = PAGE;
 vi.mock("./in-dock", () => ({
     leave: (href: string) => void left.push(href),
-    topAddress: () => new URL("https://supervisor.net.test/sign-in.html?app=tokens"),
+    topAddress: () => new URL(top),
 }));
 
 const HOP_KEY = "psibase.sign-in.passkey-hop.v1";
@@ -30,7 +33,24 @@ describe("the visit to the vault's passkey page", () => {
     beforeEach(() => {
         left.length = 0;
         waits.length = 0;
+        top = PAGE;
         window.sessionStorage.clear();
+    });
+    // THE ADDRESS THE VAULT'S PAGE SENDS THE VISITOR BACK TO is this page's own, with a mark for this visit and NONE OF
+    // THE MARKS OF A VISIT BEFORE IT that the address still holds: the vault's word of why it made no passkey for a new
+    // name (`pk_cause`) among them, which an address can hold alone and is then left in it at page load (`takeReturn`).
+    it("a new account's passkey, begun at an address that still holds the marks of a visit before it: the way back carries this visit's mark and none of those, the vault's page is asked to make one for the new name, and what was begun is kept for the tab", async () => {
+        const { makePasskey } = await import("./passkey");
+        const round = { kind: "enroll", name: "alice", word: "a".repeat(32) } as const;
+        top = `https://supervisor.net.test/sign-in.html?app=home&enroll=${round.word}&account=alice&pk=HANDLE&pk_error=failed&pk_cause=taken&pk_message=anything`;
+        answer = () => ({ ok: true, value: {} });
+        void makePasskey("alice", { isNew: true, fresh: false }, round);
+        await vi.waitFor(() => expect(left.length).toBe(1));
+        const to = new URL(left[0]).searchParams;
+        const back = new URL(to.get("return") ?? "").searchParams;
+        expect([[...back.keys()].sort(), back.get("enroll"), back.get("account")]).toEqual([["account", "app", "enroll", "pk_state"], round.word, "alice"]);
+        expect([to.get("do"), to.get("account"), to.get("new"), to.has("fresh")]).toEqual(["create", "alice", "1", false]);
+        expect(JSON.parse(window.sessionStorage.getItem(HOP_KEY) ?? "null")).toEqual({ state: back.get("pk_state"), resume: round });
     });
     it("the frame began it: the visitor is sent, with what the frame gave to pass on", async () => {
         const { readPasskey } = await import("./passkey");

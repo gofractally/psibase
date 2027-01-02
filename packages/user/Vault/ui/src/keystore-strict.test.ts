@@ -51,6 +51,7 @@ const WELL_FORMED: Record<keyof typeof KS_FIELDS, { request: Record<string, unkn
     "ks/app-public": { request: { op: "ks/app-public", account: "bob", app: "notes", roots: { enc: B(65), sig: B(65) } }, ends: /^invalid-input: (?!a root is)/ },
     "ks/app-decap": { request: { op: "ks/app-decap", account: "bob", app: "notes", expected: B(33), key: { kind: "child", label: "in", child: 7n }, items: [{ eph: B(33), context: B(6) }] }, ends: /^locked: / },
     "ks/account-keys": undefined,
+    "ks/made-keys": undefined,
     "ks/key-ask": { request: { op: "ks/key-ask", account: "bob", to: "alice", firstContact: B(65), app: "chat", nonce: B(16) }, ends: /^locked: / },
     "ks/key-answer": { request: { op: "ks/key-answer", account: "bob", app: "chat", kind: 1, ask: B(49) }, ends: /^locked: / },
     "ks/key-answer-open": { request: { op: "ks/key-answer-open", account: "bob", from: "alice", firstContact: B(65), app: "chat", answer: B(66) }, ends: /^locked: / },
