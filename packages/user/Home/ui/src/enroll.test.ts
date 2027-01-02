@@ -629,11 +629,25 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         expect([said, d.types(), d.sends]).toEqual([[unsent("not-made", "No new account is being made in this tab.")], ["dock/sign-up-app"], []]);
     });
 
+    it("(d) THE CHAIN'S RECORD HOLDS THE NEW ACCOUNT'S TWO KEYS (the frame says `active`): one was applied for this new account, and no further one goes. Refused AS IN A BLOCK, in that row's sentence, and not as no account being made; nothing is sent, and the record stays, WITH THE ROUND'S MARK: should the frame say `made` of the round again, a further one is refused as in a block still", async () => {
+        const d = await begun({ became: { is: "active", owner: OWNER, active: ACTIVE } });
+        const first = await d.says(submitOf());
+        const marked = d.record()?.inBlock;
+        d.facts.became = { is: "made", owner: OWNER, active: ACTIVE };
+        const second = await d.says(submitOf());
+        expect([first.said, marked, second.said, d.record()?.word, d.sends]).toEqual([
+            [unsent("in-a-block", "The network already has this new account's request.")],
+            true,
+            [unsent("in-a-block", "The network already has this new account's request.")],
+            WORD,
+            [],
+        ]);
+    });
+
     it.each([
-        ["the chain's record already names the keys", { is: "active", owner: OWNER, active: ACTIVE }, unsent("not-made", "No new account is being made in this tab."), true],
         ["a frame's word that there is no such round: the record goes", { is: "none" }, unsent("not-made", "No new account is being made in this tab."), false],
         ["what became of it could not be read", { is: "not-read" }, unsent("not-read", "The network could not be asked. Try again."), true],
-    ])("(d) ONLY WHILE A VAULT IS MADE AND THE CHAIN'S RECORD DOES NOT NAME ITS KEYS (%s): refused, and nothing is sent", async (_what, became, answer, keeps) => {
+    ])("(d) ONLY WHILE A VAULT IS MADE FOR THE ROUND (%s): refused, and nothing is sent", async (_what, became, answer, keeps) => {
         const d = await begun({ became });
         const { said } = await d.says(submitOf());
         expect([said, d.record() !== undefined, d.sends]).toEqual([[answer], keeps, []]);
@@ -779,21 +793,23 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         }
     });
 
-    it("IN THEIR TURN: in front, the host's sign-up app, a vault made, the bytes, on its way, in a block; each is refused while what comes before it stands", async () => {
-        const why = async (d: Awaited<ReturnType<typeof begun>>, bytes: unknown, app = "shop") => ((await d.says(submitOf(bytes), app)).said[0] as { why: string }).why;
+    it("IN THEIR TURN: in front, the host's sign-up app, a round in the tab, the chain's record not holding its keys yet, the bytes, in a block; each is refused while what comes before it stands", async () => {
+        const why = async (d: ReturnType<typeof dock>, bytes: unknown, app = "shop") => ((await d.says(submitOf(bytes), app)).said[0] as { why: string }).why;
         const bad = Uint8Array.of(1);
         const d = await begun({ became: { is: "active", owner: OWNER, active: ACTIVE } });
-        // (A round whose transaction is in a block already, with one of this tab's on its way.)
+        // (A round whose transaction is in a block already.)
         d.keeper.setItem(ROUND_KEY, JSON.stringify({ ...d.record(), inBlock: true }));
         d.facts.front = false;
         const whys = [await why(d, bad, "market")];
         d.facts.front = true;
         whys.push(await why(d, bad, "market"));
+        // (A tab with no round, and then this one, where the chain's record holds the keys: each is said before the bytes are looked at.)
+        whys.push(await why(dock(), bad));
         whys.push(await why(d, bad));
         d.facts.became = { is: "made", owner: OWNER, active: ACTIVE };
         whys.push(await why(d, bad));
         whys.push(await why(d, signed()));
-        expect(whys).toEqual(["not-in-front", "sign-in", "not-made", "bad-transaction", "in-a-block"]);
+        expect(whys).toEqual(["not-in-front", "sign-in", "not-made", "in-a-block", "bad-transaction", "in-a-block"]);
     });
 
     it("IN THEIR TURN: one on its way is said before the round's mark", async () => {

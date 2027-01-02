@@ -122,10 +122,12 @@ const shown = (name: unknown): string | undefined => (typeof name === "string" &
 export const ROUND_KEY = "psibase-home-enroll";
 /**
  * THE RECORD. `request`: the app's value, as text (hex.ts). `resume`: the app's place, WITHOUT ITS FRAGMENT (a place's
- * fragment has one keeper, kept-fragment.ts). `inBlock`: this round's signed transaction was answered "in a block";
- * it is not said to the app. `ended`: the supervisor's frame said that the round made no vault and why, and the app
- * was not told then (a signed transaction was asked for, or the app was not in front as the frame's word came); the
- * frame says that once, so the cause waits here for the app's `enrollment`.
+ * fragment has one keeper, kept-fragment.ts). `inBlock`: one was applied for this round's new account, so no further
+ * signed transaction goes: this round's was answered "in a block", or the supervisor's frame said that the chain's
+ * record of the name holds the two keys as one was asked to be sent. It is not said to the app. `ended`: the
+ * supervisor's frame said that the round made no vault and why, and the app was not told then (a signed transaction
+ * was asked for, or the app was not in front as the frame's word came); the frame says that once, so the cause waits
+ * here for the app's `enrollment`.
  */
 type Round = { app: string; name: string; request: string; resume: string; word: string; inBlock?: true; ended?: Cause };
 
@@ -336,7 +338,9 @@ export const enrollDesk = (hands: {
      *   the network has said that nobody is signed in (while it has not said who is: `not-read`);
      *   the frame is in front;
      *   it is the host's sign-up app's (another app's, or where the host names none: `sign-in`, as any guest's);
-     *   this tab holds that app's round, and a vault was made for it and the chain's record does not name its keys yet;
+     *   this tab holds that app's round, and a vault was made for it;
+     *   the chain's record of the name does not hold the new account's two keys yet (where it does: `in-a-block`, as
+     *   for one that was answered so: one was applied, and no further one goes);
      *   the bytes are ONE signed transaction, of at most 16,384 bytes, with exactly ONE action, whose service is the
      *   asking app's own account (sender, method, arguments, claim and proof are the app's);
      *   none of this tab's is on its way;
@@ -359,6 +363,14 @@ export const enrollDesk = (hands: {
         if (kept?.word !== round.word) return unsent("not-made");
         if (said.is === "not-read") return unsent("not-read");
         if (said.is === "none") dropRound(hands.tab);
+        if (said.is === "active") {
+            // THE CHAIN'S RECORD OF THE NAME HOLDS THE NEW ACCOUNT'S TWO KEYS: one was applied for this new account,
+            // and no further one goes. The app is told that, and not that no account is being made. It is what the
+            // round's mark says where it is read (below), so the mark is written here too: should the frame say
+            // `made` of this round again (a key of the account has changed since), a further one is refused still.
+            keepRound(hands.tab, { ...kept, inBlock: true });
+            return unsent("in-a-block");
+        }
         if (said.is !== "made") return unsent("not-made");
         const actions = readProof(signed);
         if (!actions || actions.length !== 1 || actions[0].to !== app) return unsent("bad-transaction");
