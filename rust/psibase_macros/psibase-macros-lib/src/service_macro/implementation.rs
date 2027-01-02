@@ -175,6 +175,19 @@ pub fn process_implementation(
         parameters_named_alike.push(quote! {
             const _: fn(#structs::#name) = |#structs::#name { #(#names: _),* }| {};
         });
+        if !names.is_empty() {
+            let named_here = names.len();
+            let not_named = format!(
+                "the interface does not name the parameters of `{name}` (`#[psio(positional)]`), so an implementation cannot be held to their order"
+            );
+            parameters_named_alike.push(quote! {
+                const _: () = assert!(
+                    <#structs::#name as #psio_attr::interface::Method>::PARAM_NAMES.len()
+                        == #named_here,
+                    #not_named
+                );
+            });
+        }
         let spelled = names
             .iter()
             .map(|name| name.to_string().trim_start_matches("r#").to_string());

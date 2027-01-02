@@ -547,4 +547,64 @@ mod tests {
             );
         }
     }
+
+    fn the_assertion_that_the_interface_names_the_parameters(action: &str, taken: usize) -> String {
+        let record: syn::Path = syn::parse_str(&format!(
+            "::sums_interface::service::action_structs::{action}"
+        ))
+        .unwrap();
+        let refusal = format!(
+            "the interface does not name the parameters of `{action}` (`#[psio(positional)]`), so an implementation cannot be held to their order"
+        );
+        without_spaces(quote::quote! {
+            const _: () = assert!(
+                <#record as psibase::psio::interface::Method>::PARAM_NAMES.len() == #taken,
+                #refusal
+            );
+        })
+    }
+
+    #[test]
+    fn an_implementation_takes_parameters_only_where_the_interface_names_them() {
+        use quote::quote;
+
+        let constants = unnamed_constants_of_the_service_module(service_macro_impl(
+            quote! { name = "sums", interface = "sums_interface::service" },
+            quote! {
+                mod service {
+                    #[action]
+                    fn init() {}
+
+                    #[action]
+                    fn add(a: i32, b: i32) -> i32 {
+                        a + b
+                    }
+                }
+            },
+            &method_number,
+        ));
+        let of = |action: &str| {
+            let record = format!("::sums_interface::service::action_structs::{action}");
+            constants
+                .iter()
+                .filter(|held| held.contains(&record))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of("add"),
+            [
+                the_pattern_that_names_each_parameter("add", &["a", "b"]),
+                the_assertion_that_the_interface_names_the_parameters("add", 2),
+                the_assertion_of_the_parameters_order("add", &["a", "b"]),
+            ]
+        );
+        assert_eq!(
+            of("init"),
+            [
+                the_pattern_that_names_each_parameter("init", &[]),
+                the_assertion_of_the_parameters_order("init", &[]),
+            ]
+        );
+    }
 }

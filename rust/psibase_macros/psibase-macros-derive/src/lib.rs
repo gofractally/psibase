@@ -398,10 +398,14 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// interface declares and the module lacks, an action the interface does
 /// not declare, a parameter of another type or of another name,
 /// parameters in another order, and another result are each a compile
-/// error that names the action. The arguments of a call are decoded with
-/// the interface's argument records, and the schema the service is
-/// deployed with (`Implementation`) is the interface's actions and events
-/// with the tables the `tables` option names.
+/// error that names the action. The order is held by the names the
+/// interface gives the parameters: an action it declares
+/// `#[psio(positional)]` can be implemented only if it takes none.
+///
+/// The arguments of a call are decoded with the interface's argument
+/// records, and the schema the service is deployed with
+/// (`Implementation`) is the interface's actions and events with the
+/// tables the `tables` option names.
 ///
 /// `name` is the account the interface declares. `interface` is the path
 /// of the interface's module from the root of its crate (`crate::..` for

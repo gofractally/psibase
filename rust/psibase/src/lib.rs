@@ -329,4 +329,26 @@ enum HeldToItsInterface {
     /// fn main() {}
     /// ```
     AnotherResult,
+
+    /// ```compile_fail,E0080
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     #[psio(positional)]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept-here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    APositionalActionWithParameters,
 }
