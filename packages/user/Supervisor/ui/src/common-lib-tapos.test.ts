@@ -4,25 +4,13 @@
 // are read as its build reads them.
 //
 // A transaction's header as a page builds it (gofractally/psibase#2512, doc/consensus/claims.md): for the block the
-// node's signing head names, counted from that head's time in one of two modes, with the budget for the proofs of
-// its signatures. The head is the vector file's (read, not copied).
+// node's signing head names, counted from that head's time, with the budget for the proofs of its signatures. The
+// head is the vector file's (read, not copied).
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, expect, test } from "vitest";
 
-import {
-    NO_HEAD_YET,
-    SEQUENCED_FLAG,
-    fetchHead,
-    hashTapos,
-    isSequenceRefusal,
-    nextSequence,
-    raiseSequence,
-    readSigningHead,
-    sequencedTapos,
-    signedElsewhereText,
-    timeText,
-} from "@psibase/common-lib/tapos";
+import { NO_HEAD_YET, fetchHead, hashTapos, readSigningHead, signedElsewhereText, timeText } from "@psibase/common-lib/tapos";
 
 const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as { signingHead: { packed: string }[] };
 const PACKED = Uint8Array.from(file.signingHead[0].packed.match(/../g)!, (pair) => parseInt(pair, 16));
@@ -95,43 +83,9 @@ test("a transaction with no signature states the budget 0, and one with two the 
 
 test("where the chain's limit does not cover the signatures no header is made: never a budget of 0 in its place", () => {
     expect(thrown(() => hashTapos({ ...HEAD, claimGasLimit: 10_000_000n }, 1))).toMatch(/^Error: the chain's limit for proofs does not cover one signature$/);
-    expect(thrown(() => sequencedTapos({ ...HEAD, claimGasLimit: 100_000_000n }, "alice", 2, new Map()))).toMatch(/^Error: the chain's limit for proofs does not cover 2 signatures$/);
+    expect(thrown(() => hashTapos({ ...HEAD, claimGasLimit: 100_000_000n }, 2))).toMatch(/^Error: the chain's limit for proofs does not cover 2 signatures$/);
 });
 
-test("a header that could not be made does not use up a sequence", () => {
-    const memory = new Map<string, number>();
-    expect(() => sequencedTapos({ ...HEAD, claimGasLimit: 10_000_000n }, "alice", 1, memory)).toThrow();
-    expect(sequencedTapos(HEAD, "alice", 1, memory).sequence).toBe(AT);
-});
-
-test("a sequence is the head's time or one above the last signed, per account; its header names the head's block and states the budget", () => {
-    const memory = new Map<string, number>();
-    expect(sequencedTapos(HEAD, "alice", 1, memory)).toStrictEqual({ expiration: "2027-01-15T08:00:00Z", flags: SEQUENCED_FLAG, refBlockIndex: 3, claimBudget: 12231, sequence: AT });
-    // A burst within one second of the head runs ahead of it.
-    expect([1, 2, 3].map(() => sequencedTapos(HEAD, "alice", 1, memory).sequence)).toStrictEqual([AT + 1, AT + 2, AT + 3]);
-    expect(sequencedTapos(HEAD, "alice", 1, memory).expiration).toBe("2027-01-15T08:00:04Z");
-    // Another account has its own.
-    expect(sequencedTapos(HEAD, "bob", 1, memory).sequence).toBe(AT);
-    // A later head is above the memory again.
-    expect(sequencedTapos({ ...HEAD, headTime: HEAD.headTime + 60n }, "alice", 1, memory).sequence).toBe(AT + 60);
-    // The chain's last, read after a refusal: the next is above it.
-    raiseSequence("bob", AT + 9, memory);
-    expect(sequencedTapos(HEAD, "bob", 1, memory).sequence).toBe(AT + 10);
-    raiseSequence("bob", AT, memory);
-    expect(sequencedTapos(HEAD, "bob", 1, memory).sequence).toBe(AT + 11);
-});
-
-test("a memory the chain could not hold is not believed", () => {
-    expect(nextSequence(AT, AT + 3600)).toBe(AT + 3601);
-    expect(nextSequence(AT, AT + 3601)).toBe(AT);
-    expect(nextSequence(0)).toBe(1);
-});
-
-test("the node's refusals for a used sequence are known, and the person's sentence is plain", () => {
-    expect(isSequenceRefusal("transaction sequence 1800000000 is not above the last of alice, 1800000000: this or a later transaction of the account was applied")).toBe(true);
-    expect(isSequenceRefusal("This transaction, or another of its account with the same sequence, was applied.")).toBe(true);
-    expect(isSequenceRefusal("A later transaction of this account was applied; sign it again.")).toBe(true);
-    expect(isSequenceRefusal("transaction has expired")).toBe(false);
-    expect(isSequenceRefusal("transaction's reference block is more than 120 blocks old")).toBe(false);
+test("the person's sentence for a sequence that another device used is plain", () => {
     expect(signedElsewhereText("alice")).toBe("Another transaction of alice was signed elsewhere a moment ago: try again.");
 });

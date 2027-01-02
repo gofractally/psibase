@@ -85,7 +85,7 @@ export const PROOF_WORDS = 200;
 export type SignedAction = { sender: string; service: string; method: string; /** The bytes of its arguments. */ size: number };
 /** A transaction's header as a row keeps it, its members named as the chain names them (and as a page that reads the log is handed them). */
 export type SignedTapos = {
-    /** Seconds since the epoch. Of a SEQUENCED transaction (`flags & 2`, common-lib tapos.ts) it is not a time: it is the sender's sequence number. */
+    /** Seconds since the epoch. Of a SEQUENCED transaction (`flags & 2`: common-lib transaction-bytes.ts `SEQUENCED_FLAG`) it is not a time: it is the sender's sequence number. */
     expiration: number;
     /** 1: do not broadcast; 2: sequenced. */
     flags: number;
