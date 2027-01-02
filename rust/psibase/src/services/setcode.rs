@@ -15,6 +15,26 @@ mod service {
     /// action, `setCodeStaged` or `setCodeByHash`, is told to `accounts`
     /// (`codeChanged`), which moves the account's `authSequence`; the
     /// code it runs already is no change.
+    ///
+    /// WHO SETS AN ACCOUNT'S CODE IS ITS PRIMARY ACCOUNT, on every road
+    /// (this action, `setCodeStaged`, `setCodeByHash`): the primary account
+    /// sends, or another sender uses up the primary's consent to exactly
+    /// this code (`authCode`, given earlier in the same transaction). A
+    /// primary account is its own primary, so it sets its own code by its
+    /// own send. A SUB-ACCOUNT'S OWN SEND IS NOT ENOUGH: without its
+    /// primary's consent to exactly this code it is refused, also where
+    /// its primary runs the action as it (`transact::runAs`); and a
+    /// sub-account cannot consent. Hosts run the code at some numbers of
+    /// an account unasked (`+1` answers its queries), and a primary may
+    /// name any signing service for a sub-account it makes.
+    ///
+    /// The code of a sub-account is REMOVED (no bytes) by its primary's
+    /// own send, or by `removeAllCode`: no consent to a removal exists.
+    ///
+    /// Aborts for a sender that is not the primary and has no such
+    /// consent: for a primary account, `sender must match service
+    /// account, ...`; for a sub-account, `the code of a sub-account is
+    /// set by its primary account: ...`.
     #[action]
     fn setCode(
         service: AccountNumber,
@@ -61,16 +81,15 @@ mod service {
     /// account's code. Where a chain has a billing service, whether the
     /// transaction is paid for is that service's to say.
     ///
-    /// What is new for the sender is one send for all the names, made or
-    /// not. An account already removed the code of a sub-account by the
-    /// sub-account's own `setCode`, run as it (`transact::runAs`), and by
-    /// that road a name that was never made had to be made first. Its
-    /// consent (`authCode`) replaces a sub-account's code and removes
-    /// none: it is refused for the hash of no code.
+    /// What it gives the sender is one send for all the names, made or
+    /// not. An account also removes the code of one sub-account by its
+    /// own `setCode` of that name with no bytes, whether the name was
+    /// ever made. Its consent (`authCode`) replaces a sub-account's code
+    /// and removes none: it is refused for the hash of no code.
     ///
     /// Aborts: for a sender that is a sub-account, which has no
-    /// sub-accounts and removes its own code with `setCode`; and as
-    /// `setCode` does for the removal of one name's code.
+    /// sub-accounts, and whose own code is removed by its primary
+    /// account; and as `setCode` does for the removal of one name's code.
     ///
     /// A NAME FLAGGED AS VERIFY CODE is the exception to "whatever code
     /// is there". Only the chain's administration flags one (`setFlags`
@@ -88,11 +107,19 @@ mod service {
     }
 
     /// The sender's consent, for the rest of this transaction, to one
-    /// `setCode` of `service` (the sender, or one of its numbered
-    /// sub-accounts) by any sender, with code whose SHA256 is `codeHash`,
-    /// under exactly this `vmType` and `vmVersion` (0: the chain's default
-    /// version, as in `setCode`).
-    /// Held in the service's memory; the `setCode` that uses it removes it.
+    /// `setCode`, `setCodeStaged` or `setCodeByHash` of `service` by a
+    /// sender that is not the sender of this action, with code whose
+    /// SHA256 is `codeHash`, under exactly this `vmType` and `vmVersion`
+    /// (0: the chain's default version, as in `setCode`).
+    /// Held in the service's memory; the action that uses it removes it.
+    ///
+    /// THE SENDER IS A PRIMARY ACCOUNT, and `service` is the sender or one
+    /// of its numbered sub-accounts. A sub-account consents to no code,
+    /// not even its own (`setCode`, "who sets an account's code").
+    ///
+    /// Aborts: `only a primary account may authorise code: its own, or
+    /// that of one of its sub-accounts`; `authCode names the hash of the
+    /// code to be set` for the hash of no code.
     #[action]
     fn authCode(service: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8) {
         unimplemented!()
@@ -117,6 +144,16 @@ mod service {
         unimplemented!();
     }
 
+    /// The sender takes the code staged for it (`stageCode` by `from`
+    /// under `id`), named by its hash; the staged row goes. `vmVersion`
+    /// 0 accepts the version the code was staged under, and any other
+    /// must name it.
+    ///
+    /// A SUB-ACCOUNT NEEDS ITS PRIMARY ACCOUNT'S CONSENT, given earlier in
+    /// the same transaction: `authCode(sender, codeHash, vmType, v)`,
+    /// where `v` is the version the code was staged under (0 where that
+    /// is the chain's default). The consent is used up. A primary account
+    /// needs none. See `setCode`, "who sets an account's code".
     #[action]
     fn setCodeStaged(
         from: AccountNumber,
@@ -206,9 +243,10 @@ mod service {
     /// some account runs, staged or holds. No bytes are sent and no size
     /// is stated. `vmType` and `vmVersion` are the ones the code is stored
     /// under, exactly: no default is put in the version's place (as
-    /// `holdCode` names it). The sender is the account itself, or the
-    /// account consented to exactly this code in this transaction
-    /// (`authCode`).
+    /// `holdCode` names it). The sender is the account's primary account
+    /// (a primary account itself), or that primary consented to exactly
+    /// this code in this transaction (`authCode`): `setCode`, "who sets
+    /// an account's code".
     ///
     /// The account is one more holder of the code and lets go of the code
     /// it ran; its flags stay its own. The change is told to `accounts`
@@ -216,8 +254,8 @@ mod service {
     /// tuple the account runs already changes nothing.
     ///
     /// Aborts: `unsupported type or version`; `empty code hash`; the words
-    /// of `setCode` for a sender that is neither the account nor
-    /// consented to; `code is not stored`.
+    /// of `setCode` for a sender that is neither the account's primary
+    /// nor consented to by it; `code is not stored`.
     #[action]
     fn setCodeByHash(service: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8) {
         unimplemented!()

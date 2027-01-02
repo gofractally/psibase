@@ -4,7 +4,7 @@ use super::owner::{as_owner, holders_of, module_of, owner_key};
 use super::owner_change::{alice_and_her_owner, asked_for, each_once, requests_of, told, Told};
 use super::owner_freeze::{
     by_its_code, decider_of, freeze, frozen, given_code, hold, is_frozen, open_account_takes_owner,
-    row_of, signs_in, NOT_THE_ACCOUNT,
+    row_of, signs_in, CONSENT_BY_A_PRIMARY, NOT_ITS_PRIMARY,
 };
 use super::*;
 use psibase::services::accounts::{NewAccountMode, ACTS_AS_PRIMARY, OWNER_FROZEN};
@@ -110,7 +110,14 @@ fn by_its_primary(action: Action) -> Action {
 }
 
 fn removes_the_code_of(sub: AccountNumber) -> Action {
-    as_owner(by_its_primary(psibase::remove_code_action(sub)))
+    as_owner(psibase::remove_code_action(sub))
+}
+
+fn removes_its_own_code(sub: AccountNumber) -> Action {
+    Action {
+        sender: sub,
+        ..psibase::remove_code_action(sub)
+    }
 }
 
 fn removes_all_code(under: AccountNumber) -> Action {
@@ -408,9 +415,9 @@ fn the_file_store_is_not_asked_as_a_sub_account_of_a_frozen_app(
 fn the_file_store_is_not_asked_by_the_code_of_a_sub_account_of_a_frozen_app(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let (_, owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
-    for (sub, its_own) in [(ALICES, &alices), (CAROLS, &carols)] {
-        given_code(&chain, sub, its_own);
+    let ([a, _, c, _], owner, _) = alice_and_carol_each_with_a_sub_account(&chain);
+    for (sub, primarys) in [(ALICES, &a), (CAROLS, &c)] {
+        given_code(&chain, sub, primarys);
         ok(push(
             &chain,
             vec![by_its_code(sub, asks_the_file_store(sub.base(), sub))],
@@ -554,13 +561,14 @@ fn a_consent_given_ahead_of_the_freeze_gives_a_sub_account_no_code_after_it(
     let ([_, b, c, _], owner, [alices, _]) = alice_and_carol_each_with_a_sub_account(&chain);
     let code = the_test_services_code(&chain);
     let stored = code_row_of(&chain, DEFINER).expect("the test service runs code");
-    let consent_and_code = |sub: AccountNumber, consenter: AccountNumber, of_stored_code: bool| {
+    let consent_and_code = |sub: AccountNumber, of_stored_code: bool| {
+        let primary = sub.base();
         if !of_stored_code {
-            return (consents(consenter, sub, &code), sets(BOB, sub, &code));
+            return (consents(primary, sub, &code), sets(BOB, sub, &code));
         }
         let (hash, version) = (stored.codeHash.clone(), stored.vmVersion);
         (
-            setcode::Wrapper::pack_from(consenter).authCode(sub, hash.clone(), 0, version),
+            setcode::Wrapper::pack_from(primary).authCode(sub, hash.clone(), 0, version),
             setcode::Wrapper::pack_from(BOB).setCodeByHash(sub, hash, 0, version),
         )
     };
@@ -570,39 +578,44 @@ fn a_consent_given_ahead_of_the_freeze_gives_a_sub_account_no_code_after_it(
         ok(push(&chain, vec![makes(sub, CAROL)], &[&c]));
     }
     let with_no_freeze = [
-        (CAROLS, CAROL, false),
-        (carols_second, CAROL, true),
-        (carols_third, carols_third, false),
-        (CAROLS_UNMADE, CAROL, false),
-        (account!("carol+8"), CAROL, true),
+        (CAROLS, false),
+        (carols_second, true),
+        (CAROLS_UNMADE, false),
+        (account!("carol+8"), true),
     ];
-    for (sub, consenter, of_stored_code) in with_no_freeze {
-        let (consent, code_by_bob) = consent_and_code(sub, consenter, of_stored_code);
+    for (sub, of_stored_code) in with_no_freeze {
+        let (consent, code_by_bob) = consent_and_code(sub, of_stored_code);
         ok(push(&chain, vec![consent, code_by_bob], &[&c, &b]));
         assert!(chain.code_hash_of(sub).is_some(), "{sub}");
     }
+    refused(
+        push(
+            &chain,
+            vec![
+                consents(carols_third, carols_third, &code),
+                sets(BOB, carols_third, &code),
+            ],
+            &[&b],
+        ),
+        CONSENT_BY_A_PRIMARY,
+    );
+    assert_eq!(chain.code_hash_of(carols_third), None);
     let rows_before = (row_of(&chain, ALICE), row_of(&chain, ALICES));
     told(&chain);
 
     let with_the_freeze_between = [
-        (ALICES, ALICE, false),
-        (ALICES, ALICE, true),
-        (ALICES, ALICES, false),
-        (ALICES_UNMADE, ALICE, false),
-        (ALICES_UNMADE, ALICE, true),
+        (ALICES, false),
+        (ALICES, true),
+        (ALICES_UNMADE, false),
+        (ALICES_UNMADE, true),
     ];
-    for (sub, consenter, of_stored_code) in with_the_freeze_between {
-        let (consent, code_by_bob) = consent_and_code(sub, consenter, of_stored_code);
-        let consent = if consenter == ALICE {
-            as_owner(consent)
-        } else {
-            consent
-        };
+    for (sub, of_stored_code) in with_the_freeze_between {
+        let (consent, code_by_bob) = consent_and_code(sub, of_stored_code);
         refused(
             push(
                 &chain,
-                vec![consent, as_owner(freeze(ALICE)), code_by_bob],
-                &[&owner, &alices, &b],
+                vec![as_owner(consent), as_owner(freeze(ALICE)), code_by_bob],
+                &[&owner, &b],
             ),
             &takes_no_code(sub),
         );
@@ -616,7 +629,7 @@ fn a_consent_given_ahead_of_the_freeze_gives_a_sub_account_no_code_after_it(
     ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
     refused(
         push(&chain, vec![sets(BOB, ALICES, &code)], &[&b]),
-        NOT_THE_ACCOUNT,
+        NOT_ITS_PRIMARY,
     );
     refused(
         push(&chain, vec![sets(ALICES, ALICES, &code)], &[&alices]),
@@ -646,6 +659,10 @@ fn the_accounts_service_itself_runs_an_action_as_a_sub_account_of_a_frozen_accou
 
     refused(
         push(&chain, vec![runs(sets(ALICES, ALICES, &code))], &[]),
+        NOT_ITS_PRIMARY,
+    );
+    refused(
+        push(&chain, vec![runs(sets(ALICE, ALICES, &code))], &[]),
         &takes_no_code(ALICES),
     );
     assert_eq!(chain.code_hash_of(ALICES), None);
@@ -656,7 +673,7 @@ fn the_accounts_service_itself_runs_an_action_as_a_sub_account_of_a_frozen_accou
 fn an_account_is_not_frozen_while_a_sub_account_runs_code(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let ([a, _, c, _], owner, [alices, _]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let ([a, _, c, _], owner, _) = alice_and_carol_each_with_a_sub_account(&chain);
     let code = the_test_services_code(&chain);
     let before = row_of(&chain, ALICE);
     told(&chain);
@@ -680,7 +697,7 @@ fn an_account_is_not_frozen_while_a_sub_account_runs_code(
     assert!(!exists(&chain, ALICES_UNMADE));
     the_freeze_is_refused_for(ALICES_UNMADE);
 
-    given_code(&chain, ALICES, &alices);
+    given_code(&chain, ALICES, &a);
     the_freeze_is_refused_for(ALICES);
     assert_eq!(told(&chain), (vec![], vec![]));
     for (sub, id) in [(ALICES, 1151), (ALICES_UNMADE, 1152)] {
@@ -694,10 +711,10 @@ fn an_account_is_not_frozen_while_a_sub_account_runs_code(
 fn the_owner_removes_the_code_of_each_sub_account_and_freezes_in_one_transaction(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let ([a, _, c, _], owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let ([a, _, c, _], owner, _) = alice_and_carol_each_with_a_sub_account(&chain);
     let code = the_test_services_code(&chain);
-    given_code(&chain, CAROLS, &carols);
-    given_code(&chain, ALICES, &alices);
+    given_code(&chain, CAROLS, &c);
+    given_code(&chain, ALICES, &a);
     ok(push(
         &chain,
         vec![
@@ -709,7 +726,6 @@ fn the_owner_removes_the_code_of_each_sub_account_and_freezes_in_one_transaction
     let whole = || {
         vec![
             removes_the_code_of(ALICES),
-            as_owner(makes(ALICES_UNMADE, ALICE)),
             removes_the_code_of(ALICES_UNMADE),
             as_owner(freeze(ALICE)),
         ]
@@ -719,7 +735,7 @@ fn the_owner_removes_the_code_of_each_sub_account_and_freezes_in_one_transaction
         actions.remove(left_out);
         actions
     };
-    let (removal_of_the_made, the_making, removal_of_the_unmade) = (0, 1, 2);
+    let (removal_of_the_made, removal_of_the_unmade) = (0, 1);
 
     refused(
         push(&chain, without(removal_of_the_made), &[&owner]),
@@ -730,8 +746,12 @@ fn the_owner_removes_the_code_of_each_sub_account_and_freezes_in_one_transaction
         &a_sub_account_runs_code(ALICES_UNMADE),
     );
     refused(
-        push(&chain, without(the_making), &[&owner]),
-        &format!("account {ALICES_UNMADE} does not exist"),
+        push(
+            &chain,
+            vec![as_owner(by_its_primary(removes_its_own_code(ALICES)))],
+            &[&owner],
+        ),
+        NOT_ITS_PRIMARY,
     );
     assert!(!is_frozen(&chain, ALICE));
     assert!(!exists(&chain, ALICES_UNMADE));
@@ -741,7 +761,7 @@ fn the_owner_removes_the_code_of_each_sub_account_and_freezes_in_one_transaction
 
     ok(push(&chain, whole(), &[&owner]));
     assert!(is_frozen(&chain, ALICE));
-    assert!(exists(&chain, ALICES_UNMADE));
+    assert!(!exists(&chain, ALICES_UNMADE));
     for sub in [ALICES, ALICES_UNMADE] {
         assert_eq!(chain.code_hash_of(sub), None, "{sub}");
         let called = push(&chain, vec![by_its_code(sub, mint(sub, 1161))], &[]);
@@ -789,11 +809,7 @@ fn a_code_row_that_names_no_code_does_not_stop_the_freeze(
 
     ok(push(
         &chain,
-        vec![
-            as_owner(makes(with_code, ALICE)),
-            removes_the_code_of(with_code),
-            as_owner(freeze(ALICE)),
-        ],
+        vec![removes_the_code_of(with_code), as_owner(freeze(ALICE))],
         &[&owner],
     ));
     assert!(is_frozen(&chain, ALICE));
@@ -805,12 +821,12 @@ fn a_code_row_that_names_no_code_does_not_stop_the_freeze(
 fn the_owner_removes_all_code_and_freezes_in_two_actions(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let ([a, _, _, _], owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let ([a, _, c, _], owner, _) = alice_and_carol_each_with_a_sub_account(&chain);
     let code = the_test_services_code(&chain);
     let (with_flags_alone, the_last) = (account!("alice+3"), account!("alice+255"));
     given_code(&chain, ALICE, &a);
-    given_code(&chain, ALICES, &alices);
-    given_code(&chain, CAROLS, &carols);
+    given_code(&chain, ALICES, &a);
+    given_code(&chain, CAROLS, &c);
     for never_made in [ALICES_UNMADE, the_last] {
         ok(push(
             &chain,
@@ -1018,9 +1034,9 @@ fn the_owners_two_actions_land_with_the_leave_and_code_of_its_own_under_every_na
 fn code_given_to_one_more_sub_account_does_not_stop_the_owners_two_actions(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let ([a, _, _, _], owner, [alices, _]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let ([a, _, _, _], owner, _) = alice_and_carol_each_with_a_sub_account(&chain);
     let code = the_test_services_code(&chain);
-    given_code(&chain, ALICES, &alices);
+    given_code(&chain, ALICES, &a);
     let gives_one_more_code = |sub: AccountNumber| {
         ok(push(
             &chain,
@@ -1052,7 +1068,7 @@ fn a_sub_account_does_not_remove_all_code(chain: psibase::Chain) -> Result<(), p
     let ([a, _, _, _], _, [alices, _]) = alice_and_carol_each_with_a_sub_account(&chain);
     let not_a_primary = "removeAllCode is sent by a primary account";
     given_code(&chain, ALICE, &a);
-    given_code(&chain, ALICES, &alices);
+    given_code(&chain, ALICES, &a);
 
     refused(
         push(&chain, vec![removes_all_code(ALICES)], &[&alices]),
@@ -1066,6 +1082,10 @@ fn a_sub_account_does_not_remove_all_code(chain: psibase::Chain) -> Result<(), p
         ),
         not_a_primary,
     );
+    refused(
+        push(&chain, vec![removes_its_own_code(ALICES)], &[&alices]),
+        NOT_ITS_PRIMARY,
+    );
     for name in [ALICE, ALICES] {
         assert!(chain.code_hash_of(name).is_some(), "{name}");
     }
@@ -1073,7 +1093,7 @@ fn a_sub_account_does_not_remove_all_code(chain: psibase::Chain) -> Result<(), p
     ok(push(
         &chain,
         vec![psibase::remove_code_action(ALICES)],
-        &[&alices],
+        &[&a],
     ));
     assert_eq!(chain.code_hash_of(ALICES), None);
     assert!(chain.code_hash_of(ALICE).is_some());
@@ -1084,13 +1104,8 @@ fn a_sub_account_does_not_remove_all_code(chain: psibase::Chain) -> Result<(), p
 fn removing_all_code_leaves_every_other_account_its_code(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let ([a, b, c, _], _, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
-    for (account, manager) in [
-        (ALICE, &a),
-        (ALICES, &alices),
-        (CAROL, &c),
-        (CAROLS, &carols),
-    ] {
+    let ([a, b, c, _], _, _) = alice_and_carol_each_with_a_sub_account(&chain);
+    for (account, manager) in [(ALICE, &a), (ALICES, &a), (CAROL, &c), (CAROLS, &c)] {
         given_code(&chain, account, manager);
     }
     let running = code_row_of(&chain, ALICE).expect("alice runs code");
@@ -1128,7 +1143,19 @@ fn the_administrations_hold_does_not_reach_a_sub_account(
     ok(push(&chain, vec![mint(CAROLS, 1172)], &[&carols]));
     assert_eq!(decider_of(&chain, CAROLS), auth_sig::SERVICE);
     assert!(!is_frozen(&chain, CAROLS));
-    given_code(&chain, CAROLS, &carols);
+
+    let code = the_test_services_code(&chain);
+    refused(
+        push(&chain, vec![sets(CAROLS, CAROLS, &code)], &[&carols]),
+        NOT_ITS_PRIMARY,
+    );
+    refused(
+        push(&chain, vec![sets(CAROL, CAROLS, &code)], &[&c]),
+        "carol is held",
+    );
+    assert_eq!(chain.code_hash_of(CAROLS), None);
+    hold(&chain, CAROL, false);
+    given_code(&chain, CAROLS, &c);
     Ok(())
 }
 
@@ -1223,7 +1250,7 @@ fn the_freeze_and_the_removal_reach_the_sub_accounts_of_a_long_name(
     ok(push(
         &chain,
         vec![
-            sets(made, made, &code),
+            sets(long, made, &code),
             consents(long, unmade, &code),
             sets(long, unmade, &code),
         ],
@@ -1250,7 +1277,7 @@ fn the_freeze_and_the_removal_reach_the_sub_accounts_of_a_long_name(
 fn removing_all_code_leaves_a_flagged_row_as_set_code_with_no_code_leaves_it(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let ([a, _, _, _], _, [alices, _]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let ([a, _, _, _], _, _) = alice_and_carol_each_with_a_sub_account(&chain);
     let code = the_test_services_code(&chain);
     let as_setcode = || setcode::Wrapper::pack_from(setcode::SERVICE);
     ok(push(
@@ -1265,14 +1292,14 @@ fn removing_all_code_leaves_a_flagged_row_as_set_code_with_no_code_leaves_it(
     let row_with_code = || {
         ok(push(
             &chain,
-            vec![setcode::Wrapper::pack_from(ALICES).setCode(
+            vec![setcode::Wrapper::pack_from(ALICE).setCode(
                 ALICES,
                 0,
                 VM_VERSION_PERFORMANCE,
                 code.size,
                 code.bytes.clone().into(),
             )],
-            &[&alices],
+            &[&a],
         ));
         row()
     };
@@ -1281,7 +1308,7 @@ fn removing_all_code_leaves_a_flagged_row_as_set_code_with_no_code_leaves_it(
     ok(push(
         &chain,
         vec![psibase::remove_code_action(ALICES)],
-        &[&alices],
+        &[&a],
     ));
     let as_set_code_leaves_it = row();
     assert!(as_set_code_leaves_it.is_some());

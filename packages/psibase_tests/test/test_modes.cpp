@@ -274,7 +274,7 @@ namespace
                   .newAccount(account, AuthAny::service, NewAccountMode::requireNew)
                   .succeeded());
       const auto stated = notCompressed(readWholeFile("TestModes.wasm"));
-      REQUIRE(t.from(account)
+      REQUIRE(t.from(account.base())
                   .to<SetCode>()
                   .setCode(account, 0, 0, stated.inflatedSize, stated.code)
                   .succeeded());

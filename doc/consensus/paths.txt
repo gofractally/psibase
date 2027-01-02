@@ -54,6 +54,9 @@ rust rust/psibase/src/kv_merkle.rs
 rust rust/psibase/src/snapshot.rs
 rust rust/psibase/src/native_tables.rs
 
+# Who may set an account's code (`code_sender`, which the code service asks)
+rust rust/psibase/src/account_number.rs
+
 # The store both nodes read and write
 cpp  libraries/psibase/native/src/psitriStorage.cpp
 cpp  libraries/psibase/native/src/usePsitri.cpp

@@ -570,7 +570,7 @@ fn a_consent_is_used_up_by_one_set_code_and_is_gone_with_its_transaction(
 }
 
 #[psibase::test_case(packages("Ipfs", "SetCode"))]
-fn only_the_account_or_the_primary_of_a_sub_account_consents_to_its_code(
+fn only_the_primary_account_consents_to_the_code_of_an_account(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let (alice, query, bob) = app_accounts(&chain);
@@ -578,7 +578,7 @@ fn only_the_account_or_the_primary_of_a_sub_account_consents_to_its_code(
     let (service1, query1) = (build(&wasm, b"service 1", 0), build(&wasm, b"query 1", 0));
     release(&chain, alice, "/v1", &service1, &query1, "<p>pages 1</p>");
 
-    let not_yours = "only the account itself, or the primary account of a sub-account";
+    let not_yours = "only a primary account may authorise code";
     // bob consents for alice, and for alice's sub-account: refused.
     let fault = refused(setcode::Wrapper::push_from(&chain, bob).authCode(
         alice,
@@ -650,12 +650,26 @@ fn only_the_account_or_the_primary_of_a_sub_account_consents_to_its_code(
         (None, None, None)
     );
 
-    // The primary's consent covers its sub-account; the sub-account's own does too.
-    sent(
+    // The primary's consent covers its sub-account; the sub-account's own is refused.
+    let fault = transact(
         &chain,
         vec![
             auth(alice, alice, &service1),
             auth(query, query, &query1),
+            deploy(alice, "/v1", true),
+        ],
+    )
+    .expect("a sub-account consents to no code");
+    assert!(fault.contains(not_yours), "{fault}");
+    assert_eq!(
+        (code_of(&chain, alice), code_of(&chain, query)),
+        (None, None)
+    );
+    sent(
+        &chain,
+        vec![
+            auth(alice, alice, &service1),
+            auth(alice, query, &query1),
             deploy(alice, "/v1", true),
         ],
     );

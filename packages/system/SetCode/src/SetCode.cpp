@@ -14,6 +14,12 @@
 //   code under any of the names is no error. Case C21 of
 //   doc/consensus/vectors/owner-change.json is the least this form is
 //   held to for it.
+// And of the rule that a sub-account's code needs its primary account:
+// - `authCode` is taken from the primary account alone (its own code,
+//   or that of one of its sub-accounts), and `setCode` and
+//   `setCodeStaged` for a sub-account are taken where its primary
+//   account sends or consented to exactly that code. This form still
+//   takes a sub-account's own send and its own consent.
 #include <psibase/UiEvent.hpp>
 #include <psibase/api.hpp>
 #include <psibase/dispatch.hpp>
@@ -322,6 +328,8 @@ namespace SystemService
                           uint8_t       vmVersion)
    {
       auto sender = getSender();
+      // TODO(cpp-catch-up): the sender is the primary account of `service`;
+      // a sub-account's own consent is refused
       check(sender == service || (service.subaccount() != 0 && sender == service.base()),
             "only the account itself, or the primary account of a sub-account, may "
             "authorise its code");
@@ -353,6 +361,8 @@ namespace SystemService
       // The account itself, or anyone the account gave its consent to for
       // exactly this code under exactly this VM type and version
       // (authCode): the consent is used up here.
+      // TODO(cpp-catch-up): a sub-account's own send is refused, in words of
+      // its own: its primary account sends, or consented
       if (getSender() != service)
          check(takeCodeAuth(service, codeHash, vmType, vmVersion),
                "sender must match service account, or the account must have authorised "
@@ -487,6 +497,8 @@ namespace SystemService
                 (vmVersion == 0 || staged->vmVersion == vmVersion),
             "staged code does not match");
       vmVersion = staged->vmVersion;
+      // TODO(cpp-catch-up): a sub-account needs its primary account's consent
+      // to exactly this code (authCode), which is used up here
       stagedCode.remove(*staged);
 
       auto account = codeTable.get(service);

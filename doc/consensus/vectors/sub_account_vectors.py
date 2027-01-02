@@ -141,39 +141,44 @@ KEEP, CLEAR, SET = "keep", "clear", "set"
 # to the account's row: whether the number moves (WITH_THE_BIT: only where bit 1 of `state`
 # changes), what becomes of bit 1 (the account acts as its primary), and of bit 0 (it is held).
 # `C1` and `C2` are two modules; "the version it is stored under" is the one `setCode` put in
-# the place of a 0.
+# the place of a 0. Who sends for an account's code is its primary account, which a primary
+# account is itself (`setcode` takes no code from a sub-account's own send); what is staged
+# for an account is taken by the account, which, where it is a sub-account, needs its
+# primary account's consent to that code (`setcode.authCode`) earlier in the transaction.
+ITS_PRIMARY = "the account's primary account"
+CONSENTED = "; for a sub-account, on its primary account's consent to that code"
 MOVE_STEPS = [
     # The code the account runs: every change of it moves the number and clears bit 1, in one
     # write; what leaves the code as it is does neither.
-    ("firstCode", "the account", "setcode.setCode", "C1; the account has no code",
+    ("firstCode", ITS_PRIMARY, "setcode.setCode", "C1; the account has no code",
      ALWAYS, CLEAR, KEEP),
-    ("otherCode", "the account", "setcode.setCode", "C2; the account runs C1",
+    ("otherCode", ITS_PRIMARY, "setcode.setCode", "C2; the account runs C1",
      ALWAYS, CLEAR, KEEP),
-    ("sameCode", "the account", "setcode.setCode", "C1; the account runs C1",
+    ("sameCode", ITS_PRIMARY, "setcode.setCode", "C1; the account runs C1",
      NEVER, KEEP, KEEP),
-    ("noCode", "the account", "setcode.setCode", "no bytes; the account runs C1",
+    ("noCode", ITS_PRIMARY, "setcode.setCode", "no bytes; the account runs C1",
      ALWAYS, CLEAR, KEEP),
-    ("noCodeStill", "the account", "setcode.setCode", "no bytes; the account has no code",
+    ("noCodeStill", ITS_PRIMARY, "setcode.setCode", "no bytes; the account has no code",
      NEVER, KEEP, KEEP),
     ("stageCode", "another account", "setcode.stageCode", "C2 for the account, which runs C1",
      NEVER, KEEP, KEEP),
     ("stagedCode", "the account", "setcode.setCodeStaged",
-     "C2, staged for it; the account runs C1", ALWAYS, CLEAR, KEEP),
+     "C2, staged for it; the account runs C1" + CONSENTED, ALWAYS, CLEAR, KEEP),
     ("stagedSame", "the account", "setcode.setCodeStaged",
-     "C1, staged for it; the account runs C1", NEVER, KEEP, KEEP),
+     "C1, staged for it; the account runs C1" + CONSENTED, NEVER, KEEP, KEEP),
     ("holdCode", "the account", "setcode.holdCode", "C1, which the account runs",
      NEVER, KEEP, KEEP),
-    ("firstCodeByHash", "the account", "setcode.setCodeByHash",
+    ("firstCodeByHash", ITS_PRIMARY, "setcode.setCodeByHash",
      "the code another account runs, under the version it is stored under; the account has "
      "no code", ALWAYS, CLEAR, KEEP),
-    ("otherCodeByHash", "the account", "setcode.setCodeByHash",
+    ("otherCodeByHash", ITS_PRIMARY, "setcode.setCodeByHash",
      "the code another account runs, under the version it is stored under; the account runs "
      "C1", ALWAYS, CLEAR, KEEP),
-    ("sameCodeByHash", "the account", "setcode.setCodeByHash",
+    ("sameCodeByHash", ITS_PRIMARY, "setcode.setCodeByHash",
      "C1, under the version it is stored under; the account runs C1", NEVER, KEEP, KEEP),
     ("authServiceCode", "the account's auth service", "setcode.setCode",
      "other code for the auth service itself", NEVER, KEEP, KEEP),
-    ("undone", "the account", "setcode.setCode",
+    ("undone", ITS_PRIMARY, "setcode.setCode",
      "C1; the account has no code; the next action of the transaction fails",
      NEVER, KEEP, KEEP),
     # Who decides for the account

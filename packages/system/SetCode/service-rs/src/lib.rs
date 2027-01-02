@@ -9,7 +9,10 @@
 //! native code tables. And two things more of gofractally/psibase#3612:
 //! an account takes code that is stored by its hash (`setCodeByHash`), and
 //! every change of the code an account runs is told to `accounts`
-//! (`codeChanged`), which moves the account's `authSequence`.
+//! (`codeChanged`), which moves the account's `authSequence`. And one
+//! rule more: the code of a sub-account is set only by its primary
+//! account, which sends or consents (`sent_by_primary_of`); the C++ form
+//! still takes a sub-account's own send and its own consent.
 //!
 //! THE BUILT MODULE HOLDS ONE LINE NUMBER OF THIS FILE: where `setEntry`
 //! inserts into the list of entries, an insert that can panic, and the
@@ -244,8 +247,11 @@ pub mod service {
     // Code taken by its hash (`setCodeByHash`)
     const NO_HASH: &str = "empty code hash";
     const HASH_NOT_STORED: &str = "code is not stored";
-    const NOT_A_PRIMARY: &str = "removeAllCode is sent by a primary account: a sub-account has no sub-accounts, and removes its own code with setCode";
+    const NOT_A_PRIMARY: &str = "removeAllCode is sent by a primary account: a sub-account has no sub-accounts, and its own code is removed by its primary account";
     const NOT_THE_ACCOUNT: &str = "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction";
+    const NOT_ITS_PRIMARY: &str = "the code of a sub-account is set by its primary account: it sends, or it has authorised exactly this code, with this vmType and vmVersion, (authCode) in this transaction";
+    const CONSENT_BY_A_PRIMARY: &str =
+        "only a primary account may authorise code: its own, or that of one of its sub-accounts";
     const CODE_SET_DAYS: u16 = 30;
     const TRANSACT: AccountNumber = account!("transact");
     const ACCOUNTS: AccountNumber = account!("accounts");
@@ -607,13 +613,34 @@ pub mod service {
         }
     }
 
+    // SAFETY OF A SUB-ACCOUNT'S CODE: hosts run the code at some numbers of
+    // an account unasked, and a primary account may name any signing
+    // service for a sub-account. So a sub-account's own send and its own
+    // consent give it no code: every road by which code is set asks this.
+    fn sent_by_primary_of(account: AccountNumber) -> bool {
+        get_sender() == code_sender(account)
+    }
+
+    fn check_sent_or_consented_by_primary(
+        service: AccountNumber,
+        code_hash: Checksum256,
+        vm_type: u8,
+        vm_version: u8,
+    ) {
+        let words = if service.is_subaccount() {
+            NOT_ITS_PRIMARY
+        } else {
+            NOT_THE_ACCOUNT
+        };
+        check(
+            sent_by_primary_of(service) || take_code_auth(service, code_hash, vm_type, vm_version),
+            words,
+        );
+    }
+
     #[action]
     fn authCode(service: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8) {
-        let sender = get_sender();
-        check(
-            sender == service || (service.is_subaccount() && sender == service.base()),
-            "only the account itself, or the primary account of a sub-account, may authorise its code",
-        );
+        check(sent_by_primary_of(service), CONSENT_BY_A_PRIMARY);
         check(
             codeHash != NO_CODE,
             "authCode names the hash of the code to be set",
@@ -706,15 +733,7 @@ pub mod service {
         if code.is_empty() {
             check(inflatedSize == 0, REMOVAL_STATES_NO_SIZE);
         }
-        // The account itself, or anyone the account gave its consent to for
-        // exactly this code under exactly this VM type and version
-        // (authCode): the consent is used up here.
-        if get_sender() != service {
-            check(
-                take_code_auth(service, code_hash, vmType, vm_version),
-                NOT_THE_ACCOUNT,
-            );
-        }
+        check_sent_or_consented_by_primary(service, code_hash, vmType, vm_version);
 
         if !code.is_empty() {
             check_stated_size(&refs, code_hash, vmType, vm_version, inflatedSize);
@@ -837,6 +856,7 @@ pub mod service {
             "staged code does not match",
         );
         let vm_version = staged.vmVersion;
+        check_sent_or_consented_by_primary(service, codeHash, vmType, vm_version);
         staged_table.remove(&staged);
 
         let mut account = code_row(&native, service).unwrap_or_else(|| new_code_row(service));
@@ -1101,9 +1121,9 @@ pub mod service {
     // staged or holds. `vmType` and `vmVersion` are the ones the code is
     // stored under, exactly: no default is put in the version's place (as
     // `holdCode` names it; a chain whose default is 0 stores code under 0).
-    // The sender is the account, or anyone the account gave its consent to
-    // for exactly this code (`authCode`); the consent is used up here,
-    // whether or not the row then changes.
+    // The sender is the account's primary account, or anyone that primary
+    // gave its consent to for exactly this code (`authCode`); the consent
+    // is used up here, whether or not the row then changes.
     //
     // The account is one more holder of the code, as after `setCode`, and
     // lets go of the code it ran. Its flags stay its own: nothing of
@@ -1116,12 +1136,7 @@ pub mod service {
             "unsupported type or version",
         );
         check(codeHash != NO_CODE, NO_HASH);
-        if get_sender() != service {
-            check(
-                take_code_auth(service, codeHash, vmType, vmVersion),
-                NOT_THE_ACCOUNT,
-            );
-        }
+        check_sent_or_consented_by_primary(service, codeHash, vmType, vmVersion);
         let refs = CodeRefCountTable::read_write();
         let native = native(KvMode::ReadWrite);
         let Some(size) = stored_size(&refs, &native, codeHash, vmType, vmVersion) else {

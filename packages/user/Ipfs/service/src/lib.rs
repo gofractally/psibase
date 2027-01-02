@@ -712,15 +712,15 @@ pub mod service {
     /// sender's app (gofractally/psibase#2482; `../APP.md`), in this one
     /// action:
     ///
-    /// 1. For each of `code`: the file at `name` in that folder is the code
-    ///    of the sender (`sub` 0) or of its sub-account `sub`. Where the
-    ///    The file is a module as it was compiled; it is read, and the
-    ///    code it is set as is one Brotli stream that holds it NOT
-    ///    compressed (`psibase::code_not_compressed`), with the file's
-    ///    length as the size stated. Where the account already runs that
-    ///    code, nothing more is done for it. Otherwise `setcode.setCode`
-    ///    is called for the account, which the sender must have consented
-    ///    to in this transaction, for exactly that code:
+    /// 1. For each of `code`: the file at `name` in that folder is the code of
+    ///    the sender (`sub` 0) or of its sub-account `sub`. The file is a module
+    ///    as it was compiled; it is read, and the code it is set as is one Brotli
+    ///    stream that holds it NOT compressed (`psibase::code_not_compressed`),
+    ///    with the file's length as the size stated. Where the account already
+    ///    runs that code, nothing more is done for it. Otherwise
+    ///    `setcode.setCode` is called for the account, which the sender's primary
+    ///    account (the sender itself, unless it is a sub-account) must have
+    ///    consented to in this transaction, for exactly that code:
     ///    `setcode.authCode(account, sha-256 of that stream, 0, 0)`
     ///    (`psibase::app_deploy::deployed_code_hash`; VM type 0 and the
     ///    chain's default version, as it is set here).
