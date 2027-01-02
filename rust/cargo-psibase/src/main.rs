@@ -1604,7 +1604,17 @@ async fn build_service(
         return Ok(());
     }
     // (a run that stops below leaves no record: the service is made again)
-    let _ = fs::remove_file(&made_from);
+    remove_earlier_build(&[
+        &made_from,
+        output_file,
+        &partial_name(output_file),
+        schema_file,
+        &partial_name(schema_file),
+        ui_events_file,
+        &partial_name(ui_events_file),
+        query_file,
+        &partial_name(query_file),
+    ])?;
     pretty(
         "Creating",
         &format!(
@@ -1705,6 +1715,18 @@ fn printed_interface(printed: &[u8], service: &str) -> Result<GeneratedInterface
         )
     })?;
     Ok(printed)
+}
+
+fn remove_earlier_build(files: &[&Path]) -> Result<(), Error> {
+    for file in files {
+        match fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("Failed to remove {}", file.display()))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn carries_an_interface(module: &Path) -> bool {
@@ -2631,6 +2653,38 @@ mod tests {
         fs::write(&file, module_with(&[("service.psif", b"not a frame")])).unwrap();
         assert!(!carries_an_interface(&file));
         assert!(!carries_an_interface(&dir.path().join("none.wasm")));
+    }
+
+    #[test]
+    fn what_an_earlier_build_left_is_removed_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let module = dir.path().join("example.wasm");
+        let neighbour = dir.path().join("example-two.wasm");
+        let left = [
+            module.clone(),
+            partial_name(&module),
+            service_made_from_path(&module),
+            module.with_extension("schema.json"),
+        ];
+        for file in left.iter().chain([&neighbour]) {
+            fs::write(file, b"of an earlier build").unwrap();
+        }
+        let never_there = module.with_extension("query.graphql");
+        let mut files: Vec<&Path> = left.iter().map(PathBuf::as_path).collect();
+        files.push(&never_there);
+        remove_earlier_build(&files).unwrap();
+        let there: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(there, [neighbour]);
+
+        let not_a_file = dir.path().join("a-directory.wasm");
+        fs::create_dir(&not_a_file).unwrap();
+        assert!(remove_earlier_build(&[&not_a_file])
+            .unwrap_err()
+            .to_string()
+            .starts_with("Failed to remove "));
     }
 
     #[test]

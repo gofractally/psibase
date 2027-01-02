@@ -34,7 +34,9 @@ library has not changed, and this run is to read what this CARGO_PSIBASE makes.
 
 The first module built is then written back without its sections, as a
 CARGO_PSIBASE that placed none left it, beside everything else its build left:
-the next build must make it again, the same bytes as before.
+the next build must make it again, the same bytes as before. And once more,
+for a build whose tester is not there: it must fail and leave neither the
+module nor any of the files a build writes beside it.
 
 Then one line for each module (its size, each section's size) and the count
 of modules that carry their interface.
@@ -309,7 +311,7 @@ def main(arguments):
     os.makedirs(started, exist_ok=True)
     env = dict(os.environ, CARGO_NET_OFFLINE='true')
 
-    def built(name, manifest, package, path, again=False):
+    def built(name, manifest, package, path, again=False, tester=tester):
         command = [builder, 'build', '--manifest-path', os.path.join(top, manifest),
                    '--target-dir', target, '--psitest', tester]
         if package:
@@ -343,6 +345,22 @@ def main(arguments):
                 if not built(name, manifest, package, path, again=True) or read(path) != module:
                     raise Wrong('left without its sections where its build leaves it, the '
                                 'module was not made again as it was')
+                with open(path, 'wb') as file:
+                    file.write(module[:first])
+                stem = path[:-len('.wasm')]
+                written = [path, path + '.partial', path + '.from'] + [
+                    stem + ending for ending in ('.schema.json', '.ui-events.json',
+                                                 '.query.graphql')]
+                if built(name, manifest, package, path, again=True,
+                         tester=os.path.join(work, 'no-tester-here')):
+                    raise Wrong('built with a tester that is not there')
+                left = [file for file in written if os.path.lexists(file)]
+                if left:
+                    raise Wrong('a build that could not run its schema generator left %s'
+                                % ', '.join(left))
+                if not built(name, manifest, package, path, again=True) or read(path) != module:
+                    raise Wrong('after a build that failed, the module was not made again as '
+                                'it was')
         except (Wrong, IndexError, KeyError, ValueError) as error:
             failed += 1
             say('%s: FAILED\n    %s' % (name, error))
