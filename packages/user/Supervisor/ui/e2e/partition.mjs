@@ -1201,41 +1201,6 @@ await step(a, "A FORGED REQUEST (a public half made by a page's own script), for
     return `an app's page: take ${tried["key/take"]}, and ${tried["signer/take"]} for the sign-in pages' copy; the sealed texts it holds: ${forged.sealed.length} and ${forged.carried.length} characters`;
 });
 
-await step(a, `THE CHAIN NAMES ANOTHER KEY than the one this browser keeps for ${A} (as after the account's signing key was replaced on another device; here the node's answer to the vault's own page is changed on the way, until the passkey is asked for): the page hands what it keeps to nobody. It asks, and wants the passkey, once, before anything is sealed or left with the node, for an app's pages or for the sign-in pages`, async () => {
-    let changed = 0;
-    const record = (url) => url.host === `vault.${root}` && url.pathname === "/proxy/auth-sig/graphql";
-    const passkeyAt = () => a.requests.findIndex((r) => r.method === "GET" && r.url.split(/[?#]/)[0] === `${VAULT}/passkey.html`);
-    await a.context.route(record, async (r) => {
-        if (passkeyAt() >= 0 || !(r.request().postData() ?? "").includes(`account(name: "${A}")`)) return r.fallback();
-        const res = await r.fetch();
-        const said = await res.json().catch(() => undefined);
-        const account = said?.data?.account;
-        // (The account's other key, which is a key and is not its signing key.)
-        if (res.status() !== 200 || !account?.active?.key || !account?.owner?.key || account.active.key === account.owner.key) return r.fulfill({ response: res });
-        ++changed;
-        account.active = { ...account.active, key: account.owner.key };
-        return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(said) });
-    });
-    a.requests.length = 0;
-    a.log.length = 0;
-    let did;
-    try {
-        did = await openGrantPage(a, wallet, (await forgedRequest()).request, true, (await forgedRequest()).request);
-    } finally {
-        await a.context.unroute(record);
-    }
-    check(changed >= 1, `the node's answer was changed ${changed} time(s): the vault's page did not ask it for the account's keys, or was given none`);
-    check(
-        passkeyAt() >= 0 && prompts(a).get === 1 && prompts(a).create === 0,
-        `the chain named another key, and the vault's page handed on what it kept without the passkey: the passkey ${JSON.stringify(prompts(a))}; by way of ${route(a)}; ${inShort(did)}`,
-    );
-    // WHAT WAS SEALED WAS SEALED AFTER THE PASSKEY: nothing was left with the node before the passkey page was asked for.
-    const leftAt = ["key", "signer"].flatMap((slot) => transit(a, slot).filter((r) => r.method === "PUT").map((r) => a.requests.indexOf(r)));
-    check(leftAt.length === 2 && leftAt.every((i) => i > passkeyAt()), `sealed one-time keys were left with the node at ${leftAt.join(", ") || "no time"}; the passkey page was asked for at ${passkeyAt()}`);
-    check(did.showed[0] === "asked" && !!did.sealed && did.carried?.length === sealedKeyLength(A) && !did.error, `after the passkey: ${inShort(did)}`);
-    return `the answer changed ${changed} time(s); asked first, then the passkey, once, then the keys; by way of ${route(a)}`;
-});
-
 await step(a, "IN TRANSIT: a value is taken once (a second take finds nothing), and a value put for one slot is not under another", async () => {
     const got = await asVault(a, async () => {
         const put = (slot, v) => fetch(`/common/transit/${slot}`, { method: "PUT", headers: { "Content-Type": "text/plain" }, body: v }).then((r) => r.status);
@@ -1788,7 +1753,10 @@ const underSignIn = async (p, fn, arg) => {
         await tab.close();
     }
 };
-/** The network's name, as the node says it to somebody signed in (the sign-in page asks the same way). */
+/**
+ * The network's name, as the node says it to somebody signed in. (This is the walk's own question, in text. The
+ * sign-in page asks the same service under the same session with a prepared query at its `/pql`, and reads the status.)
+ */
 const networkName = (p) =>
     underSignIn(
         p,

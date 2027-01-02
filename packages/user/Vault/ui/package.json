@@ -4,10 +4,12 @@
     "version": "0.0.0",
     "scripts": {
         "dev": "vite",
-        "build": "node ../../../if-build-needed.mjs 'tsc -b --noEmit && yarn lint && vite build'",
+        "queries": "node prepare-queries.mjs",
+        "build": "node prepare-queries.mjs && node ../../../if-build-needed.mjs ../../../system/AuthSig/schema.bin 'tsc -b --noEmit && yarn lint && vite build'",
+        "typecheck": "node prepare-queries.mjs && tsc -b --noEmit --force",
         "lint": "eslint .",
         "preview": "vite preview",
-        "test": "vitest run"
+        "test": "node prepare-queries.mjs && vitest run"
     },
     "dependencies": {
         "@noble/curves": "^1.9.0",

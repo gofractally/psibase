@@ -221,7 +221,7 @@ if (lacking.length) {
     process.exit(2);
 }
 /** The chain's command line and what a walk prepares its chain with (chain-tool.mjs, beside this). */
-const { P, fuel, setPreAdded } = chainTool({ cli, chainDir: process.env.CHAIN_DIR, host: process.env.PSIBASE_HOST ?? "psibase.localhost" });
+const { P, setPreAdded } = chainTool({ cli, chainDir: process.env.CHAIN_DIR, host: process.env.PSIBASE_HOST ?? "psibase.localhost" });
 
 const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === who;
 
@@ -565,7 +565,7 @@ await step(p, `"Your apps" of ${A}, who added nothing, has Favor, the App Store 
 
 // THE APPS THIS WALK OPENS, IN THE DOCK. The dock shows and frames only what the App Store says is the account's
 // (README, decision 45): the network's pre-added apps and what the account added from the store's list. A chain
-// booted by demo-chain.sh pre-adds the Wallet, Files, Profile, Resources, Contacts and Favor, and its store lists
+// booted by demo-chain.sh pre-adds the Wallet, Files, Profile, Contacts and Favor, and its store lists
 // the apps whose packages carry a listing (the packages list themselves, at a boot and at an install:
 // packages/user/AppStore/STORE.md, "A package that lists itself"; nothing is uploaded or listed by hand). The
 // test's asking app is in no package (the walk lists it itself), and a new account has not added Invite. The
@@ -578,9 +578,8 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     } catch {
         // (It exists: this chain was used before.)
     }
-    // (100 of the network's token that wait for it, released by the producer from what genesis holds; its fuel is the transfer below.)
+    // (100 of the network's token that wait for it, released by the producer from what genesis holds.)
     P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "release", data: { to: SHOP, amount: { value: 1000000 } } }]));
-    fuel(SHOP);
     // THE APP'S FOLDER (packages/user/Ipfs/APP.md), made here: a front page of its own, the test plugin, and what
     // the store says of it. Stored in the account's files, deployed as its site, and listed, each as the account.
     const folder = path.join(process.env.CHAIN_DIR, `${SHOP}-app`);
@@ -608,8 +607,6 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     const had = (await seen(page)).apps;
     check(!had.includes(SHOP), `${SHOP} is in ${A}'s dock before the walk put it there: an earlier run did not put the list back`);
     const wanted = [...before, ...NEEDED.filter((app) => !before.includes(app))];
-    // (The store's account pays for its own action.)
-    fuel("appstore");
     setPreAdded(wanted);
     // (Put back however the walk ends: a failed step ends the process.)
     process.on("exit", () => {
@@ -1916,7 +1913,6 @@ const LISTED = [
     { app: "ipfs", name: "Files", shows: /Your files/ },
     { app: "contacts", name: "Contacts", shows: /Add a contact/ },
     { app: "profiles", name: "Profile", shows: /Display name/ },
-    { app: "vserver", name: "Resources", shows: /fuel|disk|Resources/i },
     // Favor still uses the older supervisor in a frame of its own: where frames' storage is kept apart it comes up but
     // not signed in (it has no client plugin to be moved to yet). Said, not failed, in that mode only.
     // OPENING FAVOR ASKS NOTHING. (This account came by a host's sign-up: it has nobody in Favor to show. The press

@@ -30,7 +30,6 @@ services = [
     "packages/system/AuthNone/include",
     "packages/system/AuthSig/include",
     "packages/system/CpuLimit/include",
-    "packages/system/Credentials/service/cpp/include",
     "packages/system/Db/include",
     "packages/system/Producers/include",
     "packages/system/HttpServer/include",
@@ -41,7 +40,6 @@ services = [
     "packages/system/VerifyBr1/include",
     "packages/system/VerifyK1/include",
     "packages/system/VerifyR1/include",
-    "packages/system/VirtualServer/service/cpp/include",
     "packages/local/XAdmin/include",
     "packages/local/XDb/include",
     "packages/local/XEvents/include",
@@ -67,7 +65,7 @@ services = [
 # include directories of `psio` as a service is given it).
 [psio]
 folder = "external/psio"
-commit = "c9504032f069cdb49c6d6b7f6cf6a7add4a0413d"
+commit = "1bfcab53b6790cb61852403293948770614ce07d"
 headers = ["cpp/include", "cpp/external/xxhash"]
 
 # Boost: headers only. It is not in this tree: whoever builds says where

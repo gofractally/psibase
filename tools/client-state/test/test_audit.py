@@ -7,6 +7,7 @@ one that must pass (fixtures/, written by make-fixtures.py); and the result rule
 import atexit
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -55,6 +56,12 @@ class Build:
                 # (Uncompressed under data/, as Profiles' and Sites' plugins are packaged; `.br` under site/.)
                 z.writestr(("site/%s/client/client-plugin.wasm.br" if compressed else "data/%s/client/client-plugin.wasm") % account, fixture(wasm))
         return self
+
+    def declared(self, content):
+        path = os.path.join(self.dir, "declared-packages.txt")
+        with open(path, "w") as f:
+            f.write(content)
+        return path
 
     def result(self, package, content):
         os.makedirs(os.path.join(self.dir, "client-state"), exist_ok=True)
@@ -347,6 +354,57 @@ class Run(unittest.TestCase):
         row = [line for line in said.splitlines() if line.startswith("typed ")][0].split()
         self.assertEqual(row[2], "picture")
         self.assertEqual(row[8], "n")
+
+    def test_a_package_file_the_build_does_not_declare_fails_by_name_with_its_cure_and_is_not_read(self):
+        build = Build().package("Typed", "typed", "typed.json").package("TextAmt", "textamt", "amount-as-text.json")
+        code, said = self.run_tool(build)
+        self.assertEqual(code, 1, said)
+        self.assertIn("textamt is a new plugin (on neither list) and fails S1", said)
+        declared = build.declared("Typed.psi\n")
+        code, said = self.run_tool(build, extra=("--declared", declared))
+        self.assertEqual(code, 1, said)
+        self.assertIn("RESULT: 1 thing(s) break the result rule", said)
+        self.assertIn(
+            "TextAmt.psi is in the packages folder and this build does not declare it. A package that left the tree is "
+            "added to cmake/RetiredPackages.cmake, which removes the file at the next configure.", said)
+        self.assertNotIn("textamt", said)
+        os.remove(os.path.join(build.packages, "TextAmt.psi"))
+        code, said = self.run_tool(build, extra=("--declared", declared))
+        self.assertEqual(code, 0, said)
+
+    def test_exit_1_and_the_name_for_a_declared_package_file_the_build_did_not_make(self):
+        build = Build().package("Typed", "typed", "typed.json")
+        code, said = self.run_tool(build, extra=("--declared", build.declared("Absent.psi\nTyped.psi\n")))
+        self.assertEqual(code, 1, said)
+        self.assertIn("Absent.psi is declared by this build and is not in", said)
+        code, said = self.run_tool(build, extra=("--declared", build.declared("Typed.psi\n")))
+        self.assertEqual(code, 0, said)
+
+    def test_the_declared_list_may_hold_blank_lines_and_end_with_or_without_a_newline(self):
+        build = Build().package("Typed", "typed", "typed.json")
+        for content in ("Typed.psi\nOther.psi\n", "Typed.psi\nOther.psi", "\nTyped.psi\n\n  \nOther.psi\n\n"):
+            self.assertEqual(audit.read_declared(build.declared(content)), ["Typed.psi", "Other.psi"], repr(content))
+        self.assertEqual(audit.read_declared(build.declared("")), [])
+        code, said = self.run_tool(build, extra=("--declared", build.declared("\nTyped.psi\n\n")))
+        self.assertEqual(code, 0, said)
+        self.assertEqual([line.split()[0] for line in said.splitlines() if line.startswith("typed ")], ["typed"])
+
+    def test_a_line_of_the_declared_list_that_is_not_a_plain_package_file_name_is_refused(self):
+        build = Build().package("Typed", "typed", "typed.json")
+        for bad in ("../Typed.psi", "sub/Typed.psi", "/abs/Typed.psi", "..", "..psi", ".psi", "Typed", "Typed.psi Other.psi", "# Typed.psi"):
+            path = build.declared("Typed.psi\n" + bad + "\n")
+            with self.assertRaises(ValueError, msg=bad) as refused:
+                audit.read_declared(path)
+            self.assertIn("line 2 is not the plain name of a package file", str(refused.exception))
+            self.assertIn(bad, str(refused.exception))
+            err, sys.stderr = sys.stderr, io.StringIO()
+            try:
+                code, said = self.run_tool(build, extra=("--declared", path))
+                message = sys.stderr.getvalue()
+            finally:
+                sys.stderr = err
+            self.assertEqual((code, said), (2, ""), bad)
+            self.assertIn("not the plain name of a package file", message)
 
 
 if __name__ == "__main__":

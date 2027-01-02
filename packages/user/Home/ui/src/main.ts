@@ -127,6 +127,10 @@ import { type May, ADD_IDS, addLands, addRowShown, cantAdd, mayAdd, mountAddFiel
 const CANDIDATES: readonly Named[] = appsOf(names);
 type App = DockApp;
 
+import { proofDesk } from "./proved-send";
+const proofs = proofDesk();
+window.addEventListener("pagehide", () => proofs.forget());
+document.addEventListener("visibilitychange", proofs.check);
 const here = { protocol: location.protocol, host: location.host };
 /**
  * The network's PROVEN name, an account name, where it has one (asked of the supervisor once somebody is signed in).
@@ -391,6 +395,7 @@ const tellShown = () => {
 };
 document.addEventListener("visibilitychange", tellShown);
 const forget = (frame: HTMLIFrameElement | undefined) => {
+    if (frame) proofs.forget(frame);
     const id = frame && pageOfFrame(frame);
     if (id === undefined) return;
     carry?.gone(id);
@@ -1159,7 +1164,7 @@ const holdCarried = () => {
  * A browser lets a framed page of another site move the focus to one of its own fields only while its frame HAS the
  * focus (or the person has just pressed in it), so without this a page that asks for the focus as it opens is
  * refused: the Terminal's prompt (the browser wrote "focus-without-user-activation is not allowed" to the console
- * on every load), the Resources page's "Get resources" section when it is opened by its address.
+ * on every load).
  * NOT while the person is in something of the dock's own (a panel, a note, another app's approval): nothing is
  * taken from them. And only for the app in front: a page that is not shown never gets the keyboard this way.
  * ALTERNATIVE NOT TAKEN: `allow="focus-without-user-activation"` on the frames. That lets EVERY app's page take
@@ -1304,6 +1309,11 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
         const rows = [
             ...reachRows(),
             ...mediaRows(),
+            ...(who && !rolePath.length ? proofs.rows(who).map(({ app, allow }) =>
+                el("button", { class: "item", type: "button", "data-do": "proof-forget", "data-app": app },
+                    mark(app, appOf(app)?.name ?? app),
+                    el("div", {}, "@"+app+" · Independent signing", el("small", {}, allow ? "Trusted until closed" : "Blocked until closed")),
+                    el("span", {}, allow ? "Revoke" : "Ask again"))) : []),
             ...askRows(),
             ...hostRows(),
             ...(switches ? backgroundRows(el, switches.rows(), switches.said(), named, lines ? signedBeside(el, lines.lines(), lines.said(), named) : undefined) : []),
@@ -1383,6 +1393,7 @@ const drawKeysLine = () => {
 };
 
 const draw = () => {
+    proofs.check();
     const width = widthClass(window.innerWidth);
     document.body.dataset.width = width;
     document.body.dataset.signed = who ? "in" : "out";
@@ -3996,6 +4007,10 @@ document.addEventListener("click", (event) => {
     switch (t.dataset.do) {
         case "store-back":
             return leaveStore();
+        case "proof-forget":
+            if (!event.isTrusted || !who || rolePath.length || !settingsPage.up || !t.closest("#settings") || !t.dataset.app) return;
+            proofs.revoke(t.dataset.app);
+            return settingsUi.draw();
         case "desktop":
             closePanel();
             // (Home is the home screen: the store's list, where it was up, is put away.)
@@ -4272,6 +4287,10 @@ window.addEventListener("message", (event: MessageEvent) => {
     // Known by the window this page made, and by the origin the browser reports: the app's own.
     if (!page || event.origin !== originOf(page.app, here)) return;
     const app = page.app;
+    if (proofs.receive(event, app, page.frame, () => who, () =>
+        !rolePath.length && apart === undefined && !page.asked && shownNow(page) && inDock(app) && !left.has(app) &&
+        !underAsk && !underBackground && !asking && !panel && frames.get(app) === page.frame &&
+        pages.get(page.id)?.frame === page.frame && mayAsk({ asks: asksNow() }, app))) return;
     // What the app's page asks of the supervisor, carried on a channel opened as that app's view (carry.ts).
     // (Only for an account: a visitor's page has nothing carried, though a supervisor's frame is left from an account before.)
     if (who && carry?.from(page.id, app, event.data)) return;
@@ -5637,6 +5656,7 @@ const stopWatches = () => {
 let begun = false;
 const start = (account_: string | null) => {
     if (begun && account_ === who) return;
+    proofs.forget();
     begun = true;
     // Another account (or nobody): nothing of the last one stays loaded.
     unloadAll();

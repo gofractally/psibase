@@ -9,7 +9,6 @@ publish = false
 
 [package.metadata.psibase]
 server = "branding"
-plugins = ["branding-plugin"]
 
 [dependencies]
 # pjson: the profile document is checked to be one, and made from JSON text.

@@ -35,7 +35,7 @@ field() { python3 -c "import json,sys;print(json.load(sys.stdin)['data']['$1'])"
 push() { # chain-dir host json: what the chain answers, shortened
     (cd "$BUILD" && echo "$3" | "$PSIBASE" push -a "http://$2/" --proxy "unix:$W/$1/socket" "${@:4}" - 2>&1 | tail -3 | cut -c1-400) || true
 }
-call_it() { # chain-dir host name: the chain's own act; the producer's account pays
+call_it() { # chain-dir host name: the chain's own act, after an action of the producer's account (which pays, where a chain bills)
     push "$1" "$2" "[{\"sender\":\"prod\",\"service\":\"relay\",\"method\":\"chainId\",\"data\":{}},{\"sender\":\"branding\",\"service\":\"branding\",\"method\":\"setNetworkName\",\"data\":{\"name\":\"$3\"}}]"
 }
 emitted() { q "$1" merkle "events(emitter: \"branding\", key: \"$KEY\") { block }" | python3 -c "import json,sys;print(len(json.load(sys.stdin)['data']['events']))"; }
@@ -82,7 +82,6 @@ run() { echo "\$ psicl $*"; C "$@" 2>&1 | tail -6 || true; }
 (cd "$BUILD" && "$PSIBASE" key generate 2>/dev/null | head -1 > "$W/alice.key" && chmod 600 "$W/alice.key" &&
     "$PSIBASE" key show "$W/alice.key" > "$W/alice.pub.pem" &&
     "$PSIBASE" create -a "http://$HOST_B/" --proxy "unix:$W/b/socket" -k "$W/alice.pub.pem" alice > /dev/null)
-"$HERE/fuel.sh" "$BUILD" "$W/b" "$HOST_B" alice
 C key import "$W/alice.key" --name alice > /dev/null
 run login alice
 run call relay set_provider "{\"chain\":\"$IDA\",\"root\":\"$A\"}"

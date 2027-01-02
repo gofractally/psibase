@@ -2,7 +2,8 @@
 // way Branding's PROFILE.md says a page reads it, and kept on the device for the first picture of the next load.
 //
 //   1. `branding`'s query says which document is the network's (`networkProfile`: a content id). Asked through
-//      the dock's own host for the account that is signed in, and not for a visitor (asks.ts).
+//      the dock's own host for the account that is signed in, and not for a visitor (asks.ts): ONE PREPARED QUERY at
+//      the service's `/pql` (brand-query.ts).
 //   2. The document comes from the network's Files by that id, and IS CHECKED: at most 16 KiB, and its SHA-256 is
 //      the one the id names. It is pjson (pjson.ts: psio's decoder).
 //   3. Its `icon` is the id of the logo, fetched and checked the same way (at most 32 KiB; a PNG, JPEG or WebP),
@@ -65,12 +66,16 @@ const dataAddress = (type: string, bytes: Uint8Array) => {
 
 const read = async (who: Who) => {
     // (FOR WHO IS SIGNED IN, and for nobody else: asks.ts has no address for a visitor.)
-    const address = throughHome(who, "branding", "/graphql");
+    const address = throughHome(who, "branding", "/pql");
     if (!address) return;
-    const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ networkProfile }" });
+    // ONE PREPARED QUERY (brand-query.ts, a part of the page by itself), POSTed as one; the answer is packed bytes,
+    // read to the `{ data, errors }` a GraphQL answer is. Bytes that are no answer are a failure of the reading.
+    const { NETWORK_PROFILE } = await import("./brand-query");
+    const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/x-pql" }, body: NETWORK_PROFILE.request() as BodyInit });
     if (!reply.ok) return;
-    const answer = (await reply.json()) as { data?: { networkProfile?: unknown } | null };
-    // (A branding service that does not have the field says so in an error: nothing is concluded.)
+    const answer = NETWORK_PROFILE.read(new Uint8Array(await reply.arrayBuffer()));
+    // (A branding service that refuses, or that has other definitions of the field, says so in an error and gives
+    // no data: nothing is concluded.)
     if (!answer.data || !("networkProfile" in answer.data)) return;
     const id = answer.data.networkProfile;
     let next: Omit<Brand, "network"> | undefined;
@@ -91,9 +96,10 @@ export const brand = {
     /**
      * The network's profile is read from the chain. ASKED ONLY WHILE SOMEBODY IS SIGNED IN (main.ts `start`): the
      * node answers nobody through the dock's own host, so a visitor's dock asks nothing there and shows what this
-     * device kept of the last reading.
+     * device kept of the last reading. (What is handed back ends when the reading has; it never fails, and the dock
+     * does not wait for it.)
      */
-    read: (who: Who) => void read(who).catch(() => undefined),
+    read: (who: Who): Promise<void> => read(who).catch(() => undefined),
     /** This load's chain id is in, or is not had (undefined): said before the first `read` (main.ts). */
     network: (id: string | undefined) => keeper.network(id),
     /** The network's name as people read it, where its profile says one. */

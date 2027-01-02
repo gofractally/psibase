@@ -719,7 +719,16 @@ await step("the dashboard: memory from the admin host, transaction counts from t
 await step("setup: the node's configuration, its loggers, its specs (the chain's) and its admins", async () => {
     await panel(v, { go: at(v, "#/configuration", 'h2:has-text("Setup")'), asks: [[host, "/config"]], shows: async () => expect(await v.page.locator("#block-producer").isVisible(), "no block producer field") });
     await panel(v, { go: tab(v, "Logs"), shows: async (text) => expect(text.includes("Loggers"), `no loggers: "${text.slice(0, 200)}"`) });
-    await panel(v, { go: tab(v, "Node Specs"), asks: [[sibling("vserver"), "/graphql"]] });
+    // (Who bills is the chain's to say: the tab asks `transact` which account does, and that account what a node
+    // needs. A chain of this tree names none: the tab asks nothing more, and says so where the figures would be.)
+    await panel(v, {
+        go: tab(v, "Node Specs"),
+        asks: [[sibling("transact"), "/graphql"]],
+        shows: async () => {
+            const specs = (await v.page.locator('[role="tabpanel"][data-state="active"]').innerText()).replace(/\s+/g, " ").trim();
+            expect(specs.includes("This network has no billing service, so it states no specs for a node."), `the Node Specs tab does not say that the network has no billing service: "${specs.slice(0, 300)}"`);
+        },
+    });
     await panel(v, {
         go: tab(v, "Node admins"),
         asks: [[host, "/admin_accounts"]],

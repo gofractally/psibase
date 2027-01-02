@@ -114,28 +114,6 @@
   "plain": true
  },
  {
-  "service": "vserver",
-  "what": "an emit site: what an account was billed",
-  "path": "packages/system/VirtualServer/service/src/events.rs",
-  "line": 61,
-  "symbol": "pub fn billed(closed: &Closed)",
-  "max": 16
- },
- {
-  "service": "vserver",
-  "what": "the record of that event",
-  "path": "packages/system/VirtualServer/service/src/events.rs",
-  "line": 27,
-  "symbol": "fn record(closed: &Closed) -> Billed"
- },
- {
-  "service": "vserver",
-  "what": "an emit site: the summary",
-  "path": "packages/system/VirtualServer/service/src/events.rs",
-  "line": 131,
-  "symbol": "pub fn summary(summary: &psibase::services::virtual_server::Summary)"
- },
- {
   "service": "setcode",
   "what": "the emit site (C++): to everybody",
   "path": "packages/system/SetCode/src/SetCode.cpp",
@@ -214,7 +192,7 @@
   "service": "auth-sig",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 696,
+  "line": 698,
   "symbol": "fn changed(",
   "before": 38,
   "calls": "\\bchanged\\("
@@ -223,7 +201,7 @@
   "service": "auth-sig",
   "what": "the event's declaration and its bit in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 132,
+  "line": 134,
   "symbol": "pub enum AuthSigUi {"
  },
  {
@@ -247,7 +225,7 @@
   "service": "accounts",
   "what": "the emit site (C++): the one UI event of the C++ build leaves here, to the account alone and never to everybody; it is called by each write that moves the account's `authSequence`",
   "path": "packages/system/Accounts/src/Accounts.cpp",
-  "line": 277,
+  "line": 299,
   "symbol": "void authSeqMoved(AccountNumber account)",
   "before": 2,
   "calls": "\\bauthSeqMoved\\("
@@ -256,7 +234,7 @@
   "service": "accounts",
   "what": "the event's record and its bit (C++): bit 3; it names the account and carries nothing else",
   "path": "packages/system/Accounts/include/services/system/Accounts.hpp",
-  "line": 108,
+  "line": 111,
   "symbol": "struct AuthSeqMoved",
   "before": 14
  },
@@ -264,14 +242,14 @@
   "service": "accounts",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 845,
+  "line": 937,
   "symbol": "fn auth_seq_moved(account: AccountNumber)",
   "before": 2,
   "calls": "\\bauth_seq_moved\\("
  },
  {
   "service": "accounts",
-  "what": "the events' declaration and their bits in the Rust implementation: `AuthSeqMoved` (bit 3), and `OwnerChanged` (bit 4) and the three events of a request for an account (`RequestMade`, `RequestAccepted` and `RequestEnded`: bits 5 to 7), which the C++ build does not have",
+  "what": "the events' declaration and their bits in the Rust implementation: `AuthSeqMoved` (bit 3), and `OwnerChanged` (bit 4), the three events of a request for an account (`RequestMade`, `RequestAccepted` and `RequestEnded`: bits 5 to 7) and `OwnerFroze` (bit 8), which the C++ build does not have",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
   "line": 101,
   "symbol": "pub enum AccountsUi {",
@@ -281,7 +259,7 @@
   "service": "accounts",
   "what": "the emit site of `OwnerChanged` (Rust only): every write of an account's owner tells it here, the first by `newOwned` and by `claimOwner` and a later one by `settle`; to the account alone, with the history event `ownerChanged` beside it",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 575,
+  "line": 611,
   "symbol": "fn owner_changed(record: &OwnerRecord, cause: u8)",
   "before": 0,
   "calls": "\\bowner_changed\\("
@@ -290,7 +268,7 @@
   "service": "accounts",
   "what": "the emit site of `RequestMade` (Rust only): `changeOwner`, when it has written the request into the owner's row; to the account alone, with the history event `requestMade` beside it",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 676,
+  "line": 710,
   "symbol": "fn changeOwner(newOwner: Owner) -> u32",
   "before": 1
  },
@@ -298,15 +276,23 @@
   "service": "accounts",
   "what": "the emit site of `RequestAccepted` (Rust only): `acceptOwner`, the first time the request's key accepts (a second acceptance tells nothing); to the account alone, with the history event `requestAccepted` beside it",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 717,
+  "line": 757,
   "symbol": "fn acceptOwner(target: AccountNumber, id: u32)",
   "before": 1
  },
  {
   "service": "accounts",
-  "what": "the emit site of `RequestEnded` (Rust only): a request is no more, taken back by the owner (`cancelRequest`) or settled (`settle`); to the account alone, with the history event `requestEnded` beside it",
+  "what": "the emit site of `OwnerFroze` (Rust only): `ownerFreeze`, when it has set the bit of the account's row and ended its requests (each told by `RequestEnded` first); to the account alone, with the history event `ownerFroze` beside it",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 670,
+  "line": 868,
+  "symbol": "fn ownerFreeze()",
+  "before": 1
+ },
+ {
+  "service": "accounts",
+  "what": "the emit site of `RequestEnded` (Rust only): a request is no more, taken back by the owner (`cancelRequest`), ended by the owner's freeze (`ownerFreeze`) or settled (`settle`); to the account alone, with the history event `requestEnded` beside it",
+  "path": "packages/system/Accounts/service-rs/src/lib.rs",
+  "line": 704,
   "symbol": "fn request_ended(account: AccountNumber, id: u32, how: u8)",
   "before": 0,
   "calls": "\\brequest_ended\\("

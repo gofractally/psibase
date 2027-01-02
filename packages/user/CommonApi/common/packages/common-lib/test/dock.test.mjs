@@ -18,8 +18,16 @@ test("a page of its own is not in the dock", () => {
     assert.equal(framedByDock(page([], false)), false);
 });
 
-test("a page is in the dock only when the browser lists the dock, at the top, as its one ancestor", () => {
+test("a page is in the dock when the browser lists the dock, at the top, as its one ancestor", () => {
     assert.equal(framedByDock(page([DOCK])), true);
+});
+
+test("and when it lists the dock twice and nothing else: its parent is a frame of the dock's own origin under the dock's top page (how the dock draws a frame that shows one stored action)", () => {
+    assert.equal(framedByDock(page([DOCK, DOCK])), true);
+});
+
+test("under three of the dock's own it is not: the two lists above are all there is", () => {
+    assert.equal(framedByDock(page([DOCK, DOCK, DOCK])), false);
 });
 
 test("under any other parent it is not, whatever that parent says", () => {
@@ -31,9 +39,11 @@ test("under any other parent it is not, whatever that parent says", () => {
     assert.equal(framedByDock(page([`https://${DOCK_APP}.other.example:8443`])), false);
 });
 
-test("nor when the dock is not the page's own parent at the top", () => {
-    // The dock framed by another site, or another page between the dock and this one.
+test("nor when the dock is not at the top: the dock framed by another site's page", () => {
     assert.equal(framedByDock(page([DOCK, "https://evil.example"])), false);
+});
+
+test("nor when the dock is not the page's own parent: a page of another origin between the dock and this one", () => {
     assert.equal(framedByDock(page(["https://evil.example", DOCK])), false);
 });
 
@@ -232,6 +242,23 @@ test("peer: the schema's refusals and the calls' come as their own codes", async
         said({ type: "peer-reply", id: 2, ok: false, code, message: "no" });
         await refused(sent, code);
     }
+});
+
+// FAULT: "frozen" left out of `PEER_CODES` (src/dock.ts): the page is told "unavailable" both times, with the same words.
+test("peer: an account its owner froze: the dock's refusal comes as the code `frozen` with the dock's words, for a send and for the question whether somebody is here", async () => {
+    const words = "alice is frozen by its owner: it sends nothing";
+    const { peer, said, settle } = peerPage();
+    const told = (promise) => promise.then(() => "not refused", (e) => ({ isPeerError: e instanceof PeerError, code: e.code, message: e.message }));
+    const sent = told(peer.send("bob", new Uint8Array(1)));
+    await settle();
+    said({ type: "peer-reply", id: 1, ok: true });
+    await settle();
+    said({ type: "peer-reply", id: 2, ok: false, code: "frozen", message: words });
+    const asked = told(peer.isPresent("bob"));
+    await settle();
+    said({ type: "peer-reply", id: 3, ok: false, code: "frozen", message: words });
+    const refusal = { isPeerError: true, code: "frozen", message: words };
+    assert.deepEqual({ sent: await sent, asked: await asked }, { sent: refusal, asked: refusal });
 });
 
 test("peer: a blob may name the instance it is for, and never the page's own; the page's own is the dock's word", async () => {

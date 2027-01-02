@@ -17,19 +17,26 @@ import { signatureBudget, signedPreimage } from "../../../../CommonApi/common/pa
 import { type Tapos as Header, readSigningHead } from "@psibase/common-lib/tapos";
 import { fromHex, toHex } from "../host/host";
 import { claimsOf, packSignedTransaction, packTransaction, signedOf, taposOf } from "../host/transaction";
+import { heldSequence } from "../test/held-sequence";
 import { named } from "../test/named";
 import { pushAsOwnerToBlock, pushSignedToBlock } from "./owner-tx";
 
 // (The log of what this origin sent is not what is looked at here.)
 vi.mock("../host/signed-log", () => ({ noteSending: () => undefined, noteResponse: () => undefined }));
 
-// THE HEADER'S MAKER, with one way in for a test: `made.header` is handed each header the library makes for a
-// signing and gives the one the page gets (not set: as it is). Everything else of the module is the library's own.
+// THE HEADER'S MAKER AND THE HEAD'S READER, each with one way in for a test. `made.header` is handed each header the
+// library makes for a signing and gives the one the page gets; `made.head` is handed each head the library read from
+// the node and gives the one the page gets (not set: as it is). Everything else of the module is the library's own.
 type Sequenced = Header & { sequence: number };
-const made = vi.hoisted(() => ({ header: undefined as undefined | ((header: Sequenced) => Sequenced) }));
+type Head = Awaited<ReturnType<typeof import("@psibase/common-lib/tapos").fetchHead>>;
+const made = vi.hoisted(() => ({ header: undefined as undefined | ((header: Sequenced) => Sequenced), head: undefined as undefined | ((head: Head) => Head) }));
 vi.mock("@psibase/common-lib/tapos", async (original) => {
     const library = await original<typeof import("@psibase/common-lib/tapos")>();
-    return { ...library, sequencedTapos: (...given: Parameters<typeof library.sequencedTapos>): Sequenced => (made.header ?? ((header: Sequenced) => header))(library.sequencedTapos(...given)) };
+    return {
+        ...library,
+        fetchHead: async (...given: Parameters<typeof library.fetchHead>): Promise<Head> => (made.head ?? ((head: Head) => head))(await library.fetchHead(...given)),
+        sequencedTapos: (...given: Parameters<typeof library.sequencedTapos>): Sequenced => (made.header ?? ((header: Sequenced) => header))(library.sequencedTapos(...given)),
+    };
 });
 
 const VECTORS = resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors");
@@ -83,8 +90,9 @@ const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string
             packed.push(signedOf(pushed[pushed.length - 1]).transaction);
             return (pushes.shift() ?? IN_BLOCK)();
         }
-        // (The account's last sequence, asked after a refusal for its sequence.)
-        if (at === "/graphql") return new Response(JSON.stringify({ data: { getAccount: { txSequence: Number(HEAD.headTime) + 4 } } }));
+        // (The account's last sequence, asked after a refusal for its sequence: the accounts service's own answer for
+        // an account, whoever is asked about. Its bytes are the service's file's: ../test/held-sequence.ts.)
+        if (at === "/pql") return answered(heldSequence.account.answer());
         throw new Error(`the node was asked ${at}`);
     });
     const signer = { checker: "checker" in o ? o.checker : K1, claimHex: o.key ?? KEY, sign: (digest: Uint8Array) => (events.push(`sign ${toHex(digest)}`), o.proof ?? PROOF) };
@@ -110,6 +118,7 @@ const world = (o: { pushes?: (() => Response)[]; checker?: unknown; key?: string
 afterEach(() => {
     vi.unstubAllGlobals();
     made.header = undefined;
+    made.head = undefined;
 });
 
 describe("a transaction signed with an account's own key, from a sign-in page", () => {
@@ -149,13 +158,19 @@ describe("a transaction signed with an account's own key, from a sign-in page", 
     });
 
     it("REFUSED FOR ITS SEQUENCE, IT IS SIGNED AGAIN ONCE, AS A NEW SIGNING: the head is read anew, and the key is handed the hash for the transaction built then", async () => {
+        // (A chain whose head's time is 4 below the account's last sequence as the accounts service's file answers
+        // it: the first sequence, which is the head's time, is then not above the chain's last.)
+        const last = BigInt(heldSequence.account.last);
+        made.head = (head) => ({ ...head, headTime: last - 4n });
         const w = world({ pushes: [refused("sequence 1800000000 is not above the last of dave")] });
         expect([await w.push("dave"), w.events.filter((e) => e.endsWith("/head") || e.startsWith("sign"))]).toEqual([
             "done",
             ["GET /common/tapos/head", `sign ${signsFor(w.packed[0])}`, "GET /common/tapos/head", `sign ${signsFor(w.packed[1])}`],
         ]);
-        // (The second is another transaction: its sequence is above the chain's last, which the node said was 4 above the head's time.)
-        expect(w.packed.map((one) => taposOf(one).expiration)).toEqual([HEAD.headTime, HEAD.headTime + 5n]);
+        // (The second is another transaction: its sequence is one above the chain's last, which the node answered.)
+        expect(w.packed.map((one) => taposOf(one).expiration)).toEqual([last - 4n, last + 1n]);
+        // (The last sequence was asked once, by the prepared query's door, between the two signings.)
+        expect(w.events.filter((e) => e.endsWith("/pql") || e.endsWith("/graphql"))).toEqual(["POST /pql"]);
     });
 
     it("AFTER THE REFUSAL THAT NAMES A BLOCK NOTHING SIGNS AGAIN BY ITSELF: one head, one signature, one push, and the person reads the node's words", async () => {

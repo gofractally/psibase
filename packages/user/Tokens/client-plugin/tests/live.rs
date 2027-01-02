@@ -903,8 +903,8 @@ fn a_movement_of_the_users_fuel_is_a_row_of_history_as_any_other() {
     };
     let kind = tokens_client_plugin::logic::FUEL_KIND;
     let edges = [
-        // alice paid into what the base's billing service holds for her:
-        // it bills nobody here, so this is no fuel.
+        // alice paid into what `vserver` holds for her: it bills nobody
+        // here, so this is no fuel.
         entry(
             9_000_000_000_000_000_004,
             place("alice", "alice", 0),

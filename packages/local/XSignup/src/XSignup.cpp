@@ -18,6 +18,7 @@
 #include <services/local/NodeVault.hpp>
 #include <services/local/VaultSign.hpp>
 #include <services/local/XKeys.hpp>
+#include <services/local/XSignupAsksBilling.hpp>
 #include <services/local/XSignupAsksInvite.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
@@ -25,7 +26,6 @@
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 #include <services/system/Transact.hpp>
-#include <services/system/VirtualServer.hpp>
 #include <services/user/Tokens.hpp>
 
 using namespace psibase;
@@ -38,6 +38,9 @@ using UserService::TokensAddress;
 // What is asked of the network's invite service, if it has one
 // (services/local/XSignupAsksInvite.hpp).
 using Invite = AsksInvite::InviteInterface;
+// What is asked of the service that bills, if `transact` names one
+// (services/local/XSignupAsksBilling.hpp).
+using Billing = AsksBilling::BillingAsked;
 
 namespace
 {
@@ -558,8 +561,8 @@ namespace
    // in. Whether some account holds a billing service's code says nothing
    // of this: an account bills when `transact` names it.
    //
-   // The account named is asked by the resource service's interface
-   // (VirtualServer.hpp), whatever its name: here `get_billing_token`,
+   // The account named is asked by this service's own statement of what
+   // it asks (XSignupAsksBilling.hpp), whatever its name: `get_billing_token`,
    // `is_billing_enabled`, `std_buffer_cost` and, as the inviting account,
    // `get_resources`. The one list of what the invite road asks of a
    // billing service is the invite service's own (its Invite.cpp, where
@@ -1662,7 +1665,7 @@ namespace
          why = "This network has no invites to give.";
          return std::nullopt;
       }
-      auto bills = to<VirtualServer>(billing);
+      auto bills = to<Billing>(billing);
       auto token = bills.get_billing_token();
       if (!token || !bills.is_billing_enabled())
       {
@@ -3347,8 +3350,8 @@ namespace
               inviter, Tokens::service, "getEscrow",
               psio::to_pssz(std::tuple{terms.token, depositOf(inviter)}))
               .amount.value;
-      auto held = askAsInviter<VirtualServer::Fuel>(inviter, terms.billing, "get_resources",
-                                                    psio::to_pssz(std::tuple{inviter}));
+      auto held = askAsInviter<AsksBilling::Fuel>(inviter, terms.billing, "get_resources",
+                                                  psio::to_pssz(std::tuple{inviter}));
       funds.fuel   = held.fuel + held.escrow;
       funds.each   = terms.fuel + terms.gift + terms.cost;
       funds.covers = (funds.balance + funds.deposit) / funds.each;

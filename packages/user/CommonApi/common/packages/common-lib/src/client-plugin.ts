@@ -708,8 +708,8 @@ const connect = (): ClientPlugin => {
                 const frame = element?.contentWindow;
                 if (!element || !frame)
                     throw new Error("the supervisor's frame is gone");
-                // The legacy frame is not asked for `session` or
-                // `network-name`: a page that has it asks it directly.
+                // The legacy frame is not asked for `session`: a page
+                // that has it asks it directly.
                 // It is asked for `live`, as for a call: the host behind
                 // it is the same one.
                 // It is asked for `accounts`: it is the same host's frame
@@ -719,7 +719,7 @@ const connect = (): ClientPlugin => {
                 return {
                     frame,
                     origin: new URL(element.src).origin,
-                    answers: ["accounts", "sign-out", "switch-intent", "live"],
+                    answers: ["accounts", "sign-out", "switch-intent", "live", "network-name"],
                 };
             });
 

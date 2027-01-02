@@ -313,7 +313,9 @@ const signUp = async (tab, name, toSignIn, not) => {
  * AN ACCOUNT THIS BROWSER KNOWS COMES BACK (signed out and in again, or by its row of the account's menu): whatever
  * page asks is pressed once it is in sight, in this tab or in a window of its own: the sign-in page's row of the
  * account ("Log in as", the passkey's, after a sign-out; "Continue as" otherwise), the switching page's own button
- * (figures.mjs says why a press of it may not be taken: at most three), the vault's. The page that is Home as `name`.
+ * (a press of it may not be taken: the page turns its button off for a second whenever its window is shown or given
+ * the focus (Supervisor ui/src/sign-in/switch.ts, `settle`); it is pressed again, at most three times), the vault's.
+ * The page that is Home as `name`.
  */
 const backAs = async (tab, name) => {
     const did = [];

@@ -142,7 +142,7 @@ const MORE = [
 ];
 const START: L.Layout = {
     pages: [
-        ["tokens", "mail", "chat", "ipfs", "forum", "exchange", STORE_APP, "profiles", "contacts", "psitube", { id: "f:1", name: "Network", apps: ["vserver", "accounts", "config"] }],
+        ["tokens", "mail", "chat", "ipfs", "forum", "exchange", STORE_APP, "profiles", "contacts", "psitube", { id: "f:1", name: "Network", apps: ["hosts", "accounts", "config"] }],
         ["teams", "invite", "activity"],
     ],
 };

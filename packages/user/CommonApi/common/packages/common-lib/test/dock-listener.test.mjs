@@ -136,3 +136,33 @@ test("the same path with NO fragment is the page loaded afresh, and another path
     await assert.rejects(other, (e) => e.path === "/");
     await assert.rejects(top, (e) => e.path === "/other.html");
 });
+
+test("a standalone page cannot ask for independent submission", async () => {
+    const top = windowOf({ framed: false, ancestors: [] });
+    top.w.top = top.w;
+    use(top);
+    await assert.rejects(dock.submitSigned(Uint8Array.of(1)), /Open this app in Home/);
+    assert.equal(top.posted.length, 0);
+});
+
+test("the dock sends one copy of the supplied bytes to Home through a private reply port", async () => {
+    const { framed } = inDockAt("/", "");
+    framed.w.top = framed.parent;
+    framed.w.__psibaseDock.started = Promise.resolve({account: "alice", supervisor: true});
+    const sent = [];
+    framed.parent.postMessage = (request, to, [port, buffer]) => {
+        sent.push({request, to, buffer});
+        port.postMessage({status: 200, applied: true});
+        port.close();
+    };
+    const bytes = Uint8Array.of(4, 5, 6);
+    const answer = dock.submitSigned(bytes);
+    bytes.fill(0);
+    assert.equal((await answer).applied, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].to, DOCK);
+    assert.deepEqual(sent[0].request, {dock: 1, type: "submit-signed", signed: Uint8Array.of(4, 5, 6)});
+    assert.equal(sent[0].buffer, sent[0].request.signed.buffer);
+    await assert.rejects(dock.submitSigned(new Uint8Array(16385)), /16 KiB/);
+    assert.equal(sent.length, 1);
+});

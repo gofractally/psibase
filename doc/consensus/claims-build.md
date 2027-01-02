@@ -71,9 +71,10 @@ RecentBlockRow   = slot u8, blockId 32 bytes                  definitionWillNotC
   (128 slots of recent blocks, 128 of old ones), 54 each as a row is counted: 13,824. (The
   bound is the key's and the row's form, a slot of one byte and a row of 33, which a state
   delta's put is held to as well: the last item here.)
-  The billing service leaves the table out of what it measures as stored, the prealloc it
-  records at `init` and puts on its curve (`NODE_OWN_NATIVE_TABLES`,
-  `packages/system/VirtualServer/service/src/lib.rs`).
+  A billing service that keeps a measure of what the chain holds leaves the table out of it.
+  The one that stood in this tree (`packages/system/VirtualServer`, which left with
+  gofractally/psibase#3698) left it out of the prealloc it measured at its start and put on
+  its curve (`NODE_OWN_NATIVE_TABLES` in its `service/src/lib.rs`).
 - In a state delta a put of such a row is accepted when the row unpacks, its key is its
   slot's key and the first 4 bytes of `blockId`, most significant first, are a block number
   that writes that slot. A removal is refused. (`verifyNativeRowOfDelta`.)
@@ -700,16 +701,17 @@ services' part (3.3).
 
 BUILT IN RUST, IN PART. Run by the Rust node's own tests, which run the built modules:
 the checkers `verify-k1`, `verify-r1`, `verify-bls`; `auth-sig`; `setcode`'s hold of
-code; `producers`' use of a checker's answer; `get_active`, `credentials`' reader of
-a transaction's claims; and `auth-multi`'s rule for a member that is a key (each a Rust
-build of a system service). Of the library
+code; `producers`' use of a checker's answer; and `auth-multi`'s rule for a member that
+is a key (each a Rust build of a system service). Of the library
 (`rust/psibase`) those tests run `checker_code` and `hold_checker_code` (through
 `auth-sig` and `auth-multi`), `checker_id` and `is_current_checker` (through
-`get_active` and `auth-multi`) and `claimed_code_id`.
+`auth-multi`) and `claimed_code_id`.
+(`credentials` stood in this paragraph, for its two readers of a transaction's claims,
+`get_active` and `checkAuthSys`: the service has left the tree, with its stored module
+and its case in those tests, gofractally/psibase#3760.)
 Changed and compiled, NOT run by those tests: the checkers `verify-384`, `verify-fn5`
-(Falcon) and `verify-mld` (ML-DSA), `credentials`' check of a transaction sent as a
-credential (`checkAuthSys`), and `auth-recover`. Their own tests run in the tester, which
-moves with the other node's half. The tests of `verify-384` and of `auth-recover` that
+(Falcon) and `verify-mld` (ML-DSA), and `auth-recover`. Their own tests run in the tester,
+which moves with the other node's half. The tests of `verify-384` and of `auth-recover` that
 sign a transaction form its claim with the hash of the checker's code (`Chain::key_claim`
 of the tester library, which reads the hash from the test's chain); those of
 `auth-recover` are not run yet, those of `verify-384` are (below).
@@ -756,8 +758,12 @@ other words (a method that is not `verifySys`: `Unknown action` in C++,
 words); the outcome is the same, an abort, and no caller may decide by an abort's words.
 Not built: the relay (below, with step 5), and every other move of a service
 in C++. (Names: the
-package `Credentials` is the account `credential`, and `AuthRecover` is the account
-`auth-rcovr`; this text says `credentials` and `auth-recover` for the two services.)
+package `Credentials` was the account `credential`, and `AuthRecover` is the account
+`auth-rcovr`; this text says `credentials` and `auth-recover` for the two services.
+`Credentials` has left the tree, gofractally/psibase#3760: the service, its plugin, its
+stored module and its tests. What this text says of `credentials` from here on is of the
+service as it stood; its view in the library is in the tree still
+(`rust/psibase/src/services/credentials.rs`).)
 
 Nothing here is the node's: a service is replaced by a transaction. It is written as
 exactly as the node's parts because both languages must build the same services. Until
@@ -805,9 +811,7 @@ a transaction's claims and of the claims handed to `checkAuthSys`:
 |---|---|---|
 | `auth-sig`: `checkAuthSys` and its own actions that need a key | which key of the account signed | the id stored with that key (below) |
 | `auth-multi`: a member that is a key | whether that member approved | the id stored with that key; for a key in a definer's answer, a current checker of the key's type as well (below) |
-| `credentials`: `checkAuthSys` | whether a transaction sent as `cred-sys` carries a credential's key | a current checker of the key's type (below) |
-| `credentials`: `get_active` | which credential the transaction carries (`invite` accepts an invite by it) | the same |
-| `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | the same |
+| `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | a current checker of the key's type (below) |
 | `accounts`: `newOwned` and `claimOwner` | whether the key that is to be an account's owner signed | a current checker of the key's type; the claim is stored as the owner, and `accounts` holds that code from then on (`holdCode`) |
 | `accounts`: `ownerAuth`, which `transact` asks for `asOwner` | whether the transaction carries the claim of the account's owner | the id stored with the owner's key |
 | the relay's chain service: `carried` | whether the transaction carries a relay claim | not moved (below) |
@@ -819,8 +823,10 @@ account. These are handed claims and read none: `auth-any`, `auth-none`, `auth-d
 `union-vote`. `auth-multi`'s `propose` and `approve` read no claim either: a proposal's
 approvals are counted by seat, by who sent the action ("how approvals are counted",
 below). A new reader goes into this table with its rule, or it is a fault:
-`get_active` was one (found by the second reading: it took a credential's key from a
-claim that named any code).
+`get_active` of `credentials` was one (found by the second reading: it took a
+credential's key from a claim that named any code). `credentials` had two rows here, for
+`checkAuthSys` and `get_active`, each by a current checker of the key's type: they left
+the table with the service.
 
 **`auth-sig` stores the id.** The member `verifier` of a stored key (`AuthKey { verifier,
 key, seq }`) holds the id of the key's checker: 8 bytes where the checker's account was,
@@ -1033,6 +1039,8 @@ What this rule costs, said plainly:
   not of this set; said here because a release of checkers meets it.
 
 **A claim for a key that no service stored with an id** (`credentials`, `auth-recover`).
+(Of `credentials` this is the service as it stood: it has left the tree, above. The rule
+is the library's, `is_current_checker`, which stays: `auth-multi` asks it, below.)
 A credential is stored as the hash of its key, and `auth-recover` stores keys without a
 checker. For these a claim counts where its 8 bytes are the id of the code that one of
 the accounts the table allows for the key's type, being a verifier of this chain (K3's
@@ -1453,7 +1461,7 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   (`claims_meet`; the code rows are read only for a claim that equals the key, at most
   two for each). So such a key stops counting when its checker's account is given other
   code, until the definer answers the id of that code: a definer's keys rest on what the
-  checker's account holds when they are used, as a credential's key does (above), and
+  checker's account holds when they are used, as a credential's key did (above), and
   not on the pair rule. The service holds no code for them.
 - Whoever forms such a member's key takes the id from the list of 3.4 (`/common/checkers`)
   for a new key, and from the record for one that stays. MOVED, as follows. The package's
@@ -1465,9 +1473,9 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   - A NEW KEY is handed in with NO checker: no page works out an id. The plugin gives it
     the id that the default checker account of the key's type holds in the list, by the
     library's one function for a key no auth service has stored yet
-    (`Checkers::for_key`, which the `credentials` and `auth-recover` plugins form their
-    claims by), and refuses in words where the list has no entry for the type or cannot
-    be read. Nothing is sent then.
+    (`Checkers::for_key`, which the `auth-recover` plugin forms its claims by, as the
+    `credentials` plugin did), and refuses in words where the list has no entry for the
+    type or cannot be read. Nothing is sent then.
   - THE RULE'S LIMIT: WHICH OF THE TWO A KEY IS, THE CALLER SAYS, by handing its checker in
     or not. Neither plugin looks at the record to check it. A key of the record that is
     handed in WITHOUT its checker is taken for a new key and is given the id its type's
@@ -1700,13 +1708,16 @@ services).
    serialized as expected`); one whose checker answers `true` is proven. The same three
    for a finality key (`regFinality`, `verifyPop`). `verify_bls_accepts_and_refuses`: a
    good proof that a key is held is answered `01`.
-6. `a_credential_is_active_only_by_a_claim_that_names_its_keys_checker`. With no claim no
-   credential is active; with the key's claim naming the code its checker's account
-   holds, the credential is; with the same key claimed under code that accepts
-   everything, the node takes the proof and no credential is active. And K3's flag: a
-   credential for a P-256 key, claimed under code that an account named `verify-br1`
-   holds with no flag, is not active either (seen to fail against the module as it was
-   before the flag was asked again).
+6. `a_credential_is_active_only_by_a_claim_that_names_its_keys_checker` STOOD HERE AND
+   HAS LEFT THE NODE'S TESTS, with `credentials`, whose stored module it ran
+   (gofractally/psibase#3760). What it showed: with no claim no credential is active;
+   with the key's claim naming the code its checker's account holds, the credential is;
+   with the same key claimed under code that accepts everything, the node takes the proof
+   and no credential is active. And K3's flag: a credential for a P-256 key, claimed
+   under code that an account named `verify-br1` holds with no flag, is not active either
+   (seen to fail against the module as it was before the flag was asked again). The
+   library's rule it ran (`is_current_checker`) is run by the tests of `auth-multi`
+   since.
 7. A transaction is taken only on the fork that has the block it was signed for
    (`named_block`), its claim naming the checker's id; and
    `a_proof_is_checked_against_the_block_the_transaction_names`,
@@ -2078,9 +2089,8 @@ The K1 and K2 refusals are in `auth_sig_keys_and_the_states_of_an_account`, as t
 Said above and shown by no test yet:
 
 - K3's other two conditions (a zero `codeHash`; a `vmType` that is not 0);
-- `credentials`' `checkAuthSys` and `auth-recover` (also their part of K3's flag: for
-  `credentials` the flag is shown through `get_active` only), and the three Rust-only
-  checkers returning `true` (they run in the tester);
+- `auth-recover` (also its part of K3's flag), and the three Rust-only checkers returning
+  `true` (they run in the tester);
 - a checker other than a type's default stored with a key (the only one, `verify-br1`,
   has no Rust build);
 - an id carried through a recovery request across a change of the checker's code, and
@@ -2155,7 +2165,8 @@ The stored modules were rebuilt in the commits that changed their sources (each
 since a claim holds every role its key has in the record, gofractally/psibase#3322),
 `producers` 207,397 (207,002 before the services moved), `verify-bls` 137,711 (its
 `verifyPop` answers `true`), and `credentials` 172,851, new among the stored modules
-(`packages/system/Credentials/service/build.sh`). With the stored size read from the
+then (`packages/system/Credentials/service/build.sh`; the module left the tree with the
+service, gofractally/psibase#3760). With the stored size read from the
 head of the row: `setcode` 166,827. None holds a folder path of the machine that built
 it. With `auth-multi`'s part: `auth-multi` 305,811 bytes (299,827 built from the service
 as it was), new among the stored modules
@@ -2263,8 +2274,8 @@ C++, NOT BUILT OR RUN YET: a path of the `common-api` service, which has a C++ b
 `psibase::Checkers::of_bytes`), which takes the answer whole or refuses it whole. What
 differs is who fetches the bytes:
 
-- a plugin built as a component (`auth-multi`'s, `auth-sig`'s, `credentials`,
-  `auth-recover`) asks the node itself, through the host's http plugin: `get-bytes` of
+- a plugin built as a component (`auth-multi`'s, `auth-sig`'s, `auth-recover`; that of
+  `credentials` did) asks the node itself, through the host's http plugin: `get-bytes` of
   `/common/checkers`, where an answer that is not 2xx is a failure in words;
 - a client plugin (`auth-multi`'s, `auth-sig`'s) asks its HOST, by the call
   `key_checkers` of the host's interface (`host::key_checkers()`,
@@ -2289,7 +2300,7 @@ The readers of the two are held to one vector file.
 1. For rows 1 and 2 a claim's id is 8 BYTES from where it is formed to the packed
    transaction. The interfaces that carry a key's claim today carry the checker as an
    account's name in text (`verify-service: string` in the Transact plugins' `claim`
-   record, and what the `auth-sig`, `credentials`, `auth-recover` and `multi-auth` plugins
+   record, and what the `auth-sig`, `auth-recover` and `multi-auth` plugins
    hand in; a role's keys on their way through the host): that member becomes the 8 bytes.
    Nothing on the way turns a name into an id or shows an id as an account's name.
 2. For row 3 the member stays the account's NAME up to the host, because the host's rule
@@ -2344,8 +2355,8 @@ The readers of the two are held to one vector file.
   a role's keys from the `multi-auth` plugin through the host. A member's key that is NEW
   to an `auth-multi` record takes its id from `/common/checkers`, one that stays takes it
   from the record (3.3).
-- Row 2: the `credentials` and `auth-recover` plugins; the vault's sign-up and invite
-  pages, which form and sign their own transactions.
+- Row 2: the `auth-recover` plugin (and that of `credentials`, until it left the tree);
+  the vault's sign-up and invite pages, which form and sign their own transactions.
 - Row 3: the Transact plugin's `evidence`, the broker (carries it by name), the browser
   host's and the terminal client's evidence rule.
 - The terminal's tools that sign (`psibase`, the test tools, the Python tests' signer)
@@ -2550,7 +2561,7 @@ own code (nothing was run for it); lines are of this tree.
 | Signer | Where it states by count | The keys it can sign with, from its code | A P-384 key or a BLS claim? |
 | --- | --- | --- | --- |
 | the terminal (`rust/psicl`) | the library's `to_sign`, `rust/psibase/src/claims.rs:876` (the figure for each claim of the transaction). Its tests go by the same figure: `rust/psibase/tests/claims_vectors.rs:1822`, `:1964`, `:1976`, and `rust/psicl/src/driver.rs:7193` | K1 and R1 only: its vault holds a P-256 or a secp256k1 key and no other (`rust/psibase_vault/src/lib.rs:186`). It signs for an R1 key whose claim names the code of `verify-br1` too (the checker the record holds beside the key, `rust/psicl/src/checker.rs:326`): whether the figure covers a check by that code is not known, since it is not measured (4.1). After the key's claim come the claims of an app's evidence (`rust/psicl/src/driver.rs:4895`), which are for no key | No. NO MOVE NEEDED for a key checked by its type's default verifier. `verify-br1` and evidence: not known, see below the table |
-| Transact's plugins | `packages/system/Transact/plugin/admin/src/replay.rs:32` (hash mode) and `:34` (sequenced), asked with the count of EVERY claim (`admin/src/helpers.rs:200`); `packages/system/Transact/plugin/query-auth/src/sign_in.rs:42` (a sign-in: one claim or none). `shared/signing_head.rs:76` is a helper of their tests | They hold no key, and their own code bounds no type. The user's claim is handed over by the plugin of the account's auth service; that one and the claims of `add-signature` are signed through `host:crypto`, which takes a private key on P-256 or secp256k1 and no other (`packages/user/Host/plugin/crypto/src/lib.rs:23`). Then the claims of an app's evidence, which are for no key | No, with the hosts as they are: K1 and R1. NO MOVE NEEDED for those. Evidence: see below the table |
+| Transact's plugins | `packages/system/Transact/plugin/admin/src/replay.rs:32` (hash mode) and `:34` (sequenced), asked with the count of EVERY claim (`admin/src/helpers.rs:182`); `packages/system/Transact/plugin/query-auth/src/sign_in.rs:42` (a sign-in: one claim or none). `shared/signing_head.rs:76` is a helper of their tests | They hold no key, and their own code bounds no type. The user's claim is handed over by the plugin of the account's auth service; that one is signed through `host:crypto`, which takes a private key on P-256 or secp256k1 and no other (`packages/user/Host/plugin/crypto/src/lib.rs:23`). Then the claims of an app's evidence, which are for no key | No, with the hosts as they are: K1 and R1. NO MOVE NEEDED for those. Evidence: see below the table |
 | the relay's carrier | `packages/user/Relay/carrier/src/main.rs:250` | K1 or R1, as it runs today. Its own key is loaded by the library (`main.rs:770`, `psibase::load_private_key`, `rust/psibase/src/crypto.rs:813`): a key in WIF (K1), as text or in a file; a PEM file of a K1 or an R1 key; a token's key (`pkcs11:`) of a type the table names. A PEM file of a P-384 key is REFUSED WHERE IT IS LOADED: such a key is used through verify-384's signer module (`crypto.rs:830`, `:835`), and the carrier gives the library none (`a key of verify-384 is used through its signer module, and this program loads none`, `crypto.rs:252`; only the `psibase` command gives it its modules, `rust/psibase/src/main.rs:4151`). A token's P-384 key is loaded, and what it signs is refused today for another reason (gofractally/psibase#3360). Before its key's claim, one claim for each relay proof it carries, which is for no key (`main.rs:225`) | A P-384 key from a token only, and that does not work today. STAYS BY COUNT: see below the table |
 | the bridge relayer, and the deprecated one | `apps/eth-relay/offchain/relayer/src/main.rs:381` (in no earlier list); `packages/deprecated/EthBridge/relayer/src/main.rs:108` | K1 or R1. Keys loaded by the library (`main.rs:343`; the deprecated one `:78`), each from a file: on Unix a key that is no private regular file is refused before it is loaded (`main.rs:334`; `:69`), so no token's key; elsewhere that check is not compiled. The file holds a key in WIF (K1) or a PEM of a K1 or an R1 key; a PEM of a P-384 key is refused where it is loaded, as the carrier's is. After the keys' claims, one claim for each witness, checked by the bridge's own code: for no key (`main.rs:356`; `:88`) | No, on Unix. STAYS BY COUNT: see below the table |
 | the mining proxy | NO LONGER BY COUNT. It asks the head for the budget of the key its claim is for: `header`, `rust/psibase_mining_proxy/src/main.rs:209` (`hash_tapos_for_keys`), used at `:128` | One key, from the environment and from no file (`main.rs:215` to `:222`: a text that names a file is refused), loaded by the library: a key in WIF (K1), or a token's key of a type the table names (a P-384 key there is loaded, and what it signs is refused today for another reason, gofractally/psibase#3360). No other claim | MOVED: the one of the four whose claims are its keys' and no other. Its test: `the_header_states_the_budget_by_the_type_of_the_key`. OPEN: `header` goes by the bytes of the key alone (`main.rs:209`), so for an R1 key it states the need of `verify-r1` WHICHEVER CODE THE CLAIM NAMES, and the claim names the code stored with the key in the sender's record where there is one (`main.rs:126`). Under the default pair what it states for one R1 key went from 51,000,000 (one `setup` and the figure by count) to 14,000,000 (one `setup` and the need of `verify-r1` as it was then; 37,500,000 with the need measured under the weights, 4.1): an account whose R1 key is stored with the code of `verify-br1`, which is not measured (4.1), may be refused where it was taken before. The library's own signer states the same way (`key_check_need_parts`, `rust/psibase/src/verifier.rs:686`). No code is changed for it now: when `verify-br1` is measured, the table by verifier gains it and both go by the code the claim names |
@@ -3376,6 +3387,9 @@ BILLING (4.7) IS THE WORK OF TWO SERVICES: it is built in the Rust builds of `Tr
 `VirtualServer`. In the C++ build of `Transact`, which is the one in the packages, it is
 WRITTEN AND WAS NOT COMPILED OR RUN WHERE IT WAS WRITTEN (4.7, at its end), so no run has
 shown yet that a chain booted from the packages bills a transaction for its proofs.
+(`VirtualServer`, the billing service, has left the tree since, gofractally/psibase#3698:
+4.7 says so at its head, and a chain booted from this tree's packages names no billing
+service.)
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
@@ -6640,6 +6654,14 @@ says "the third argument of `useCpuSys`", read `claimGas` of `startTransaction`;
 says `useCpuSys` fails, read `endTransaction`. Nothing else of this section changed: which
 gas, under which pair, at which rate, and the three refusals.
 
+SINCE THE BILLING SERVICE LEFT THE TREE (gofractally/psibase#3698): "the billing service of
+the package set" was `VirtualServer`, at the account `vserver`, and stood at
+`packages/system/VirtualServer`. No package set of this tree names a billing service, and
+`Transact` calls one only where a chain names one. What the text below says of
+`VirtualServer`, of its package's tests and of its C++ header is as it was written, of the
+service as it stood; its view in the library is in the tree still
+(`rust/psibase/src/services/virtual_server.rs`).
+
 How processor time is billed: the node pushes nothing. `Transact`'s `processTransaction`,
 after the actions and the callbacks and only where a billing service is set and authority
 is enforced, reads the time (`CpuLimit::getCpuTime`) and calls
@@ -8368,7 +8390,8 @@ step, from this text and the vector files:
   gas the transaction states, where it handed 0, with a test of its own that holds the
   argument on the default chain (4.7, at its end).
   (`VirtualServer` has one build, and nothing of it is left to do in C++: its header
-  declares the third parameter and the rate's action already);
+  declares the third parameter and the rate's action already. Since this was written the
+  service has left the tree, its header with it: gofractally/psibase#3698);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
   what a check by them needs;
@@ -9744,7 +9767,9 @@ looked at).
   `plugin/src/signer.rs`\*, `plugin/src/status.rs`\*, `plugin/src/types.rs`\*,
   `service-rs/src/lib.rs`\*, `src/RAuthSig.cpp`\*, `test/src/AuthSig-pql-test.cpp`\*,
   `test/vectors/record-pql.json`
-- `packages/system/Credentials/` (2): `plugin/src/claim.rs`\*, `service/src/lib.rs`
+- `packages/system/Credentials/`: this list had two files of it (`plugin/src/claim.rs`\*,
+  `service/src/lib.rs`). THEY ARE NOT IN THE TREE: the package has left,
+  gofractally/psibase#3760
 - `packages/system/MultiAuth/` (11): `client-plugin/src/lib.rs`,
   `client-plugin/tests/checkers.rs`, `client-plugin/tests/new_keys.rs`,
   `client-plugin/tests/reads.rs`, `plugin/src/lib.rs`\*, `plugin/src/logic.rs`\*,
@@ -9832,6 +9857,9 @@ below. By place:
 `rust/node/conformance` 2, `rust/node/psinode` 15, `rust/node/psinode-difftest` 6,
 `rust/node/psinode-native` 28, `rust/node/psinode-net` 6, `rust/node/psinode-prover` 9,
 `rust/node/psinode-replay` 1, `rust/node/psitest` 1, `rust/psibase` 13, `tools` 1
+
+(The places and their counts are the search's, as it was run. Some of the places have left
+the tree since, `packages/system/Credentials` among them: gofractally/psibase#3760.)
 
 THE FILES NO COMPILER READS. TypeScript, Python, shell, JSON, WIT and GraphQL: nothing
 fails to build when one of them still says `service` of a claim's first member, or 8
@@ -9963,7 +9991,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `{service: account, rawData}` and `aggregateFinality` as an optional account, and is
   strict by its own words (read); `inclusion-proof.test.ts`; `consent.ts`,
   `evidence.test.ts` and `transaction.ts` beside it;
-  `packages/user/Supervisor/ui/src/queries/record.graphql`;
+  `packages/user/Vault/ui/src/queries/record.graphql`;
   `packages/user/Host/plugin/types/wit/world.wit`, whose claim has a `checker` of
   "EXACTLY 8 BYTES" (read): what that text says of `checker` after the width is its
   keeper's to write. With them the files of `Supervisor` (7) and `Vault` (6) in the first
@@ -9991,7 +10019,8 @@ reading named were read; the others are listed from the search. BY KEEPER:
       `new/src/account-hooks.js` 1;
     - `packages/user/Home/ui/`: `e2e/roles.mjs` 1, `src/intro-wire.ts` 1,
       `src/roles-core.test.ts` 2, `src/roles-core.ts` 2, `src/roles-hooks.test.ts` 1;
-    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2,
+    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2
+      (the two are in `packages/user/Vault/ui/src/` since),
       `host-submit.test.ts` 4, `host/publish-roots.ts` 1, `host/publish-roots.test.ts` 2,
       `host/publish-roots-doors.ts` 1, `host/publish-roots-doors.test.ts` 2,
       `host/roles-wire.ts` 2, `host/roles-wire.test.ts` 1, `sign-in/device.ts` 3,
@@ -10166,7 +10195,7 @@ first is the one to read before the rest is taken:
 8. The compile step at V4 (H.3). SETTLED as the second reading has it: admission refuses a
    claim, a compiler's failure is the node's own. It changes what 4.3 counts as a refusal
    of V4, which is built: written and built with Hc.
-9. `psibase code-id`, the tool's command that prints an id (`rust/psibase/src/main.rs`).
+9. `psibase code-id`, the tool's command that prints an id (`rust/psibase-cli/src/main.rs`).
    SETTLED: it prints the whole hash, under the name `code-hash`.
 10. Where the entry action is formed. RULED: in one place for each node program,
     `make_verify` and `makeVerify`, and every other door calls it (H.5, with the table of

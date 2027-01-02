@@ -227,20 +227,27 @@ fn names_held_for_an_app_of_a_network_on_top_are_reserved() {
     assert!(missing.is_empty(), "not reserved: {missing:?}");
 }
 
-/// The names of two services that the smallest set no longer installs and
-/// that code of the base still asks BY NAME: `vserver`, the billing
-/// service (the transaction service, the CPU limit and the Files query
-/// service ask the account of that name), and `tokens`, the wallet (pages
-/// of the base ask it). While the larger sets carry the two packages,
-/// their files seed the tool; these lines hold the names, and the
-/// look-alike of the one that has one, when no package of the tree makes
-/// them. (On a chain without the reserved names the accounts service
-/// gives a name this short to nobody: only it makes one.)
+/// The names of two services that the smallest set does not install.
+/// `fuel` is the billing service of a network that bills: no package
+/// of this tree makes the account, and no service of the base asks it by
+/// name (each asks the account the transaction service names). `tokens`
+/// is the wallet: pages of the base ask it, and the larger sets carry its
+/// package, whose files seed the tool. These lines hold the two names
+/// and their look-alikes, whatever package makes them or none. (On a chain without the reserved names the accounts
+/// service gives a name this short to nobody: only it makes one.)
 /// The fault this catches: a line leaving generic-names.txt, or never
 /// entering it.
 #[test]
 fn names_of_services_the_smallest_set_left_out_are_reserved() {
-    let missing = not_reserved_by_the_names_file(&["vserver", "tokens", "t0kens"]);
+    let missing = not_reserved_by_the_names_file(&["fuel", "fue1", "fuei", "tokens", "t0kens"]);
+    assert!(missing.is_empty(), "not reserved: {missing:?}");
+}
+
+/// Keep with rust/psibase/src/services/credentials.rs: while that wrapper
+/// names the account `credential`, the names file holds the name.
+#[test]
+fn the_name_a_kept_wrapper_names_is_reserved() {
+    let missing = not_reserved_by_the_names_file(&["credential", "credentia1", "credent1al"]);
     assert!(missing.is_empty(), "not reserved: {missing:?}");
 }
 

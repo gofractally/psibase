@@ -679,9 +679,12 @@ table 34 meets the check of 3.3.
 
 A row of table 34 is counted to whoever pays for the write, as any row a service writes
 (`checks:1877-1895`). The rows of table 33 are the node's own. No service can write them
-(`checks:1337-1359`), and they are outside "consumed" storage
-(`packages/system/VirtualServer/service/src/lib.rs:228-248`, lines 266-273 of the same
-file).
+(`checks:1337-1359`), and a billing service that keeps a measure of what the chain holds
+leaves them out of it. The one that stood in this tree called its measure "consumed"
+storage: its note on table 33 said what bounds the tree, and its list of the node's own
+tables named the table (`packages/system/VirtualServer/service/src/lib.rs:228-248`, lines
+266-273 of the same file, as it stood at commit 7932d75784; the package left the tree with
+gofractally/psibase#3698).
 
 ## 10. Outside consensus: the proof address and the feed
 

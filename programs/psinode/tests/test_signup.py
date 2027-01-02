@@ -3,11 +3,10 @@
 # x-signup's own pages and the provider's round trip on a running node
 # (gofractally/psibase#2390, #2532): the service's pages, /begin, the way
 # back from a provider that has pages of its own, the page that asks for the
-# invite, and /invite as far as a chain without a billing token takes it.
-# The service's own test (packages/local/XSignup/test) covers the rules and
-# the invite itself, on a chain that bills; this covers what only a node
-# has: requests to a provider outside, timers, and a request that is held
-# open.
+# invite, and /invite as far as a chain that names no billing service takes
+# it. The service's own test (packages/local/XSignup/test) covers the rules,
+# on a chain that names none either; this covers what only a node has:
+# requests to a provider outside, timers, and a request that is held open.
 
 import testutil
 import unittest
@@ -183,10 +182,11 @@ class TestSignup(unittest.TestCase):
         with a.get('/config', 'x-signup') as reply:
             self.assertNotIn(PROVIDER_SECRET, reply.text)
             self.assertNotIn('client_secret', reply.text)
-        # What is left out has its default
+        # What is left out has its default. The gift's is nothing: this chain names no billing
+        # service, so there is no token a gift could be of.
         with a.get('/config', 'x-signup') as reply:
             config = reply.json()
-            self.assertEqual((config['inviter'], config['gift'], config['max_per_day']), (INVITER, '100', 100))
+            self.assertEqual((config['inviter'], config['gift'], config['max_per_day']), (INVITER, '0', 100))
             self.assertIsNone(config.get('fuel'))
             self.assertIsNone(config.get('max_total'))
         with a.get('/inviter', 'x-signup') as reply:
@@ -200,8 +200,8 @@ class TestSignup(unittest.TestCase):
         for path in ['/name', '/name.js']:
             with a.get(path, 'x-signup') as reply:
                 self.assertEqual(reply.status_code, 404, path)
-        # What the first page reads. This chain bills in no token: there is nothing an invite could
-        # give, and the node says it is not inviting.
+        # What the first page reads. This chain names no billing service: there is nothing an invite
+        # could give, and the node says it is not inviting.
         with a.get('/status', 'x-signup') as reply:
             status = reply.json()
             self.assertFalse(status['open'])

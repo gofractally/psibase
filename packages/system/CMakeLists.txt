@@ -56,7 +56,6 @@ function(add suffix)
         AuthNone/include
         AuthSig/include
         CpuLimit/include
-        Credentials/service/cpp/include
         Db/include
         Producers/include
         HttpServer/include
@@ -67,7 +66,6 @@ function(add suffix)
         VerifyBr1/include
         VerifyK1/include
         VerifyR1/include
-        VirtualServer/service/cpp/include
     )
 endfunction(add)
 
@@ -91,7 +89,5 @@ if(DEFINED IS_WASM)
     add_subdirectory(VerifyK1)
     add_subdirectory(VerifyR1)
 
-    add_subdirectory(Credentials/service/cpp/test)
     add_subdirectory(StagedTx/service/cpp/test)
-    add_subdirectory(VirtualServer/service/cpp/test)
 endif()

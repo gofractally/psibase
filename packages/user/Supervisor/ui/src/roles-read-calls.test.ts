@@ -83,13 +83,10 @@ type Tries = "nothing" | "adds" | "pushes" | "others";
 const OF_TRANSACT: [string, string, unknown[]][] = [
     // (The entry that is the supervisor's alone, called by a plugin: the action by its two numbers.)
     ["supervisor", "add-action", [accountNumber("shop"), 1n, new Uint8Array([1])]],
-    ["api", "add-signature", [{ checker: new Uint8Array(32).fill(0xc7), rawData: new Uint8Array([1]) }]],
     ["api", "add-evidence", [{ checker: new Uint8Array(32).fill(0xc7), rawData: new Uint8Array([1]) }, new Uint8Array([2])]],
     ["api", "set-propose-latch", ["team"]],
     ["api", "propose", [[], true]],
     ["hooks", "register-pre-publish-hook", []],
-    ["hooks", "hook-actions-sender", []],
-    ["hooks", "unhook-actions-sender", []],
     ["network", "set-snapshot-time", [60]],
     ["authorized", "graphql", ["query { a }"]],
     ["auth", "get-query-token", ["shop", "somebody"]],
@@ -106,7 +103,7 @@ const PUSH = "https://transact.psibase.localhost/push_transaction?wait_for=block
  * A supervisor for `person` with the played plugins. `shop` is a service with a plugin of its own, and `guild` the
  * auth service of the account `team`; `tries`: what each of the two does while it is merely asked.
  */
-const made = (person: string, tries: Tries) => {
+const made = (person: string, tries: Tries, checkPost = false) => {
     const supervisor = new Supervisor();
     const callerNow = () => (supervisor as unknown as { context?: { stack: { peek(depth: number): { service: string } | undefined } } }).context?.stack.peek(1)?.service;
     /** What is in the open transaction, and every transaction that was signed and left for the node. */
@@ -186,6 +183,7 @@ const made = (person: string, tries: Tries) => {
             return "a-token";
         }),
         plugin("accounts", "query", (_intf, method, params) => (method === "get-account" ? { accountNum: params[0], authService: params[0] === "team" ? "guild" : "auth-sig" } : null)),
+        plugin("host", "http", () => supervisor.takeFinishingPush()),
         plugin("transact", "admin", (_intf, method) => {
             if (method === "start-tx") open = [];
             if (method === "finish-tx" && open.length > 0) {
@@ -193,6 +191,8 @@ const made = (person: string, tries: Tries) => {
                 supervisor.sign(new Uint8Array(32), KEY as unknown as string);
                 // (And the signed transaction leaves through the door every request of a plugin passes.)
                 supervisor.checkOutgoing({ uri: PUSH, method: "POST", headers: [], body: { tag: "bytes", val: new Uint8Array([0]) } } as never);
+                if (checkPost && !supervisor.call({ service: "host", plugin: "http", intf: "api", method: "post", params: [] } as never))
+                    throw new Error("Transact could not send");
                 pushed.push(open.map((a) => ({ ...a })));
             }
             return null;
@@ -333,6 +333,33 @@ describe("a call of the frame's own that only asks a plugin (the dock's `roles-r
             expect(await h.supervisor.rolesRender(DOCK, action(person))).toEqual({ headline: "Buy a book", detail: null });
             expect([...new Set(h.token)]).toEqual([TOKEN]);
         });
+
+    it("permits the final HTTP call in both an older page under Home and Home's own role send", async () => {
+        const before = ["parent", "top", "origin"].map(key => [key, Object.getOwnPropertyDescriptor(window, key)] as const);
+        const ancestors = Object.getOwnPropertyDescriptor(window.location, "ancestorOrigins");
+        const top = { postMessage: vi.fn() };
+        try {
+            Object.defineProperty(window, "origin", { configurable: true, value: DOCK.replace("home.", "supervisor.") });
+            Object.defineProperty(window, "top", { configurable: true, value: top });
+            Object.defineProperty(window, "parent", { configurable: true, value: { postMessage: vi.fn() } });
+            Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: [SHOP_PAGE, DOCK] });
+            const page = made(READABLE, "adds", true);
+            await page.supervisor.entry(SHOP_PAGE, "call", { service: "shop", plugin: "plugin", intf: "api", method: "buy", params: [] });
+            expect(page.pushed).toHaveLength(1);
+            Object.defineProperty(window, "parent", { configurable: true, value: top });
+            Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: [DOCK] });
+            const home = made(READABLE, "adds", true);
+            await home.supervisor.rolesSend(DOCK, READABLE, "team", [action(READABLE, "guild", "approve")]);
+            expect(home.pushed).toHaveLength(1);
+        } finally {
+            for (const [key, descriptor] of before) {
+                if (descriptor) Object.defineProperty(window, key, descriptor);
+                else Reflect.deleteProperty(window, key);
+            }
+            if (ancestors) Object.defineProperty(window.location, "ancestorOrigins", ancestors);
+            else Reflect.deleteProperty(window.location, "ancestorOrigins");
+        }
+    });
 
     for (const [kind, person] of PEOPLE)
         it(`THE CONTROL, a send: what the bottom layer signs (\`roles-send\`) is added and leaves as today, signed as the person (signed in under ${kind})`, async () => {

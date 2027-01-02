@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "Branding",
     "Branding/service",
-    "Branding/plugin",
     "BrotliSvc",
     "BrotliSvc/service",
     "KeyRoots",
@@ -150,7 +149,6 @@ exclude = [
     "Host/LoginPrompt/plugin",
     "Kdf/plugin",
     "KvTests/plugin",
-    "Sites/plugin",
     "Permissions/plugin",
 ]
 

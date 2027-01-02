@@ -58,10 +58,13 @@ namespace SystemService
       /// Bit 0 (`held`): the account is held by administration (`freeze`
       /// sets it and `unfreeze` clears it). Nothing can be done as the
       /// account while it is set; its auth service, its `authSequence` and
-      /// its sign-ins stay. The other bits are reserved and 0.
+      /// its sign-ins stay. Bit 1: the sub-account acts as its primary
+      /// account. Bit 2 (`ownerFrozen`): the account's owner froze it
+      /// (`ownerFreeze`). The other bits are reserved and 0.
       std::uint8_t state = 0;
 
-      static constexpr std::uint8_t held = 1;
+      static constexpr std::uint8_t held        = 1;
+      static constexpr std::uint8_t ownerFrozen = 4;
    };
    PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName, state)
    using AccountTable = psibase::Table<Account, &Account::accountNum>;
@@ -333,5 +336,44 @@ namespace SystemService
       if (!primary)
          return std::nullopt;
       return numberedName(*row, *primary);
+   }
+
+   /// What `recoveryOf` answers: the terms an account's owner is changed
+   /// and recovered under, the delays in seconds, and whether its owner
+   /// froze it (`ownerFreeze`).
+   ///
+   /// MIRROR of `Recovery` in rust/psibase/src/services/accounts.rs, member
+   /// for member in this order: an answer is read as the bytes the service
+   /// packed. Accounts-recovery-test.cpp holds this declaration to what the
+   /// service answers.
+   struct Recovery
+   {
+      psibase::AccountNumber                account;
+      std::optional<psibase::AccountNumber> partner;
+      std::uint32_t                         changeDelay       = 0;
+      std::uint32_t                         noticeDelay       = 0;
+      std::uint32_t                         frozenNoticeDelay = 0;
+      bool                                  frozen            = false;
+   };
+   PSIO_REFLECT(Recovery, account, partner, changeDelay, noticeDelay, frozenNoticeDelay, frozen)
+
+   /// The accounts service's read of an account's owner terms, for a caller
+   /// in C++ (`psibase::to<AccountOwnerReads>()`).
+   struct AccountOwnerReads
+   {
+      static constexpr auto service = Accounts::service;
+
+      /// The terms `account` is changed and recovered under, and whether
+      /// its owner froze it. Answered for any name.
+      Recovery recoveryOf(psibase::AccountNumber account);
+   };
+   PSIO_REFLECT(AccountOwnerReads, method(recoveryOf, account))
+
+   /// Whether the owner of `account` froze it, asked of the accounts
+   /// service (`recoveryOf`), which alone says who is frozen. For a
+   /// service of a chain that has booted; one call.
+   inline bool frozenByItsOwner(psibase::AccountNumber account)
+   {
+      return psibase::to<AccountOwnerReads>().recoveryOf(account).frozen;
    }
 }  // namespace SystemService

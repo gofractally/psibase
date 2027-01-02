@@ -35,7 +35,13 @@ const HEX = /^(?:[0-9a-f]{2})*$/;
 
 export type SealCode = "locked" | "another-account" | "refused" | "unavailable";
 export type SealRequest = { action: "seal" | "unseal"; name: unknown; data: unknown; as: unknown };
-export type SealChannel = { app: string; shell?: string };
+/**
+ * What this frame made the channel as. `ticket`: never one. A channel that shows a stored action (host.ts
+ * `Channel.ticket`) is no page of its app, and the vault's door is a page's: such a channel does not compile in here.
+ */
+export type SealChannel = { app: string; shell?: string; ticket?: undefined };
+/** What a request is answered where the channel it came on is not the app's page: the vault is not asked. */
+export const NOT_THAT_APPS = "this page is not that app's";
 export type SealWhose = { ok: true; op: "ks/seal" | "ks/open"; account: string; app: string; name: string; data: string } | { ok: false; code: SealCode; message: string };
 
 const no = (code: SealCode, message: string): SealWhose => ({ ok: false, code, message });
@@ -51,7 +57,7 @@ export const sealWhose = (sessionApp: string, channel: SealChannel, user: string
     const inRole = keysRefusal("uses the person's secrets", told === undefined ? undefined : { as: told });
     if (inRole !== undefined) return no("refused", inRole);
     // (A channel names another app than its origin's only as the dock's: frame.ts `viewOf`. Anything else is not a state this frame makes.)
-    if (channel.app !== sessionApp && !(channel.shell === DOCK_APP && sessionApp === DOCK_APP)) return no("refused", "this page is not that app's");
+    if (channel.app !== sessionApp && !(channel.shell === DOCK_APP && sessionApp === DOCK_APP)) return no("refused", NOT_THAT_APPS);
     const app = channel.shell === DOCK_APP ? channel.app : sessionApp;
     if (!user) return no("another-account", "nobody is signed in on this page");
     if (typeof request.as !== "string" || request.as !== user) return no("another-account", "this page is not signed in as that account");

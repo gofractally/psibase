@@ -1820,7 +1820,7 @@
       ]
     },
     {
-      "name": "the base's billing service's account of the kind fuel has, on that network",
+      "name": "vserver's account of the kind fuel has, on that network",
       "list": "accounts",
       "row": {
         "token": {

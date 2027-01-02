@@ -18,8 +18,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const answers = vi.hoisted(() => ({ deps: {} as unknown }));
 vi.mock("@psibase/common-lib", async (actual) => ({
     ...(await actual<typeof import("@psibase/common-lib")>()),
-    // (The supervisor's own question for the network's name is answered; every other is the dependency service's.)
-    postGraphQLGetJson: vi.fn(async (_url: string, query: string) => (query.includes("networkName") ? { data: { networkName: "network" } } : answers.deps)),
+    // (Every question asked this way is the dependency service's. The supervisor's own question for the network's name is a prepared one, which the suite's node answers: ../test/setup.ts.)
+    postGraphQLGetJson: vi.fn(async () => answers.deps),
 }));
 vi.mock("../utils", async (actual) => {
     const { DownloadFailed } = await import("../errors");

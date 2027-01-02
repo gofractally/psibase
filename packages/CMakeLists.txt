@@ -166,13 +166,7 @@ if(DEFINED IS_WASM)
     add_dependencies(wasm-node-tests WSEcho WSEcho-schema MarkedOutletWriter)
 
     add_sys_cargo_psibase_test(AuthDyn)
-    add_sys_cargo_psibase_test(Credentials)
     add_sys_cargo_psibase_test(StagedTx)
-    add_sys_cargo_psibase_test(VirtualServer)
-    # Its tests give a chain two test services of this build, Nest.wasm and
-    # MockCpuLimit.wasm (service/src/tests/call_limits.rs, differential.rs).
-    set_tests_properties(rs-test-VirtualServer PROPERTIES
-        FIXTURES_REQUIRED "cargo-psibase-system-tests;wasm-tests")
     # Shared accounts (gofractally/psibase#2536): the basic auth service
     # (members with levels, proposals, the unsigned send, the definer's
     # door, its queries) and the registry of roles.
@@ -247,7 +241,6 @@ if(DEFINED IS_WASM)
     install(DIRECTORY system/AuthNone/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/AuthDelegate/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/AuthSig/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
-    install(DIRECTORY system/Credentials/service/cpp/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/HttpServer/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/Producers/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/SetCode/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
@@ -256,7 +249,6 @@ if(DEFINED IS_WASM)
     install(DIRECTORY system/VerifyBr1/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/VerifyK1/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/VerifyR1/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
-    install(DIRECTORY system/VirtualServer/service/cpp/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     
     install(DIRECTORY user/BrotliSvc/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY user/CommonApi/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")

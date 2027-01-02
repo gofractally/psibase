@@ -40,7 +40,6 @@
 #include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/CpuLimit.hpp>
-#include <services/system/Credentials.hpp>
 #include <services/system/Db.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/Producers.hpp>
@@ -52,7 +51,6 @@
 #include <services/system/VerifyBr1.hpp>
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
-#include <services/system/VirtualServer.hpp>
 #include <services/user/DynLd.hpp>
 #include <services/user/Nft.hpp>
 #include <services/user/Packages.hpp>
@@ -862,11 +860,9 @@ namespace
       f.interfaceNames<LocalService::XPackages>("x-packages");
       f.interfaceNames<LocalService::XSites>("x-sites");
 
-      f.interfaceNames<SystemService::Credentials>("credential");
       f.interfaceNames<UserService::Nft>("nft");
       f.interfaceNames<SystemService::StagedTxService>("staged-tx");
       f.interfaceNames<UserService::Tokens>("tokens");
-      f.interfaceNames<SystemService::VirtualServer>("vserver");
 
       return std::move(f).text();
    }

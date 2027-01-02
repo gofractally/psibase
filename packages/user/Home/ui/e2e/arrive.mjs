@@ -58,20 +58,17 @@
 //     LISTED in the store. A booted chain has that already: each app's package carries its listing and lists
 //     itself, at a boot and at an install (packages/user/AppStore/STORE.md, "A package that lists itself");
 //     nothing is uploaded or listed by hand;
-//   - the store's pre-added list set to invite, vserver, appstore (appstore.setPreAdded, as `appstore`):
+//   - the store's pre-added list set to invite, appstore (appstore.setPreAdded, as `appstore`):
 //     none of the apps named above, and not tokens.
 //
 // THE WALK SETS THAT LIST ITSELF when it is given the chain's command line: PSIBASE (<build>/rust/release/psibase)
-// and CHAIN_DIR (the chain's directory: its socket, and psi-token). It first GIVES THE STORE'S ACCOUNT FUEL from the
-// producer's own tokens, because a booted chain fuels only its first accounts and `appstore` is refused its own
-// action without it ("appstore has insufficient resource balance"); then sets the list, and puts back the list it
-// found when it ends. Both are chain-tool.mjs's, beside this file (home.mjs prepares its chain with the same).
+// and CHAIN_DIR (the chain's directory: its socket, and psi-token), and puts back the list it found when it ends.
+// That is chain-tool.mjs's, beside this file (home.mjs prepares its chain with the same).
 // Without PSIBASE and CHAIN_DIR the list must have been set by whoever runs the walk.
 //
 // Environment as for front.mjs: PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, SHOTS. The chain must have
 // sign-up open (the development provider) and the App Store with the apps listed and NOT pre-added. Headless
-// Chromium only. It changes nothing of the chain but the two accounts it makes and the apps they add and remove
-// (and, given the command line, the store's fuel).
+// Chromium only. It changes nothing of the chain but the two accounts it makes and the apps they add and remove.
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import http from "node:http";
@@ -294,9 +291,9 @@ const signUp = async (name, tab) => {
 };
 
 // THE CHAIN'S PRE-ADDED LIST, set by the walk where it has the chain's command line (see the header).
-const PRE_ADDED = ["invite", "vserver", "appstore"];
+const PRE_ADDED = ["invite", "appstore"];
 if (process.env.PSIBASE && process.env.CHAIN_DIR) {
-    const { fuel, setPreAdded } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host: HOST });
+    const { setPreAdded } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host: HOST });
     /** The store's answer at the node's own socket (nobody is signed in yet). */
     const preAdded = () =>
         new Promise((ok, no) => {
@@ -316,8 +313,6 @@ if (process.env.PSIBASE && process.env.CHAIN_DIR) {
         });
     try {
         const before = await preAdded();
-        // (The store's account pays for its own action.)
-        fuel("appstore");
         setPreAdded(PRE_ADDED);
         const now = await preAdded();
         hold(JSON.stringify(now) === JSON.stringify(PRE_ADDED), `the chain's pre-added list is set for the walk (it was ${before.join(", ")})`, now);

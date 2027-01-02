@@ -13,7 +13,7 @@ import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 
 import * as psio from "../../../../../external/psio/js/src/index";
 import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import { recordRequest } from "./auth-record";
+import { recordRequest } from "../../../Vault/ui/src/auth-record";
 import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
 import { keyNeededOf } from "./host/failure";
@@ -372,6 +372,52 @@ describe("Supervisor.hostSubmit", () => {
         sealed.users = {};
     });
     afterEach(() => vi.restoreAllMocks());
+
+    it("opens the older send only to Transact's own HTTP call during finish-tx under Home", () => {
+        const { supervisor } = supervisorWith("alice");
+        supervisor.parentOrigination = { app: "tokens", origin: ORIGIN };
+        const legacy = supervisor as unknown as {
+            finishTx(): void;
+            getCallContext(): { stack: { push(service: string, debug: string): void; pop(): void } };
+        };
+        const stack = legacy.getCallContext().stack;
+        const original = Object.getOwnPropertyDescriptor(window, "origin");
+        Object.defineProperty(window, "origin", { configurable: true, value: ORIGIN.replace("tokens.", "supervisor.") });
+        const above = [ORIGIN, ORIGIN.replace("tokens.", "home.")];
+        Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: above });
+        try {
+            vi.spyOn(supervisor, "call").mockImplementation(args => {
+                expect(args.service).toBe("transact");
+                expect(args.method).toBe("finish-tx");
+                stack.push(args.service, "finish-tx");
+                stack.push("host", "post");
+                above.pop();
+                expect(supervisor.takeFinishingPush()).toBe(false);
+                above.push(ORIGIN.replace("tokens.", "home."));
+                stack.pop();
+                stack.push("signer", "sign");
+                stack.push("host", "post");
+                expect(supervisor.takeFinishingPush()).toBe(false);
+                stack.pop();
+                stack.pop();
+                stack.push("host", "post");
+                expect(supervisor.takeFinishingPush()).toBe(true);
+                expect(supervisor.takeFinishingPush()).toBe(false);
+                stack.pop();
+                stack.pop();
+                throw new Error("end the test call");
+            });
+            expect(() => legacy.finishTx()).toThrow("end the test call");
+            stack.push("supervisor", "callFunction");
+            stack.push("transact", "finish-tx");
+            stack.push("host", "post");
+            expect(supervisor.takeFinishingPush()).toBe(false);
+        } finally {
+            if (original) Object.defineProperty(window, "origin", original);
+            else Reflect.deleteProperty(window, "origin");
+            Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: undefined });
+        }
+    });
 
     it("the test's signed transaction is one (its nested transaction is read back)", () => {
         const list = [{ sender: "alice", ...action("tokens") }];
@@ -1106,7 +1152,7 @@ describe("Supervisor.hostSubmit", () => {
             /^host: the transaction about to be sent is not the one that was checked: this account signs with a claim that is not a key's .*; the host signs for an account that signs with ONE key \(auth-sig, auth-recover\) or with none \(auth-any\), so this account cannot use an app's client plugin here$/,
         );
         expect(other.pushed).toEqual([]);
-        // Two claims of its own (two keys; or a legacy plugin's add-signature beside the key's).
+        // Two claims of its own (two keys).
         const two = supervisorWith("alice", -1, (added, _p, _c, { sign, send }) => {
             const extra: Carried = { claim: { verifier: KEY_CHECKER, data: THIRD_KEY }, proof: sign(THIRD_KEY) };
             send(signedTransaction(added, [extra], KEY, sign()));

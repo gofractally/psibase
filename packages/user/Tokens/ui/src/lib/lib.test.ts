@@ -1308,9 +1308,8 @@ describe("a deposit with a custodian, or a withdrawal from one", () => {
 // Fuel is the account's credit with the billing service and what waits in
 // its fuel escrow (gofractally/psibase#2408). The live wallet knows the
 // escrow; the billing service says the credit. WHICH ACCOUNT THAT IS is
-// given (the chain names it): here `fuel`, as on a chain whose billing
-// service is not the base's own; and `vserver` once, where the chain
-// names that.
+// given (the chain names it): here `fuel`; and `vserver`, the billing
+// app's account, once, where the chain names that.
 describe("the fuel the billing service holds", () => {
     const base: Wallet = {
         user: "alice",
@@ -1385,8 +1384,8 @@ describe("the fuel the billing service holds", () => {
 
     // The fault this catches: an account written into the page. The fuel
     // is what THE ACCOUNT THE CHAIN NAMES holds; the same escrow under
-    // another account (the base's own billing service, where the chain
-    // names `fuel`) is an escrow as any other, and the other way round.
+    // another account (`vserver`, where the chain names `fuel`) is an
+    // escrow as any other, and the other way round.
     it("is the escrow of the account that bills, whichever that is, and of no other", () => {
         const theirs = escrow("2.0000", 1, "vserver");
         const wallet = { ...base, heldForMe: [theirs, escrow("5.0000")] };

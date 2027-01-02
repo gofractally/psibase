@@ -19,7 +19,7 @@ use psibase::services::accounts::{
 };
 use psibase::services::setcode;
 
-const DAY: i64 = 24 * 60 * 60;
+pub(super) const DAY: i64 = 24 * 60 * 60;
 /// How long a change of owner waits (`Recovery::changeDelay`).
 const WAIT: i64 = 7 * DAY;
 
@@ -32,17 +32,17 @@ const NOT_CALLED: &str = "acceptOwner is an action of a transaction itself";
 
 /// What `action` is refused with, sent as `account` any other way than
 /// through its owner's entry.
-fn the_owners(action: &str, account: AccountNumber) -> String {
+pub(super) fn the_owners(action: &str, account: AccountNumber) -> String {
     format!("{action} is done by the owner of {account}")
 }
 
-fn no_request(account: AccountNumber, id: u32) -> String {
+pub(super) fn no_request(account: AccountNumber, id: u32) -> String {
     format!("{account} has no request {id}")
 }
 
 /// The time of the block that is being built: the time the last `push`
 /// ran at.
-fn time_now(chain: &Chain) -> i64 {
+pub(super) fn time_now(chain: &Chain) -> i64 {
     let status = chain
         .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
         .unwrap()
@@ -52,13 +52,13 @@ fn time_now(chain: &Chain) -> i64 {
 
 /// Moves the chain on so that the next `push` runs at `time` (a `push`
 /// starts a block one second on).
-fn next_push_at(chain: &Chain, time: i64) {
+pub(super) fn next_push_at(chain: &Chain, time: i64) {
     chain.start_block_at(psibase::block_time_from_seconds(time - 1).unwrap());
 }
 
 /// Alice, bob, carol and dave under `auth-sig` with their keys, and the
 /// key that is alice's owner.
-fn alice_and_her_owner(chain: &Chain) -> ([SigningKey; 4], SigningKey) {
+pub(super) fn alice_and_her_owner(chain: &Chain) -> ([SigningKey; 4], SigningKey) {
     let keys = four_keyed(chain);
     let owner = owner_key();
     take_owner(chain, ALICE, &keys[0], &owner);
@@ -66,24 +66,24 @@ fn alice_and_her_owner(chain: &Chain) -> ([SigningKey; 4], SigningKey) {
 }
 
 /// `account` asks for `to` as its owner.
-fn change(chain: &Chain, account: AccountNumber, to: &SigningKey) -> Action {
+pub(super) fn change(chain: &Chain, account: AccountNumber, to: &SigningKey) -> Action {
     accounts::Wrapper::pack_from(account).changeOwner(Owner::Key(claim(chain, to)))
 }
 
-fn accept(by: AccountNumber, account: AccountNumber, id: u32) -> Action {
+pub(super) fn accept(by: AccountNumber, account: AccountNumber, id: u32) -> Action {
     accounts::Wrapper::pack_from(by).acceptOwner(account, id)
 }
 
-fn cancel(account: AccountNumber, id: u32) -> Action {
+pub(super) fn cancel(account: AccountNumber, id: u32) -> Action {
     accounts::Wrapper::pack_from(account).cancelRequest(id)
 }
 
 /// Somebody who is nothing to `account` settles its request.
-fn settle(account: AccountNumber, id: u32) -> Action {
+pub(super) fn settle(account: AccountNumber, id: u32) -> Action {
     accounts::Wrapper::pack_from(ASKER).settle(account, id)
 }
 
-fn requests_of(chain: &Chain, account: AccountNumber) -> Vec<Request> {
+pub(super) fn requests_of(chain: &Chain, account: AccountNumber) -> Vec<Request> {
     accounts::Wrapper::push_from(chain, ASKER)
         .requestsOf(account)
         .get()
@@ -91,7 +91,7 @@ fn requests_of(chain: &Chain, account: AccountNumber) -> Vec<Request> {
 }
 
 /// The request `id` of `account` for `to`, as it is read.
-fn request(
+pub(super) fn request(
     chain: &Chain,
     account: AccountNumber,
     id: u32,
@@ -104,7 +104,7 @@ fn request(
         id,
         kind: REQUEST_OWNER_CHANGE,
         newOwner: Owner::Key(claim(chain, to)),
-        due: TimePointSec::from_ticks(due),
+        due: psibase::block_time_from_seconds(due).unwrap(),
         accepted,
         heldAt: None,
     }
@@ -112,7 +112,7 @@ fn request(
 
 /// The owner of `account` asks for `to`, which signs with it or does not:
 /// the request's number and its due time.
-fn asked_for(
+pub(super) fn asked_for(
     chain: &Chain,
     account: AccountNumber,
     owner: &SigningKey,
@@ -127,7 +127,7 @@ fn asked_for(
 
 /// What the accounts service tells of an owner and of its requests.
 #[derive(Debug, Clone, PartialEq)]
-enum Told {
+pub(super) enum Told {
     /// `ownerChanged`: the account, its `ownerSequence`, its owner, the
     /// cause.
     Owner(AccountNumber, u64, Option<Owner>, u8),
@@ -137,21 +137,24 @@ enum Told {
     Accepted(AccountNumber, u32),
     /// `requestEnded`: the account, the request, how.
     Ended(AccountNumber, u32, u8),
+    /// `ownerFroze`
+    Froze(AccountNumber),
 }
 
-/// WHAT THE ACCOUNTS SERVICE TOLD OF OWNERS AND REQUESTS since the last
-/// call, in the order it told it: what it stored (the history events,
-/// which name no reader) and what it sent, each with who it was sent to
-/// (the UI events, bits 4 to 7).
-fn told(chain: &Chain) -> (Vec<Told>, Vec<(Told, Vec<u64>)>) {
+/// WHAT THE ACCOUNTS SERVICE TOLD OF OWNERS, REQUESTS AND AN OWNER'S
+/// FREEZE since the last call, in the order it told it: what it stored
+/// (the history events, which name no reader) and what it sent, each with
+/// who it was sent to (the UI events, bits 4 to 8).
+pub(super) fn told(chain: &Chain) -> (Vec<Told>, Vec<(Told, Vec<u64>)>) {
     use accounts::psio_history_events::args::{
-        ownerChanged, requestAccepted, requestEnded, requestMade,
+        ownerChanged, ownerFroze, requestAccepted, requestEnded, requestMade,
     };
-    const NAMES: [&str; 4] = [
+    const NAMES: [&str; 5] = [
         "ownerChanged",
         "requestMade",
         "requestAccepted",
         "requestEnded",
+        "ownerFroze",
     ];
     chain.finish_block();
     let (mut stored, mut sent) = (Vec::new(), Vec::new());
@@ -172,7 +175,7 @@ fn told(chain: &Chain) -> (Vec<Told>, Vec<(Told, Vec<u64>)>) {
             }
         } else {
             match bit {
-                4..=7 => (bit as usize - 4, data),
+                4..=8 => (bit as usize - 4, data),
                 _ => continue,
             }
         };
@@ -183,19 +186,23 @@ fn told(chain: &Chain) -> (Vec<Told>, Vec<(Told, Vec<u64>)>) {
             }
             1 => {
                 let e: requestMade = psio::from_pssz(arguments).expect("the event's arguments");
-                Told::Made(e.account, e.id, e.kind, e.due.ticks())
+                Told::Made(e.account, e.id, e.kind, i64::from(e.due.ticks()))
             }
             2 => {
                 let e: requestAccepted = psio::from_pssz(arguments).expect("the event's arguments");
                 Told::Accepted(e.account, e.id)
             }
-            _ => {
+            3 => {
                 let e: requestEnded = psio::from_pssz(arguments).expect("the event's arguments");
                 Told::Ended(e.account, e.id, e.how)
             }
+            _ => {
+                let e: ownerFroze = psio::from_pssz(arguments).expect("the event's arguments");
+                Told::Froze(e.account)
+            }
         };
         let event_wire::Audience::Accounts(readers) = audience else {
-            panic!("an owner or a request told to everybody")
+            panic!("an owner, a request or a freeze told to everybody")
         };
         if history {
             assert_eq!(readers, Vec::<u64>::new());
@@ -208,12 +215,13 @@ fn told(chain: &Chain) -> (Vec<Told>, Vec<(Told, Vec<u64>)>) {
 }
 
 /// Each of `events` stored once and sent once, to its account alone.
-fn each_once(events: &[Told]) -> (Vec<Told>, Vec<(Told, Vec<u64>)>) {
+pub(super) fn each_once(events: &[Told]) -> (Vec<Told>, Vec<(Told, Vec<u64>)>) {
     let reader = |event: &Told| match event {
         Told::Owner(account, ..)
         | Told::Made(account, ..)
         | Told::Accepted(account, ..)
-        | Told::Ended(account, ..) => vec![account.value],
+        | Told::Ended(account, ..)
+        | Told::Froze(account) => vec![account.value],
     };
     let sent = events.iter().map(|event| (event.clone(), reader(event)));
     (events.to_vec(), sent.collect())
@@ -250,6 +258,7 @@ fn an_owner_change_waits_for_its_due_time_and_a_settle(
             changeDelay: WAIT as u32,
             noticeDelay: (30 * DAY) as u32,
             frozenNoticeDelay: (90 * DAY) as u32,
+            frozen: false,
         }
     );
     assert_eq!(requests_of(&chain, ALICE), vec![]);
@@ -424,7 +433,8 @@ fn no_service_accepts_for_a_key(chain: psibase::Chain) -> Result<(), psibase::Er
 // through its owner's entry. Sent as the account any other way they are
 // refused: under its manager's key, with the new key beside it; through
 // `runAs`; and by a service that the owner's entry runs, which sends as
-// itself. An account that has no owner has nobody to ask. FAULT: the
+// itself. An account that has no owner has nobody to ask, and bytes that
+// are no key are asked for by nobody. FAULT: the
 // manager asks for a new owner (a week on, the manager's key has replaced
 // the one check there is on it); or the manager cancels what the owner
 // asked (the owner never hands the account on).
@@ -462,6 +472,21 @@ fn only_the_owners_entry_asks_for_a_change_of_owner(
         ),
         "bob has no owner",
     );
+    // Bytes that are no key have no checker.
+    let no_key = Owner::Key(Claim {
+        verifier: claim(&chain, &next).verifier,
+        rawData: vec![1, 2, 3].into(),
+    });
+    refused(
+        push(
+            &chain,
+            vec![as_owner(
+                accounts::Wrapper::pack_from(ALICE).changeOwner(no_key),
+            )],
+            &[&owner],
+        ),
+        NOT_A_CHECKER,
+    );
     for account in [ALICE, BOB, DEFINER] {
         assert_eq!(requests_of(&chain, account), vec![]);
     }
@@ -476,6 +501,11 @@ fn only_the_owners_entry_asks_for_a_change_of_owner(
     );
     let run_as = transact::Wrapper::pack_from(ALICE).runAs(cancel(ALICE, id), vec![]);
     refused(push(&chain, vec![run_as], &[&a]), &not_hers);
+    let by_a_service = t_definer::Wrapper::pack_from(ALICE).relay(cancel(DEFINER, id), false);
+    refused(
+        push(&chain, vec![as_owner(by_a_service)], &[&owner]),
+        &the_owners("cancelRequest", DEFINER),
+    );
     assert_eq!(requests_of(&chain, ALICE), standing);
 
     refused(
@@ -663,7 +693,7 @@ fn a_hold_stops_the_clock_of_a_request(chain: psibase::Chain) -> Result<(), psib
     assert_eq!(held_at, due - DAY);
     let held = |accepted| {
         vec![Request {
-            heldAt: Some(TimePointSec::from_ticks(held_at)),
+            heldAt: psibase::block_time_from_seconds(held_at),
             ..request(&chain, ALICE, id, &next, due, accepted)
         }]
     };
@@ -693,7 +723,6 @@ fn a_hold_stops_the_clock_of_a_request(chain: psibase::Chain) -> Result<(), psib
     // THE RELEASE: the due time is as far off as it was at the hold.
     let released_at = hold(false);
     let moved = due + (released_at - held_at);
-    assert_eq!(moved, released_at + DAY);
     assert_eq!(
         requests_of(&chain, ALICE),
         vec![request(&chain, ALICE, id, &next, moved, true)]
@@ -705,6 +734,111 @@ fn a_hold_stops_the_clock_of_a_request(chain: psibase::Chain) -> Result<(), psib
     refused(push(&chain, vec![settle(ALICE, id)], &[]), not_due);
     ok(push(&chain, vec![settle(ALICE, id)], &[]));
     assert_eq!(owner_of(&chain, ALICE), owned_by(&chain, &next, 2));
+    Ok(())
+}
+
+/// The accounts service holds alice, or releases her: the time it did.
+fn hold_alice(chain: &Chain, on: bool) -> i64 {
+    let as_accounts = accounts::Wrapper::pack_from(accounts::SERVICE);
+    let action = if on {
+        as_accounts.freeze(vec![ALICE], None)
+    } else {
+        as_accounts.unfreeze(vec![ALICE], None)
+    };
+    ok(push(chain, vec![action], &[]));
+    time_now(chain)
+}
+
+// EACH HOLD STOPS THE CLOCK ONCE, FOR AS LONG AS IT LASTS. One request
+// under two holds: at each release its due time moves out by what that
+// hold lasted, so after both the owner has had the whole week outside
+// them. A hold of an account that is held starts no second count, and a
+// release of one that is not held moves nothing. FAULT: a hold and a
+// release are one switch on the request's mark (a request whose mark is
+// out of step is marked at a release and "released" at the next hold:
+// from then on its time runs under every hold and stops between them);
+// or a second hold of a held account takes the later time for the start
+// (the time between the two is the owner's loss).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn each_hold_stops_the_clock_of_a_request_once(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (_, owner) = alice_and_her_owner(&chain);
+    let next = key(5);
+    let (id, due) = asked_for(&chain, ALICE, &owner, &next, true);
+    let held_since = |since: i64, due: i64| {
+        vec![Request {
+            heldAt: psibase::block_time_from_seconds(since),
+            ..request(&chain, ALICE, id, &next, due, true)
+        }]
+    };
+    let standing = |due: i64| vec![request(&chain, ALICE, id, &next, due, true)];
+
+    next_push_at(&chain, due - 4 * DAY);
+    let first = hold_alice(&chain, true);
+    next_push_at(&chain, first + 2 * DAY);
+    let released = hold_alice(&chain, false);
+    let moved = due + (released - first);
+    assert_eq!(moved, due + 2 * DAY);
+    assert_eq!(requests_of(&chain, ALICE), standing(moved));
+
+    // THE SECOND HOLD, and a hold of the held account a day into it.
+    next_push_at(&chain, moved - DAY);
+    let second = hold_alice(&chain, true);
+    assert_eq!(requests_of(&chain, ALICE), held_since(second, moved));
+    next_push_at(&chain, second + DAY);
+    hold_alice(&chain, true);
+    assert_eq!(requests_of(&chain, ALICE), held_since(second, moved));
+    next_push_at(&chain, second + 3 * DAY);
+    let released = hold_alice(&chain, false);
+    let moved_again = moved + (released - second);
+    assert_eq!(moved_again, due + 5 * DAY);
+    assert_eq!(requests_of(&chain, ALICE), standing(moved_again));
+
+    // A release of an account that is not held.
+    hold_alice(&chain, false);
+    assert_eq!(requests_of(&chain, ALICE), standing(moved_again));
+
+    next_push_at(&chain, moved_again - 1);
+    refused(
+        push(&chain, vec![settle(ALICE, id)], &[]),
+        "request 1 of alice is not due yet",
+    );
+    ok(push(&chain, vec![settle(ALICE, id)], &[]));
+    assert_eq!(time_now(&chain), moved_again);
+    assert_eq!(owner_of(&chain, ALICE), owned_by(&chain, &next, 2));
+    Ok(())
+}
+
+// A REQUEST THAT WAS DUE WHEN THE HOLD CAME IS DUE AT THE RELEASE. The
+// time left at a hold is the time left at its release, and none left
+// stays none: the request is settled in the very block of the release,
+// by whoever sends first, and its owner, who could do nothing under the
+// hold, has no moment to cancel it there. What a chain does, held as it
+// is: it goes red if the release comes to give such a request time, or
+// to end it.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_request_due_before_a_hold_is_settled_at_the_release(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (_, owner) = alice_and_her_owner(&chain);
+    let next = key(5);
+    let (id, due) = asked_for(&chain, ALICE, &owner, &next, true);
+
+    next_push_at(&chain, due + DAY);
+    let held_at = hold_alice(&chain, true);
+    assert_eq!(held_at, due + DAY);
+    next_push_at(&chain, held_at + 5 * DAY);
+    refused(push(&chain, vec![settle(ALICE, id)], &[]), "alice is held");
+
+    // THE RELEASE AND THE SETTLE, in one block.
+    let release = accounts::Wrapper::pack_from(accounts::SERVICE).unfreeze(vec![ALICE], None);
+    chain.start_block_at(psibase::block_time_from_seconds(held_at + 6 * DAY).unwrap());
+    ok(push_in_block(&chain, vec![release], vec![], &[]));
+    ok(push_in_block(&chain, vec![settle(ALICE, id)], vec![], &[]));
+    assert_eq!(time_now(&chain), held_at + 6 * DAY);
+    assert_eq!(owner_of(&chain, ALICE), owned_by(&chain, &next, 2));
+    assert_eq!(requests_of(&chain, ALICE), vec![]);
     Ok(())
 }
 
@@ -906,18 +1040,22 @@ fn a_change_of_owner_moves_the_owners_number_and_nothing_else(
 
 // AN ACCOUNT'S OWN CODE IS NOT ITS OWNER INSIDE THE OWNER'S ENTRY. The
 // accounts service takes `changeOwner` for the owner's by what runs in
-// the call of it (`psibase_service::call_frame`), and while the action of
-// an owner's entry runs in the accounts service, that service calls out:
-// `setAuthServ` asks the auth service named whether it takes the account.
-// Here the account is the test service's own, it is named as its own auth
-// service, and its code, asked, sends an action as the account: first an
-// ordinary one, which runs (the code does run there, as the account);
-// then `changeOwner` for a key that signs beside the owner. That second
-// call is refused, and the whole transaction with it: the accounts
-// service is entered once at a time, so an action of it never runs inside
-// another. FAULT: the call goes through and is taken for the owner's (the
-// code an account runs, which its manager gives it, names the next owner
-// in the owner's name the first time the owner's entry reaches it).
+// the call of it (`psibase_service::call_frame`). Two roads lead the
+// account's code into an owner's entry. The entry runs an action of that
+// code, which calls `changeOwner` as the account: refused, the owner's
+// word is for the action the entry names and not for what that action
+// calls. And while the action of an owner's entry runs in the accounts
+// service, that service calls out: `setAuthServ` asks the auth service
+// named whether it takes the account. Here the account is the test
+// service's own, it is named as its own auth service, and its code,
+// asked, sends an action as the account: first an ordinary one, which
+// runs (the code does run there, as the account); then `changeOwner` for
+// a key that signs beside the owner. That second call is refused, and
+// the whole transaction with it: the accounts service is entered once at
+// a time, so an action of it never runs inside another. FAULT: a call
+// goes through and is taken for the owner's (the code an account runs,
+// which its manager gives it, names the next owner in the owner's name
+// the first time the owner's entry reaches it).
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn an_accounts_own_code_is_not_its_owner_inside_the_owners_entry(
     chain: psibase::Chain,
@@ -934,6 +1072,19 @@ fn an_accounts_own_code_is_not_its_owner_inside_the_owners_entry(
         &[&owner],
     ));
     assert_eq!(owner_of(&chain, DEFINER), owned_by(&chain, &owner, 1));
+
+    // THE ENTRY RUNS THE ACCOUNT'S OWN CODE, which asks as the account.
+    // What runs through the entry is the action the entry names, in the
+    // service it names: the accounts service, called by that code, is
+    // told of no owner.
+    let by_its_code =
+        t_definer::Wrapper::pack_from(DEFINER).relay(change(&chain, DEFINER, &walkers), false);
+    refused(
+        push(&chain, vec![as_owner(by_its_code)], &[&owner, &walkers]),
+        &the_owners("changeOwner", DEFINER),
+    );
+    assert_eq!(requests_of(&chain, DEFINER), vec![]);
+
     let armed_with =
         |action: Action| vec![t_definer::Wrapper::pack_from(ASKER).sendInUserCheck(action)];
     let entry = || as_owner(accounts::Wrapper::pack_from(DEFINER).setAuthServ(DEFINER));

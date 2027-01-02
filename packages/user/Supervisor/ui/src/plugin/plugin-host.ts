@@ -1,3 +1,4 @@
+import { requireDockForSubmit } from "../host/origin";
 import { nodeAnswered } from "../host/acting";
 import { PASSED_OVER_HEADER, passedOver } from "../host/passed-over";
 import { noteAnswered, noteSending } from "../host/signed-log";
@@ -291,6 +292,8 @@ export class PluginHost implements HostInterface {
     ): HttpResponse {
         // A client plugin's transaction is being signed: what leaves is what was checked, or nothing (Supervisor.hostSubmit).
         this.supervisor.checkOutgoing(req);
+        if (isPush(req) && !this.supervisor.sendingFor?.() && !this.supervisor.takeFinishingPush?.())
+            throw Error("Open the app in Home to submit a transaction.");
         // A READING A TRANSACTION IS FORMED FROM (`OUTSIDE_MEMORY`: the chain's head with a signing in hand, which
         // code checks a key): answered by what the list says and by NOTHING ELSE. It is not looked for in either
         // memory below and it enters neither. Any other request, and the head with no signing in hand
@@ -330,6 +333,10 @@ export class PluginHost implements HostInterface {
         );
         // A client plugin's transaction was pushed: the block the node says it is in (Supervisor.hostSubmit).
         this.supervisor.pushAnswered(req, response);
+        // The key store set an app's session: the sign-in pages' record gets its line, where the record this frame
+        // sees is one it writes (Supervisor.sessionAnswered; host/session-line.ts). (`?.`: a supervisor that keeps
+        // no such record.)
+        this.supervisor.sessionAnswered?.(req, response);
         if (cacheKey && response.status === 200) keepAnswer(cacheKey, response);
         return remember(response);
     }
@@ -610,6 +617,7 @@ export class PluginHost implements HostInterface {
                         withinRate: page === undefined ? false : withinRate(this.rolesPushes, page, Date.now()),
                     });
                     if (no) throw no;
+                    requireDockForSubmit(this.supervisor.parentOrigination?.origin ?? "");
                     if (!caller) throw refusal(REFUSED.outsideCall, "only inside a call that a page began");
                     // THE BYTES: one action, no claim, no proof. The vault is not asked. (Synchronous, as every call of a plugin's is.)
                     const got = (uri: string, body?: Uint8Array): { status: number; text: string } => {

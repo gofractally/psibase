@@ -26,8 +26,10 @@
 //      gets an empty box, and this script does not run at all.
 //   2. THE BROWSER SAID WHO IS ABOVE. Where it lists the page's ancestors
 //      (`location.ancestorOrigins`: Chromium, Safari), the page is in the
-//      dock only if that list is exactly the dock's origin: one ancestor,
-//      the top-level page, at `home.<network>`. Where it does not
+//      dock only if that list is exactly the dock's origin, once or twice:
+//      one ancestor, the top-level page, at `home.<network>`; or two, where
+//      the page's parent is a frame of the dock's own origin under that
+//      top-level page. Where it does not
 //      (Firefox), the page is in the dock when the dock's word for this
 //      load (below) arrives from its parent's window whose origin, as the
 //      browser reports it, is the dock's.
@@ -166,13 +168,25 @@ export const dockOrigin = (at: { protocol: string; host: string } = window.locat
  * The browser's own word on whether this page is framed by the dock:
  * true or false where it lists the page's ancestors; undefined where it
  * does not (then the hello decides). A page that is not framed: false.
+ *
+ * TRUE FOR EXACTLY TWO LISTS, AND FOR NO OTHER. The dock's origin alone:
+ * the dock's top page is this page's parent. And the dock's origin twice:
+ * this page's parent is a frame of the dock's own origin, made by the
+ * dock's top page, which is the top. That is how the dock draws a frame
+ * that shows one stored action: a supervisor frame inside such a document
+ * counts three ancestors, and is given nothing (Supervisor host/origin.ts
+ * `underDock`, which takes exactly two). It is NOT "some ancestor is the
+ * dock's": a page of another origin between the dock and this one, the
+ * dock under another site's page, and the dock's origin three times are
+ * each false.
  */
 export const framedByDock = (w: Pick<Window, "parent" | "location"> & { self?: unknown } = window): boolean | undefined => {
     if (w.parent === (w as unknown)) return false;
     const above = w.location.ancestorOrigins as DOMStringList | undefined;
     if (!above) return undefined;
     const dockAt = dockOrigin(w.location);
-    return dockAt !== undefined && above.length === 1 && above[0] === dockAt;
+    if (dockAt === undefined || above[0] !== dockAt) return false;
+    return above.length === 1 || (above.length === 2 && above[1] === dockAt);
 };
 
 /**
@@ -880,8 +894,10 @@ export const takeDockPreferences = (said: unknown) => {
 // answer to something the account's app just sent: handed to the app. From anybody else: a few are let through
 // per sender (a request), the rest dropped, and the sender is told nothing either way. `isPresent` is answered
 // only by the dock of an account that has the asker in its contacts; for everybody else it is `false`, as for an
-// account that is away. The blob should be sealed by the app for the account it is for: the node passes it on
-// and could read what is not.
+// account that is away. An asker whose own account is frozen by its owner asks nobody: the node passes its
+// question on to no one, and `isPresent` rejects (`frozen`) where the dock hears the node say so before it has
+// answered `false`. The blob should be sealed by the app for the account it is for: the node passes it on and
+// could read what is not.
 
 /** The most bytes of one blob (the node's `maxIntroBlob`). */
 export const PEER_MAX_BYTES = 4096;
@@ -922,7 +938,9 @@ export type PeerErrorCode =
     /** A call's reply that no request waits for (none came, it is answered already, its time is over), or one with no instance named. */
     | "unsolicited-reply"
     /** The instance named is no connection of that account here now. */
-    | "no-instance";
+    | "no-instance"
+    /** The node said the signed-in account is frozen by its owner: nothing was sent. */
+    | "frozen";
 
 export class PeerError extends Error {
     readonly code: PeerErrorCode;
@@ -961,7 +979,10 @@ export interface Peer {
     /**
      * Whether `account` is here for THIS app now. Answered `true` only by the dock of an account that has the
      * dock's account in ITS contacts; `false` for everybody else, for an account that is away, and when no answer
-     * came in a few seconds. Says nothing of any other app.
+     * came in a few seconds. Says nothing of any other app. REJECTS with a `PeerError` where the question itself is
+     * refused. By this library or by the dock: `not-in-dock`, `signed-out`, `bad-arguments`, `unavailable` (one
+     * reason: this page has not said `present()`). By the node, where the dock hears so within those few seconds:
+     * `rate` (too many, too fast), `frozen` (the dock's own account is frozen by its owner).
      */
     isPresent(account: string): Promise<boolean>;
     /**
@@ -998,7 +1019,7 @@ const peerState = (): PeerState => (known().peer ??= { waiting: new Map(), nextI
 
 /** How long an answer of the dock's is waited for. */
 export const PEER_WAIT_MS = 15_000;
-const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable", "bad-envelope", "unknown-type", "no-schema", "unsolicited-reply", "no-instance"]);
+const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable", "bad-envelope", "unknown-type", "no-schema", "unsolicited-reply", "no-instance", "frozen"]);
 /** How long a call is waited for: the dock's own time for one (Home ui/src/peer-calls.ts `CALL_MS`) and a little. */
 export const PEER_CALL_WAIT_MS = 20_000;
 const INSTANCE_ID = /^[0-9a-f]{16}$/;
@@ -1228,6 +1249,32 @@ export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boo
 };
 
 export const dock = {
+    /** Submit an independently signed transaction. Home asks the user before forwarding it.
+     * Prefer a client plugin's ordinary transaction API for user actions. No key is supplied. */
+    async submitSigned(proof: Uint8Array): Promise<{ status: number; applied: boolean; error?: string }> {
+        if (!(proof instanceof Uint8Array) || !proof.length || proof.length > 16384)
+            throw Error("Expected a signed transaction of at most 16 KiB.");
+        const signed = new Uint8Array(proof);
+        const target = dockOrigin();
+        if (!target || window.parent !== window.top || window === window.top || !(await start())?.account)
+            throw Error("Open this app in Home and sign in.");
+        return new Promise((resolve, reject) => {
+            const { port1, port2 } = new MessageChannel();
+            const timer = setTimeout(() => {
+                port1.close();
+                reject(Error("No confirmation. Check Activity before trying again."));
+            }, 100000);
+            port1.onmessage = ({ data }) => {
+                clearTimeout(timer);
+                port1.close();
+                if (!Number.isInteger(data?.status) || !data.status)
+                    return reject(Error(data?.error || "Home did not confirm this transaction."));
+                resolve({ status: data.status, applied: data.applied === true, error: data.error });
+            };
+            window.parent.postMessage({ dock: DOCK_PROTOCOL, type: "submit-signed", signed }, target,
+                [port2, signed.buffer]);
+        });
+    },
     /** The dock's account name. */
     app: DOCK_APP,
     /** Whether this page is in the dock, as known now: at once where the browser lists the page's ancestors. */

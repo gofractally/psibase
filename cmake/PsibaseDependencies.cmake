@@ -21,7 +21,7 @@ function(psibase_declare_dependencies)
     # psibase_acquire_dependency(psio) adds PSIO's project itself; see there.
     FetchContent_Declare(psio
         GIT_REPOSITORY https://github.com/gofractally/psio.git
-        GIT_TAG c9504032f069cdb49c6d6b7f6cf6a7add4a0413d
+        GIT_TAG 1bfcab53b6790cb61852403293948770614ce07d
         GIT_SHALLOW FALSE
         SOURCE_DIR "${psibase_root}/external/psio"
         SOURCE_SUBDIR .psibase-no-top-level-cmake)
@@ -461,6 +461,35 @@ function(psibase_acquire_dependency name)
         "name=${name}\nmode=${acquisition}\nsource=${${name}_SOURCE_DIR}\nhead=${source_head}\n"
         "declared_repository=${declared_GIT_REPOSITORY}\ndeclared_revision=${declared_GIT_TAG}\n"
         "explicit_source_override=${explicit_override}\ngit_status=${source_status}\n")
+    # An override stays in the build folder's cache. Said at every configure,
+    # so that a declared commit that moved is never ignored without a word.
+    if(acquisition STREQUAL "explicit-override")
+        set(drop_override
+            "The override stays in this build folder's cache until it is removed:\n"
+            "  cmake -UFETCHCONTENT_SOURCE_DIR_${upper_name} \"${CMAKE_BINARY_DIR}\"\n"
+            "The checkout is then verified against the declared commit and moved to it where that is safe.")
+        string(CONCAT drop_override ${drop_override})
+        if(source_head STREQUAL "not-a-git-checkout")
+            message(WARNING
+                "psibase: ${name} is built from the source override ${${name}_SOURCE_DIR}, which is not a "
+                "Git checkout: it cannot be compared with the declared commit ${declared_GIT_TAG}. "
+                "THIS BUILD DOES NOT FOLLOW THE DECLARED COMMIT.\n${drop_override}")
+        elseif(NOT source_head STREQUAL declared_GIT_TAG)
+            message(WARNING
+                "psibase: ${name} is built from the source override ${${name}_SOURCE_DIR} at ${source_head}. "
+                "The declared commit is ${declared_GIT_TAG}. "
+                "THIS BUILD DOES NOT FOLLOW THE DECLARED COMMIT.\n${drop_override}")
+        elseif(source_status)
+            message(WARNING
+                "psibase: ${name} is built from the source override ${${name}_SOURCE_DIR}. Its HEAD is the "
+                "declared commit ${declared_GIT_TAG}, but it has uncommitted changes or untracked files: "
+                "what is built is not that commit.\n${drop_override}")
+        else()
+            message(STATUS
+                "psibase: ${name} is built from the source override ${${name}_SOURCE_DIR}, "
+                "clean at the declared commit ${declared_GIT_TAG}")
+        endif()
+    endif()
     set(${name}_SOURCE_DIR "${${name}_SOURCE_DIR}" PARENT_SCOPE)
     set(${name}_BINARY_DIR "${${name}_BINARY_DIR}" PARENT_SCOPE)
 endfunction()

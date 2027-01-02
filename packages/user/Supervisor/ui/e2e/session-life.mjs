@@ -225,7 +225,7 @@ const menuOf = async (p, account) => {
 /**
  * 3 and 5. THE DIRECT READER ANSWERED, since `from`. What needs the account's token: the fuel and the money in Home's
  * menu, which the dock reads through the supervisor's host frame under it, as the account. What the slow way leaves
- * behind, and did not: the frame's own line ("the token is read the legacy way (why)", host-entry.ts) and the legacy
+ * behind, and did not: the frame's own line ("the token is read the legacy way (why)", host/identity-frame.ts) and the legacy
  * supervisor's files, which that frame fetches only when it starts the legacy supervisor.
  */
 const readDirectly = async (p, account, from) => {

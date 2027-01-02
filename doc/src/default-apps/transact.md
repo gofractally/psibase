@@ -383,8 +383,10 @@ the owner of its sender, and returns what it returns.
 - It is an action of the account, and `action` is sent as the same account.
 - Transact does not ask the account's auth service about it. It asks the accounts service
   (`accounts::ownerAuth`) with the transaction's claims, which refuses unless the account is
-  not held, has an owner, and the owner's claim is among them: the same 32 bytes of the hash
-  of its checker's code, and the same key.
+  not held, is not frozen by its owner, has an owner, and the owner's claim is among them:
+  the same 32 bytes of the hash of its checker's code, and the same key. So the owner's key
+  runs nothing through the entry of an account its owner froze
+  ([accounts](accounts.md#an-accounts-owner), "The owner's freeze").
 - It is refused wherever a service calls it: through `runAs`, inside another `asOwner`, and
   from a service's own code. Only an action that a transaction lists is an owner's entry.
 - Every other action of the same transaction is checked as ever: an owner's entry lets
@@ -419,7 +421,8 @@ that a sub-account sent the action. The answer is by the service that asks and n
 call: a service that lets itself be called again while its action runs is answered the same
 in that call, so such a service must not take the answer for its caller's.
 
-So a Rust service does not call `callFrame` itself. It asks the service library,
+So a Rust service does not call `callFrame` itself (a check of the tree's sources holds the
+services of this tree to it: `tools/check-service-handles.py`). It asks the service library,
 `psibase_service::call_frame()`, which gives this answer for the outermost action of the
 service that is running, and neither for an action entered while another action of the
 service runs. For that outermost action the answer is as above: `top` or `owner` where this

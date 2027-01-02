@@ -49,7 +49,7 @@ If these rules leave a gap, describe it and ask. Do not invent a mechanism or by
 | React page                                                | AppStore                                                                                                                                              |
 | Page without React                                        | [Profiles](../../../packages/user/Profiles/ui/src/main.ts)                                                                                            |
 | Terminal view                                             | Profiles                                                                                                                                              |
-| Reading another app's data                                | [VirtualServer watching Tokens](../../../packages/system/VirtualServer/client-plugin/src/lib.rs)                                                      |
+| Reading another app's data                                | [Bridge reading a user's Tokens balances](../../../packages/user/Bridge/client-plugin/src/lib.rs)                                                     |
 | Asking another app to act                                 | Bridge's client plugin asking Tokens' client plugin                                                                                                   |
 | Rust service and query service                            | Profiles' [service](../../../packages/user/Profiles/service/src/lib.rs) and [query service](../../../packages/user/Profiles/query-service/src/lib.rs) |
 

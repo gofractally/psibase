@@ -230,9 +230,9 @@ describe("a service that publishes no pql schema", () => {
         expect((await ask(pql, '{ owner(account: "alice") }')).json).toBe('{"data":{"owner":"alice"}}');
         expect(sent).toEqual(["GET forum/pql-schema", "POST forum/graphql { old }", "POST forum/graphql { old }", "GET forum/pql-schema", 'POST forum/pql { owner(account: "alice") }']);
     });
-    // Seen 2026-12-10: `vserver`'s "not found" for `/pql-schema` has no Access-Control-Allow-Origin, so the
-    // fetch THROWS in the supervisor's origin. The rejection failed the resource plugin's subscription,
-    // nothing was remembered, the plugin subscribed again at once: about 600 fetches a second, for hours.
+    // A service's "not found" for `/pql-schema` that has no Access-Control-Allow-Origin makes the fetch THROW
+    // in the supervisor's origin. Were the rejection to fail a plugin's subscription with nothing remembered,
+    // a plugin that subscribes again at once would fetch without pause.
     it("a schema's fetch that THROWS decides nothing and fails nothing: the text goes to `/graphql`, and the schema is asked for again only after a wait that doubles, to a minute", async () => {
         const { pql, sent, state } = service(undefined);
         state.throws = true;
@@ -571,7 +571,7 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
 });
 
 // A FAILING SUBSCRIPTION OR READ IS NOT REPEATED BY THE HOST AS FAST AS A PLUGIN ASKS (host.ts). A plugin
-// that keeps a subscription up subscribes again the moment one fails (vserver's `keep_statement`), and one
+// that keeps a subscription up subscribes again the moment one fails, and one
 // that failed before it reached the socket was failed at once: a loop with a request in it. A READ that keeps
 // failing is delayed. A SUBSCRIPTION is not asked for again because time passed: the app's next one is held for
 // a person's moment (a page of the app calls, here), not sooner than the wait (host-let-go.test.ts has the rest).

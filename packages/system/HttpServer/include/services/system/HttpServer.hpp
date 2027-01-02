@@ -135,6 +135,16 @@ namespace SystemService
       /// the `ipfs` service, if that is installed (packages/user/Ipfs/SITES.md). The order is:
       /// registered server, `sites`, the `site` folder, not found.
       ///
+      /// Ahead of all of it, the redirect and the `/common/` paths included: nothing is
+      /// served as an account that its owner froze (`accounts::ownerFreeze`), by whichever
+      /// address a request came. A request at the account's subdomain gets status 404 and
+      /// `<account> is frozen by its owner: its address answers nothing`, and neither its
+      /// redirect, its registered server, `sites` nor its `site` folder is asked. The same
+      /// for a query over the events socket (`query`), and for the account asked through
+      /// another app's subdomain (`/proxy/<account>/`), also where the account named there
+      /// redirects to the frozen one. `getServer` names no server for it. A request that a
+      /// page of one app's subdomain makes of another's is refused before that, 403.
+      ///
       /// A registered server serves static files from a folder of its account's files that it
       /// names itself, with `psibase::serveSite(request, folder)` (`serve_site` in Rust).
       ///
@@ -144,7 +154,9 @@ namespace SystemService
       /// * Respond to GraphQL requests
       void registerServer(psibase::AccountNumber server);
 
-      /// Returns the server registered for `service`, if any
+      /// Returns the server registered for `service`, if any. None for an
+      /// account that its owner froze (`accounts::ownerFreeze`): nothing is
+      /// served as it, so no server answers for it.
       std::optional<psibase::AccountNumber> getServer(psibase::AccountNumber service);
 
       // Entry point for messages
@@ -167,8 +179,10 @@ namespace SystemService
       /// one app's host makes of another app's host is refused, 403, by
       /// the same one place (http_detail::betweenHosts; the page is the
       /// one that opened the socket, which x-events names in `Origin`:
-      /// gofractally/psibase#3424); and the target service's server
-      /// answers. Not every rule of serve is here: that issue sets the
+      /// gofractally/psibase#3424); the subdomain of an account its owner
+      /// froze answers nothing, in serve's words (see `registerServer`);
+      /// and the target service's server answers. Not every rule of
+      /// serve is here: that issue sets the
       /// two side by side (`/common/whoami` is answered by serve alone).
       /// There is no socket, so only what a server answers at once can be
       /// asked this way; nothing where there is no answer.
@@ -219,7 +233,9 @@ namespace SystemService
       /// Precedence: the redirect comes FIRST. Every request to the
       /// subdomain is redirected, those whose path starts with `/common/`
       /// included, before `common-api`, the registered server (if any), or
-      /// the account's site is asked.
+      /// the account's site is asked. Only the freeze of an account by its
+      /// owner stands ahead of it: the subdomain of a frozen account
+      /// answers nothing, its redirect included (see `registerServer`).
       ///
       /// A caller may not redirect to its own subdomain, nor to a
       /// sub-account, which has no subdomain.

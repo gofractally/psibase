@@ -1,8 +1,8 @@
 // with-proxy.mjs: ONE COMMAND FOR A WALK THAT NEEDS THE WALKS' PROXY (./walk-proxy.mjs), ON A CHAIN THAT IS RUNNING
 // ON THIS MACHINE. What live.mjs and launcher.mjs need and no chain brings: the block file the walk writes
 // (WALK_BLOCK) and the proxy that reads it; Chromium is given its relays (WALK_RELAYS), WebKit its CONNECT-only
-// proxy (WALK_PROXY). figures.mjs and settings.mjs need neither in Chromium; in WebKit they take WALK_PROXY where
-// no name server is to be asked, and are run by this the same way.
+// proxy (WALK_PROXY). settings.mjs needs neither in Chromium; in WebKit it takes WALK_PROXY where no name server is
+// to be asked, and is run by this the same way.
 //
 //   1. a run folder of its own, under the system's temporary folder: the block file is in it (the proxy makes it,
 //      empty);

@@ -210,6 +210,18 @@ fn out_of_fuel(error: &str) -> String {
 /// nothing happens.
 pub const NO_LIMIT: Duration = Duration::MAX;
 
+/// What one burst of turns says of itself ([`Driver::burst`]). Nothing
+/// of it is kept here: each burst says both anew. (A terminal whose
+/// turn carries bursts of its own keeps, for the loop that steps for
+/// it, whether one of them carried anything: `tui::App::carried`.)
+pub(crate) struct Burst {
+    /// It carried something: the broker had something for its first
+    /// pass, or its first turn moved.
+    pub(crate) carried: bool,
+    /// Its last turn still moved: work is left.
+    pub(crate) left: bool,
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1746,11 +1758,13 @@ pub enum QuestionKind {
     /// ([`crate::background`]): psicl's own question. Allow and Not now
     /// are kept as the app's switch; closed with neither, nothing is.
     /// `waiting`: the plugin's calls it answers, each with the view's
-    /// request it was made in (a second ask joins the question that is up).
+    /// request it was made in and the terminal whose view made that
+    /// request (a second ask joins the question that is up, from
+    /// whichever terminal's view: at most [`MOST_JOINED`] for each).
     Background {
         app: String,
         reason: String,
-        waiting: Vec<(u64, u64)>,
+        waiting: Vec<(u64, u64, SeatId)>,
     },
 }
 
@@ -1790,12 +1804,21 @@ impl Question {
             | QuestionKind::Outside { call, .. } => *call,
             QuestionKind::Across { id } => *id,
             QuestionKind::Background { waiting, .. } => {
-                waiting.first().map_or(0, |(call, _)| *call)
+                waiting.first().map_or(0, |(call, _, _)| *call)
             }
         }
     }
     pub fn is_secret(&self) -> bool {
         matches!(self.kind, QuestionKind::Passphrase { .. })
+    }
+    /// THE APP WHOSE PLUGIN'S CALL LED TO THE QUESTION: the app it is
+    /// asked for, but for a request to a host outside the network, which
+    /// another app's plugin may make for the view's app (`via`).
+    pub fn asker(&self) -> &str {
+        match &self.kind {
+            QuestionKind::Outside { via, .. } => via,
+            _ => &self.app,
+        }
     }
 }
 
@@ -1908,6 +1931,44 @@ pub struct Unattended {
     pub approve: bool,
 }
 
+/// THE MOST PRESENTATIONS ONE APP HAS QUEUED AT ONE TERMINAL
+/// ([`Terminal::presentations`]). A plugin's `present` queues one for the
+/// terminal whose view's request it serves, and one delivery of a module
+/// is bounded in its bytes and not in how many calls it makes. ONE MORE
+/// IS NOT QUEUED: it is ended undecided, as where nobody is there to be
+/// shown it, and nothing that is queued is pushed out. It is a count of
+/// what is queued now: what the terminal took, and what was ended, is not
+/// in it. PER APP AND TERMINAL: with a most for the terminal alone, one
+/// app that fills it has every other app's presentation refused there.
+pub const MOST_QUEUED: usize = 64;
+
+/// THE MOST QUESTIONS ONE APP HAS WAITING AT ONE TERMINAL
+/// ([`Terminal::questions`]), the open one among them. Every question a
+/// person is asked goes through [`Driver::ask`], and a plugin asks as
+/// often as it likes while it serves a view's request: one delivery of a
+/// module is bounded in its bytes and not in how many calls it makes. ONE
+/// MORE IS NOT ASKED: what waited for its answer is refused as the host's
+/// own ([`Driver::not_asked`]), and nothing that waits is pushed out. It
+/// is a count of what waits now: a question that is answered makes room.
+/// PER APP AND TERMINAL, as the most of presentations is: the app is the
+/// one whose plugin's call led to the question ([`Question::asker`]).
+pub const MOST_ASKED: usize = 64;
+
+/// THE MOST CALLS OF ONE APP'S PLUGIN, MADE FOR ONE TERMINAL'S VIEW, THAT
+/// WAIT ON THE APP'S ONE QUESTION WHETHER IT MAY SEND UNASKED
+/// ([`QuestionKind::Background`]). That question is asked once, and each
+/// further ask of the app joins it and waits for the same answer: such a
+/// call does not go through [`Driver::ask`], and a plugin asks as often
+/// as it likes while it serves a view's request. ONE MORE IS NOT TAKEN:
+/// it is refused as the host's own, in the one sentence of a question
+/// that is not asked ([`not_asked_words`]) and nothing after it; nothing
+/// that waits is pushed out, and the question stays up. PER APP AND
+/// TERMINAL, the terminal being the one whose view made the request the
+/// call was made in: the app's view at another terminal is not shut out,
+/// as for its questions. So the one question's list holds at most 64
+/// calls for each terminal attached.
+pub const MOST_JOINED: usize = 64;
+
 /// What is ONE terminal's in a driver: its screen (what its views drew),
 /// what its views asked the client for, the questions asked of the person
 /// at it, and what that person gave beforehand (`--yes`, the passphrase,
@@ -1937,8 +1998,35 @@ pub struct Terminal {
     /// The questions asked of whoever sits here, the open one first.
     pub questions: VecDeque<Question>,
     /// Views to bring to the front for a decision, and decisions made,
-    /// until the terminal acts on them.
+    /// until the terminal acts on them. (Of one app at most
+    /// [`MOST_QUEUED`] presentations are queued, and a request once.)
     pub presentations: VecDeque<Presentation>,
+    /// THE REQUESTS THIS TERMINAL'S TURN TOOK FROM ITS QUEUE AND THAT HAVE
+    /// NOT ENDED SINCE ([`Driver::take_presentations`]): the one it shows
+    /// a view for, and within a turn those the turn has not come to yet.
+    /// AND A REQUEST THAT IS HELD AGAIN, though no turn has taken it
+    /// since: one presented anew for this terminal while an end of it
+    /// still waited here ([`Terminal::dismissed`]). It is queued for the
+    /// terminal then, and need not be the one the terminal shows.
+    /// The end of a request is kept for this terminal only while the
+    /// request is here ([`Driver::presentation_over`]).
+    taken: HashSet<(String, String)>,
+    /// The requests THIS TERMINAL HELD (`taken`) whose presentation is
+    /// over, until the terminal acts on them: decided (its plugin's
+    /// `dismiss`), or ended with nothing decided
+    /// ([`Driver::presentation_undecided`]). One that is presented for
+    /// this terminal anew leaves this list and is held again (`taken`).
+    /// BETWEEN TWO TURNS OF THE TERMINAL `taken` and this list together
+    /// hold the one request it shows, and beside it only requests that
+    /// are queued for the terminal, or the one end of such a one that
+    /// ended since: within the most of its queue ([`MOST_QUEUED`] of an
+    /// app); within a turn, at most that and what the turn took.
+    /// (What is held beside the one that is shown, between two turns,
+    /// was presented anew for the terminal while an end of it still
+    /// waited here, and is held again though no turn has taken it
+    /// since. So it is queued: a `present` holds a request again only
+    /// where it has it queued too, an end takes it out of both, and a
+    /// turn leaves each request it took over, or shown.)
     pub dismissed: VecDeque<Presentation>,
     /// Apps whose client plugin was started again because it changed
     /// (`true`), or whose view is to be (`false`): until the terminal
@@ -1951,7 +2039,9 @@ pub struct Terminal {
     /// could not renew it (the key is locked, or the node does not take
     /// the token it gave: [`renewal`]): until the terminal acts on it.
     pub sign_in_not_taken: bool,
-    /// The plugins' events since this terminal last asked: for its notice.
+    /// Of the plugins' events since this terminal last asked, what its
+    /// notice line reads: of each app its last `notice` that is a text,
+    /// the newest last ([`Terminal::hear`]). One entry an app at most.
     heard: Vec<psibase_broker::Outside>,
     /// WHAT THIS TERMINAL'S PERSON IS TOLD OF TRANSACTIONS SENT IN THE
     /// BACKGROUND ([`Driver::acted`]): one for each, the oldest first,
@@ -2018,6 +2108,50 @@ pub struct Terminal {
     /// terminal's process was started in (none: this process's), and
     /// then the one a file was last chosen in.
     pub cwd: Option<PathBuf>,
+}
+
+impl Terminal {
+    /// A plugin said an event. KEPT FOR THE TERMINAL IS WHAT IT READS OF
+    /// THE PLUGINS' EVENTS, AND NO MORE: a `notice` whose body is a text,
+    /// and of one app the last, the newest last (its notice line shows
+    /// the last one handed to it that is not of the app in front:
+    /// `tui::App::settle`). An event of another name, and a notice that
+    /// is no text, is kept nowhere: the terminal reads nothing of it.
+    /// So what a plugin says fills this list by one entry for its app,
+    /// however much it says and whether or not the terminal takes it.
+    fn hear(&mut self, event: &psibase_broker::Outside) {
+        use psibase_client_plugin::envelope::app_of;
+        if event.method != "notice" || psio::from_pssz::<(String,)>(&event.body).is_err() {
+            return;
+        }
+        let app = app_of(&event.from);
+        self.heard.retain(|kept| app_of(&kept.from) != app);
+        self.heard.push(event.clone());
+    }
+
+    /// WHETHER AN END OF THIS REQUEST WAITED FOR THE TERMINAL
+    /// ([`Terminal::dismissed`]); IT WAITS NO MORE. For whoever acts on
+    /// that end in place of the terminal's turn, or makes it void: the
+    /// turn that comes to a request it took and passes over it, the
+    /// terminal that ended the request itself, and a `present` of the
+    /// request for this terminal anew.
+    pub fn take_end(&mut self, app: &str, request: &str) -> bool {
+        let waited = self.dismissed.len();
+        self.dismissed
+            .retain(|ended| ended.app != app || ended.request != request);
+        self.dismissed.len() < waited
+    }
+
+    /// WHETHER AN END OF THIS REQUEST WAITS FOR THE TERMINAL
+    /// ([`Terminal::dismissed`]); IT WAITS ON. For the terminal that
+    /// gives up the view of a request that is over before it read its
+    /// list (`tui::App::leave_presentation`): the end stays for the
+    /// turn that has the same request before it once more, and for the
+    /// read of the list.
+    pub fn end_waits(&self, app: &str, request: &str) -> bool {
+        let mut ends = self.dismissed.iter();
+        ends.any(|ended| ended.app == app && ended.request == request)
+    }
 }
 
 /// NEVER `Debug`: its terminals hold passphrases (`Terminal::passphrase`,
@@ -2250,6 +2384,17 @@ pub(crate) fn session_is_over(what: &str) -> String {
 /// How a `background_ask` ends whose question was never answered.
 const ASK_ENDED: &str =
     "background_ask: the request this was asked in ended before the person answered";
+
+/// THE ONE SENTENCE for what is not put before a person because `app`
+/// has its most waiting at the terminal: a question more than
+/// [`MOST_ASKED`] ([`Driver::not_asked`]), and a call more than
+/// [`MOST_JOINED`] on the app's one question whether it may send unasked.
+/// It names the app as the terminal names it to a person. Its words are
+/// made here and nowhere else.
+fn not_asked_words(app: &str) -> String {
+    let app = psibase_client_plugin::apps::name_of(app);
+    format!("too many questions from {app} are waiting to be answered here; this one was not asked")
+}
 
 /// THE BROKER'S LOADER: an app's client plugin from the app's site (`apps`),
 /// started. It fetches as `apps` does, by the token the holder has and as
@@ -2723,8 +2868,8 @@ impl Driver {
                 _ => None,
             })
             .flatten()
-            .filter(|(call, root)| !self.asked_in_open(*call, *root))
-            .map(|(call, _)| *call)
+            .filter(|(call, root, _)| !self.asked_in_open(*call, *root))
+            .map(|(call, _, _)| *call)
             .collect();
         if ended.is_empty() {
             return moved;
@@ -2734,7 +2879,7 @@ impl Driver {
                 .questions
                 .retain_mut(|question| match &mut question.kind {
                     QuestionKind::Background { waiting, .. } => {
-                        waiting.retain(|(call, _)| !ended.contains(call));
+                        waiting.retain(|(call, _, _)| !ended.contains(call));
                         !waiting.is_empty()
                     }
                     _ => true,
@@ -2881,17 +3026,29 @@ impl Driver {
     /// the presentations it had not acted on are ended, its views
     /// are dropped. The other terminals, the plugins, their subscriptions
     /// and their tables stay.
+    ///
+    /// THE TERMINAL IS OUT BEFORE ITS QUESTIONS ARE DECIDED, and no turn
+    /// is carried in between. A plugin that asks again the moment its
+    /// question ends finds no terminal: it is refused at once as nobody's,
+    /// in the words a question of a terminal that left is refused in, and
+    /// the leaving ends after one burst ([`Driver::settle`]) however often
+    /// the plugin asks. (Decided with the terminal still there, each new
+    /// question is put before it and decided in its turn, and the leaving
+    /// lasts as long as the plugin goes on asking: every other terminal
+    /// of the process waits for it.)
     pub fn detach(&mut self, seat: SeatId) {
-        while self.question(seat).is_some() {
-            self.answer(seat, Answer::Gone);
-        }
         if let Some(mut terminal) = self.terminals.remove(&seat) {
             // What it gave for its connection goes with it: no other
             // terminal, and no later one, has it.
             gone_with_the_terminal(&mut terminal.passphrase, &mut terminal.kept);
+            // (Its questions are down with it: where no other terminal
+            // has one open, the time one was open is counted now.)
+            self.question_taken_down();
+            for question in terminal.questions {
+                self.decide(Some(seat), question, Answer::Gone);
+            }
             for presentation in terminal.presentations {
-                self.broker
-                    .presentation_undecided(&presentation.app, &presentation.request);
+                self.presentation_undecided(&presentation.app, &presentation.request);
             }
         }
         // Its views, where this process runs them, are over with it.
@@ -2899,6 +3056,78 @@ impl Driver {
             views.end_seat(seat);
         }
         self.settle();
+    }
+
+    /// A PRESENTATION ENDS WITH NOTHING DECIDED, FOR EVERY TERMINAL: the
+    /// one door for it in this client. (The view could not be shown, or
+    /// its person left it, or it was queued and the home key or the
+    /// terminal's leaving ended it, or its `present` was refused.)
+    ///
+    /// THE BROKER HAS ONE RECORD FOR A REQUEST OF AN APP, whichever
+    /// terminal's view asked and however many askings wait for it: ended
+    /// here, every one of them is answered with its plugin's refusal as
+    /// it was (the broker's `presentation_undecided`). So no terminal is
+    /// left with it ([`Driver::presentation_over`]): IT LEAVES EVERY
+    /// TERMINAL'S QUEUE, and a terminal whose turn took it is told that
+    /// it ended: the one that shows a view for it leaves that view at
+    /// its next turn, and its person is where they were.
+    pub fn presentation_undecided(&mut self, app: &str, request: &str) {
+        self.broker.presentation_undecided(app, request);
+        self.presentation_over(app, request);
+    }
+
+    /// THE TERMINAL `seat` TAKES WHAT IS QUEUED FOR IT: the one way its
+    /// turn has its queue. WHAT IT TAKES IS NOTED, each request once
+    /// ([`Terminal::taken`]): from here on the terminal holds the
+    /// request (it shows a view for it, or comes to it in this turn),
+    /// and the request's end is kept for it
+    /// ([`Driver::presentation_over`]).
+    pub fn take_presentations(&mut self, seat: SeatId) -> VecDeque<Presentation> {
+        let terminal = self.terminal(seat);
+        let queued = std::mem::take(&mut terminal.presentations);
+        for taken in &queued {
+            let pair = (taken.app.clone(), taken.request.clone());
+            terminal.taken.insert(pair);
+        }
+        queued
+    }
+
+    /// THE PRESENTATION OF A REQUEST IS OVER, FOR EVERY TERMINAL: decided
+    /// (its plugin's `dismiss`), or ended with nothing decided
+    /// ([`Driver::presentation_undecided`]). ONE RULE FOR BOTH.
+    ///
+    /// IT LEAVES EVERY TERMINAL'S QUEUE: a request that is over is not
+    /// brought up. (Brought up, it took the place of the one the person
+    /// was deciding, which was ended undecided for it.)
+    ///
+    /// ITS END IS KEPT ONLY FOR A TERMINAL THAT HOLDS THE REQUEST
+    /// ([`Terminal::taken`], where it is held no more): its turn took
+    /// the request, or the request was presented for it anew while an
+    /// end of it still waited there. That terminal acts on the end
+    /// where it next comes to it, unless the request is presented for
+    /// it anew before ([`Terminal::dismissed`]): it shows a view for
+    /// the request and leaves the view, or has the request before it
+    /// in the turn that runs and passes over it, or has it queued and
+    /// no more and drops the end. For a terminal that had it queued
+    /// and did not hold it, or never had it, nothing is kept. A plugin
+    /// names its requests, and presents and ends as many as it likes
+    /// between two turns of a terminal: what is kept of an end is
+    /// bounded by what the terminal holds then (the one request it
+    /// shows, and beside it only what is queued for it), however much
+    /// a plugin says.
+    fn presentation_over(&mut self, app: &str, request: &str) {
+        let pair = (app.to_string(), request.to_string());
+        for terminal in self.terminals.values_mut() {
+            let queue = &mut terminal.presentations;
+            queue.retain(|queued| queued.app != app || queued.request != request);
+            if terminal.taken.remove(&pair) {
+                terminal.dismissed.push_back(Presentation {
+                    app: app.to_string(),
+                    request: request.to_string(),
+                    ..Presentation::default()
+                });
+            }
+        }
     }
 
     /// THE HOME'S SESSION FILE IS READ HERE, AND ON NO CLOCK: whoever
@@ -3256,9 +3485,12 @@ impl Driver {
         }
     }
 
-    /// What came out of the broker for somebody outside it since `seat`
-    /// last asked: the plugins' events (a terminal shows a notice of an
-    /// app in the background). Every terminal hears every event.
+    /// What `seat` is to read of the plugins' events since it last
+    /// asked: of each app its last `notice` (a terminal shows a notice of
+    /// an app that is not in front), the newest last
+    /// ([`Terminal::hear`]); every terminal is kept the same. (With the
+    /// views the broker's own members, a psicl of its own: what came out
+    /// of the broker for somebody outside it, as it came.)
     pub fn heard(&mut self, seat: SeatId) -> Vec<psibase_broker::Outside> {
         match self.views {
             Some(_) => self
@@ -3293,13 +3525,14 @@ impl Driver {
             return false;
         };
         let (rest, delivered) = views.take(self.broker.take_outside());
-        // (Nobody's replies are dropped; events are every terminal's to hear.)
-        for message in rest
+        // (Nobody's replies are dropped; of the events each terminal is
+        // kept what its notice line reads: [`Terminal::hear`].)
+        for event in rest
             .into_iter()
             .filter(|message| message.in_reply_to.is_none())
         {
             for terminal in self.terminals.values_mut() {
-                terminal.heard.push(message.clone());
+                terminal.hear(&event);
             }
         }
         let (calls, routed) = views.route(&mut self.broker);
@@ -3460,9 +3693,47 @@ impl Driver {
     // The loop
 
     /// Carries messages until every module waits, serving the host calls
-    /// that come up.
-    pub fn settle(&mut self) {
-        loop {
+    /// that come up: AT MOST A BURST OF TURNS, and it says whether work is
+    /// left.
+    ///
+    /// A turn is one pass of the broker, the host calls that pass put
+    /// out, and what goes between the broker and the views this process
+    /// runs outside it. Modules can keep each other going through the
+    /// host, so that no turn is the last: a view that reads at each event
+    /// of its plugin's, whose plugin says an event at each read; a plugin
+    /// whose call to the host is answered at once and made again. The
+    /// broker's most of a pass counts none of that (what the host hands a
+    /// module between two passes is in neither of its counts). So the
+    /// turns are counted here, by the broker's own figure
+    /// ([`psibase_broker::broker::MAX_IN_A_PASS`]): after that many the
+    /// burst is over.
+    ///
+    /// `true`: the burst ended with its last turn still moving. NOTHING
+    /// IS REFUSED, ENDED OR TOLD THEN. What is left is where it was, in
+    /// the broker's queue and the views', and the next call goes on from
+    /// there: a chain longer than a burst arrives whole and in order.
+    /// Whoever steps the driver comes round again at once: a step whose
+    /// first burst left work carries no other ([`Driver::step`]), so
+    /// after such a burst the process's own loop does what it does after
+    /// a step.
+    pub fn settle(&mut self) -> bool {
+        self.burst().left
+    }
+
+    /// One burst ([`Driver::settle`]), and the two things it says of
+    /// itself: whether it CARRIED ANYTHING, and whether WORK IS LEFT
+    /// after it.
+    ///
+    /// THE BROKER IS ASKED WHETHER IT HAS SOMETHING TO CARRY, before the
+    /// first pass, because a turn can bring something and move nothing
+    /// here: a pass that carries a plugin's answer or its event to
+    /// whoever waits outside the modules hands the host no call. What
+    /// such a turn brought lies where only the one who stepped looks
+    /// ([`Driver::step`]).
+    pub(crate) fn burst(&mut self) -> Burst {
+        let mut carried = self.broker.something_to_carry();
+        let mut left = false;
+        for _ in 0..psibase_broker::broker::MAX_IN_A_PASS {
             self.broker.set_now(self.now());
             let calls = self.broker.pump();
             let mut moved = !calls.is_empty();
@@ -3471,6 +3742,8 @@ impl Driver {
             }
             moved |= self.carry_views();
             moved |= self.background_over();
+            carried |= moved;
+            left = moved;
             if !moved {
                 break;
             }
@@ -3478,12 +3751,39 @@ impl Driver {
         for line in std::mem::take(&mut self.broker.log) {
             crate::dev_log(&line);
         }
+        Burst { carried, left }
     }
 
     /// Waits for the next thing from outside (the network, the socket, a
-    /// timeout), at most `limit`, and handles it. `false`: the time passed.
+    /// timeout), at most `limit`, and handles it. `false`: the time
+    /// passed, and no work is left.
+    ///
+    /// WHERE ITS FIRST BURST CARRIED ANYTHING ([`Driver::burst`]) IT
+    /// WAITS FOR NOTHING AND CARRIES NO SECOND ONE: ONE BURST A STEP. It
+    /// takes what the channel holds now, tells the broker the time, and
+    /// is over. It is `true` then: whoever steps looks at what the burst
+    /// brought before anything is waited for, and comes round again at
+    /// once. A step's own first burst carries what was left before it (a
+    /// command's own burst that ended at its most, a terminal's turn,
+    /// something handed to a module with no burst after it). Where it
+    /// carries that to its end, nothing comes that says so: a wait there
+    /// leaves what the burst brought (a command's answer, a frame to
+    /// paint) unlooked at for as long as it lasts.
+    ///
+    /// WHERE THAT BURST ALSO LEFT WORK ([`Driver::settle`]) the step
+    /// first gives the thread to the runtime once, so that what else
+    /// runs there has its turn (a terminal's record is read, its frame
+    /// is written, a timer comes due) and the loop that called this step
+    /// looks at what it waits for beside the step. The next step's first
+    /// burst goes on from where this one stopped. No clock is in it and
+    /// no message to itself, and nothing is kept that says work is left
+    /// or that something was carried: each burst says both anew.
+    ///
+    /// WHERE ITS FIRST BURST CARRIED NOTHING it waits as long as its
+    /// caller said, and nothing wakes it; what it then handled is
+    /// carried in the same step, by its one other burst.
     pub async fn step(&mut self, limit: Duration) -> bool {
-        self.settle();
+        let Burst { carried, left } = self.burst();
         // From time to time: is each running module still what its app
         // has? Asked on a thread of its own; the answer comes as a message.
         if !self.checking_modules && self.last_module_check.elapsed() >= self.module_check {
@@ -3515,9 +3815,24 @@ impl Driver {
         let until_deadline =
             next.map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
         let wait = until_deadline.map_or(limit, |d| d.min(limit));
-        let got = tokio::time::timeout(wait, self.rx.recv()).await;
+        let got = match (carried, left) {
+            // (Not a wait of no time on the channel: whether that gives
+            // the thread up, and for how long, is the timers' to say.
+            // Here it is given up once and taken again at once.)
+            (_, true) => {
+                tokio::task::yield_now().await;
+                self.rx.try_recv().ok()
+            }
+            // (The thread is not given up: whoever steps looks first at
+            // what the burst brought.)
+            (true, false) => self.rx.try_recv().ok(),
+            (false, false) => tokio::time::timeout(wait, self.rx.recv())
+                .await
+                .ok()
+                .flatten(),
+        };
         let handled = match got {
-            Ok(Some(msg)) => {
+            Some(msg) => {
                 self.handle(msg);
                 // Whatever else is already there.
                 while let Ok(msg) = self.rx.try_recv() {
@@ -3525,11 +3840,16 @@ impl Driver {
                 }
                 true
             }
-            _ => false,
+            None => false,
         };
         self.tick();
-        self.settle();
-        handled
+        // ONE BURST A STEP WHERE IT CARRIED ANYTHING: whoever steps has
+        // come round before the next step's first burst.
+        if carried {
+            return true;
+        }
+        let left = self.settle();
+        handled || left
     }
 
     /// This driver's clock, in milliseconds: the system's.
@@ -4416,15 +4736,26 @@ impl Driver {
                         .get(seat)
                         .map_or(false, |terminal| terminal.can_present)
                 });
-                let Some(seat) = seat else {
-                    // Nobody is there to be shown it. The request is on
+                // WHAT THE APP HAS QUEUED THERE: whether this request is
+                // among it, and how many there are.
+                let (queued, own) = seat.map_or((false, 0), |seat| {
+                    let own = self.term(seat).presentations.iter();
+                    let own = own.filter(|queued| queued.app == presentation.app);
+                    own.fold((false, 0), |(queued, own), other| {
+                        (queued || other.request == presentation.request, own + 1)
+                    })
+                });
+                let Some(seat) = seat.filter(|_| queued || own < MOST_QUEUED) else {
+                    // Nobody is there to be shown it, OR THE APP HAS ITS
+                    // MOST QUEUED THERE ([`MOST_QUEUED`]). The request is on
                     // the plugin's record; the user decides it in that app
                     // whenever they open it. (Never shown: a caller that
                     // was parked for it already is answered with the
                     // plugin's refusal as it was; nothing is delivered to
-                    // the plugin a second time.)
-                    self.broker
-                        .presentation_undecided(&presentation.app, &presentation.request);
+                    // the plugin a second time.) Ended for every terminal:
+                    // another one that holds it queued, or shows a view
+                    // for it, is not left with it.
+                    self.presentation_undecided(&presentation.app, &presentation.request);
                     return Err(anyhow!(
                         "{}",
                         psibase_client_plugin::Error::needs_user(
@@ -4434,7 +4765,36 @@ impl Driver {
                         )
                     ));
                 };
-                self.terminal(seat).presentations.push_back(presentation);
+                // A REQUEST THAT IS QUEUED THERE ALREADY IS QUEUED ONCE: the
+                // broker has one record for it, however many askings wait
+                // for it, and it is shown once. (So the app's most is not
+                // asked of it: a refusal would end that record, and with
+                // it the one that is queued.)
+                // PRESENTED FOR THIS TERMINAL NOW, IT IS NO LONGER ONE THAT
+                // ENDED THERE: what the terminal was told of an end of
+                // this request, and has not read off its list yet, was
+                // an end of the record before this one. (Kept, the
+                // terminal's turn passes over the queued one where it
+                // shows a view for the request already, and then leaves
+                // that view: the asking waits for a view that is not
+                // shown.) AND THE TERMINAL HOLDS THE REQUEST AGAIN: it
+                // has not read that end, so it shows the view still, or
+                // has the request before it in the turn that runs, or
+                // gave the view up for that end a moment ago
+                // (`tui::App::leave_presentation`), or held the request
+                // queued and no more when that end came (it was held
+                // again here before). In the last two it shows no view
+                // for the request, and takes it, queued here, where a
+                // turn of its next takes its queue. The next end of
+                // the request is one it is told.
+                let terminal = self.terminal(seat);
+                if terminal.take_end(&presentation.app, &presentation.request) {
+                    let pair = (presentation.app.clone(), presentation.request.clone());
+                    terminal.taken.insert(pair);
+                }
+                if !queued {
+                    terminal.presentations.push_back(presentation);
+                }
                 // The request of a view at the root of this waits for the
                 // user now. The broker tells its members (`held`) and
                 // nobody outside it: a view this process runs is told
@@ -4446,10 +4806,9 @@ impl Driver {
             }
             DISMISS => {
                 let presentation: Presentation = psio::from_pssz(&call.body).map_err(bad)?;
-                // Every terminal looks whether it is the one it shows.
-                for terminal in self.terminals.values_mut() {
-                    terminal.dismissed.push_back(presentation.clone());
-                }
+                // The decision is made: the request is over for every
+                // terminal, as one that ended with nothing decided is.
+                self.presentation_over(&presentation.app, &presentation.request);
             }
             // From the broker: one transaction, its actions stamped with
             // the service of the plugin that added each. THE BODY IS THE
@@ -4534,7 +4893,12 @@ impl Driver {
                         "nobody is here to be asked: open {app} at a terminal to be asked"
                     )));
                 }
-                // The question is up already: this call waits for the same answer.
+                // The question is up already: this call waits for the same
+                // answer. ONE MORE THAN MAY WAIT FOR THIS TERMINAL'S VIEW
+                // ([`MOST_JOINED`]) IS REFUSED, in the one sentence alone;
+                // those that wait stay, and so does the question. (Every
+                // call that comes here has a terminal: the one whose view
+                // made the request it serves, attached and attended.)
                 for question in self
                     .terminals
                     .values_mut()
@@ -4547,7 +4911,14 @@ impl Driver {
                     } = &mut question.kind
                     {
                         if *asked == app {
-                            waiting.push((id, call.root));
+                            let here = waiting.iter().filter(|(_, _, at)| *at == seat);
+                            if here.count() >= MOST_JOINED {
+                                return Err(anyhow!(
+                                    "{}",
+                                    failure(kind::HOST, not_asked_words(&app))
+                                ));
+                            }
+                            waiting.push((id, call.root, seat));
                             return Ok(());
                         }
                     }
@@ -4566,7 +4937,7 @@ impl Driver {
                         kind: QuestionKind::Background {
                             app,
                             reason: a.reason,
-                            waiting: vec![(id, call.root)],
+                            waiting: vec![(id, call.root, seat)],
                         },
                     },
                 );
@@ -5252,9 +5623,18 @@ impl Driver {
     //   - An answer of a block below the floor is asked for again on a
     //     clock, as said above; there the head is awaited BEFORE the
     //     query is sent (on a timer too), and it is sent once.
-    //   - Answers are handed to a plugin as they come, with no bound on
-    //     how many in one turn; there, past 200 with no turn in between,
-    //     each further one is handed over 50 ms later.
+    //   - Answers are handed to a plugin as they come, and none is held
+    //     back or handed over later. What goes between the modules and
+    //     the host is carried in bursts of at most the broker's most of
+    //     a pass in turns, and a step whose burst carried anything waits
+    //     for nothing and is over, one burst a step, also where that
+    //     burst left no work; where it left work the step first gives
+    //     the thread up once ([`Driver::burst`], [`Driver::step`]). A
+    //     key, a terminal's leaving, the socket and a timer are taken
+    //     before the next step's burst, each attached terminal's turn
+    //     carries one burst more at the least, and nothing is paced.
+    //     There, past 200 with no turn in between, each further one is
+    //     handed over 50 ms later.
     //   - A command of a run stands in for a view, and ends at once where
     //     only a held subscription is left ([`Driver::not_live`]: a
     //     subscription that was sent and not yet answered is waited for;
@@ -5785,6 +6165,13 @@ impl Driver {
     /// subscription's first answer. The look is made again after each
     /// step of the driver: every answer, refusal and end is one.
     ///
+    /// THE LOOK IS FOR A DRIVER WHOSE LAST BURST LEFT NO WORK
+    /// ([`Driver::settle`]), and its caller makes it only then
+    /// (`crate::reflect`). What a burst left at its most is on its way
+    /// too, and is in none of the lists read here: a plugin that asks the
+    /// host one thing after another, each answered at once, has no call
+    /// open between two bursts.
+    ///
     /// WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE THE COMMAND
     /// RAN is said after that ([`Driver::known`]): that one of its own was
     /// applied, that one a plugin sent of its own accord was, that an
@@ -5994,17 +6381,58 @@ impl Driver {
 
     /// Asks the person at `seat`. Nobody's, or a terminal that has left:
     /// the question is refused as the host's own ([`no_terminal`]; nobody
-    /// said no), and no other terminal is asked in its place.
+    /// said no), and no other terminal is asked in its place. ONE MORE
+    /// THAN ITS APP MAY HAVE WAITING THERE ([`MOST_ASKED`]) is not asked
+    /// either ([`Driver::not_asked`]).
     pub(crate) fn ask(&mut self, seat: Option<SeatId>, question: Question) {
         let open = self.questions_open();
-        match seat.and_then(|seat| self.terminals.get_mut(&seat)) {
-            Some(terminal) => {
-                terminal.questions.push_back(question);
-                if !open {
-                    self.question_since = Some(self.now());
+        let Some(terminal) = seat.and_then(|seat| self.terminals.get_mut(&seat)) else {
+            return self.decide(seat, question, Answer::Gone);
+        };
+        let waiting = terminal.questions.iter();
+        let waiting = waiting.filter(|waits| waits.asker() == question.asker());
+        if waiting.count() >= MOST_ASKED {
+            return self.not_asked(question);
+        }
+        terminal.questions.push_back(question);
+        if !open {
+            self.question_since = Some(self.now());
+        }
+    }
+
+    /// ONE QUESTION MORE THAN ITS APP MAY HAVE WAITING AT THE TERMINAL
+    /// ([`MOST_ASKED`]): it is not asked, and what waited for its answer
+    /// is refused as THE HOST'S OWN (the kind `host`). Not as nobody's
+    /// ([`no_terminal`]): a terminal is there. And never as the person's
+    /// no (`declined`): nobody was asked. ONE SENTENCE for every kind of
+    /// question ([`not_asked_words`]), which names the app as the
+    /// terminal names it to a person; after it the question's title,
+    /// where the plugin's call is told by one (an `ask`, an `outside`).
+    /// A TRANSACTION WHOSE QUESTION IT WAS (whether to sign it, or the
+    /// passphrase of its key) is forgotten whole: nothing is signed, and
+    /// nothing is sent. A carry's thread takes a yes or a no and no
+    /// words: it is told that nobody said yes.
+    fn not_asked(&mut self, question: Question) {
+        let sentence = not_asked_words(question.asker());
+        let titled = failure(kind::HOST, format!("{sentence}: {}", question.title));
+        let plain = failure(kind::HOST, &sentence);
+        match question.kind {
+            QuestionKind::Ask { call, .. } | QuestionKind::Outside { call, .. } => {
+                self.broker.host_fail(call, &titled)
+            }
+            QuestionKind::Sign { call } | QuestionKind::Passphrase { call } => {
+                self.waiting.remove(&call);
+                self.broker.host_fail(call, &plain);
+            }
+            QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. } => {
+                self.broker.host_fail(call, &plain)
+            }
+            QuestionKind::Background { waiting, .. } => {
+                for (call, _, _) in waiting {
+                    self.broker.host_fail(call, &plain);
                 }
             }
-            None => self.decide(seat, question, Answer::Gone),
+            QuestionKind::Across { id } => crate::across::answered(self, id, false),
         }
     }
 
@@ -6048,7 +6476,7 @@ impl Driver {
             // The terminal left with the question open: nobody answered,
             // and nothing is kept.
             (QuestionKind::Background { waiting, .. }, Answer::Gone) => {
-                for (call, _) in waiting {
+                for (call, _, _) in waiting {
                     self.broker.host_fail(call, &failure(kind::HOST, ASK_ENDED));
                 }
             }
@@ -6077,7 +6505,7 @@ impl Driver {
                         }
                         None => Ok(()),
                     };
-                for (call, _) in waiting {
+                for (call, _, _) in waiting {
                     match &kept {
                         Ok(()) => self.broker.host_reply(
                             call,
@@ -8216,6 +8644,365 @@ pub(crate) mod tests {
         (driver, plugin, one, two, home)
     }
 
+    // -----------------------------------------------------------------
+    // A pair that keeps itself going through the host
+
+    /// The app of such a pair, played.
+    pub(crate) const PAIR: &str = "pair";
+
+    /// The turns of one burst ([`Driver::settle`]): the broker's figure.
+    const BURST: u64 = psibase_broker::broker::MAX_IN_A_PASS as u64;
+
+    /// AN APP'S PLUGIN AND VIEW THAT KEEP EACH OTHER GOING THROUGH THE
+    /// HOST, played: the plugin answers each read and says an event with
+    /// it, and the view, run outside the broker for a terminal, reads
+    /// again at each event. One read, its answer and the event are one
+    /// turn of [`Driver::settle`], and no turn is the last. THE PAIR HAS
+    /// AN END OF ITS OWN: no read is made once `most` events came, so that
+    /// a case in which nothing else ends the pair ends too, and says so.
+    #[derive(Clone)]
+    pub(crate) struct Pair {
+        most: u64,
+        /// The number of each event the view was handed, as they came.
+        events: std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
+        /// Said when the last of them came.
+        over: std::rc::Rc<tokio::sync::Notify>,
+    }
+
+    impl Pair {
+        /// The pair under `driver`, its view on the terminal `seat`: it
+        /// goes round from the driver's next turn.
+        pub(crate) fn goes_round(driver: &mut Driver, seat: SeatId, most: u64) -> Pair {
+            let pair = Pair {
+                most,
+                events: Default::default(),
+                over: Default::default(),
+            };
+            assert!(driver
+                .broker
+                .add_plugin(PAIR, Box::new(PairPlugin { said: 0 })));
+            driver.open_view(seat, PAIR, Box::new(PairView(pair.clone())));
+            pair
+        }
+
+        /// How often the pair went round: the events its view was handed.
+        pub(crate) fn rounds(&self) -> u64 {
+            self.events.borrow().len() as u64
+        }
+
+        /// The pair's own end came.
+        async fn ended(&self) {
+            self.over.notified().await
+        }
+    }
+
+    struct PairPlugin {
+        said: u64,
+    }
+
+    impl psibase_broker::ModuleIo for PairPlugin {
+        fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+            // (Only a read is answered: not its login, not an answer.)
+            if envelope.request == 0 || envelope.in_reply_to.is_some() {
+                return Ok(vec![]);
+            }
+            self.said += 1;
+            Ok(vec![
+                Envelope {
+                    instance: envelope.instance,
+                    in_reply_to: Some(envelope.request),
+                    method: psibase_client_plugin::envelope::OK.to_string(),
+                    ..Envelope::default()
+                },
+                Envelope {
+                    instance: envelope.instance,
+                    to: VIEWS.to_string(),
+                    method: "changed".to_string(),
+                    body: psio::to_pssz(&self.said),
+                    ..Envelope::default()
+                },
+            ])
+        }
+    }
+
+    struct PairView(Pair);
+
+    impl psibase_broker::ModuleIo for PairView {
+        fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+            let Pair { most, events, over } = &self.0;
+            match (envelope.in_reply_to, envelope.method.as_str()) {
+                // (Its first read is made when it is started.)
+                (None, psibase_client_plugin::envelope::LOGIN) => {}
+                (None, "changed") => {
+                    let number =
+                        psio::from_pssz::<u64>(&envelope.body).map_err(|e| anyhow!("{e}"))?;
+                    events.borrow_mut().push(number);
+                    if events.borrow().len() as u64 == *most {
+                        over.notify_one();
+                    }
+                }
+                _ => return Ok(vec![]),
+            }
+            let came = events.borrow().len() as u64;
+            if came >= *most {
+                return Ok(vec![]);
+            }
+            Ok(vec![Envelope {
+                instance: envelope.instance,
+                request: came + 1,
+                to: PAIR.to_string(),
+                method: "read".to_string(),
+                ..Envelope::default()
+            }])
+        }
+    }
+
+    /// ONE BURST OF A PAIR THAT GOES ROUND IS THE BROKER'S MOST OF A PASS
+    /// IN TURNS, AND IT SAYS THAT WORK IS LEFT. The figure is the
+    /// broker's, by its name: psicl has none of its own.
+    ///
+    /// FAULTS CAUGHT: the count left out of the burst (it carries until
+    /// the pair's own end, and then says no work is left); a figure of
+    /// psicl's own in the broker's place (half of it).
+    #[tokio::test]
+    async fn a_burst_of_a_pair_that_goes_round_is_the_brokers_most_of_a_pass_and_leaves_work() {
+        let (mut driver, _plugin, _home) = a_driver("pair-burst", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let pair = Pair::goes_round(&mut driver, 1, 8 * BURST);
+        // (The first burst begins with the modules' start.)
+        driver.settle();
+        let before = pair.rounds();
+        assert!(
+            driver.settle(),
+            "a burst of a pair that goes round says that no work is left"
+        );
+        assert_eq!(pair.rounds() - before, BURST);
+    }
+
+    /// A STEP WHOSE FIRST BURST LEFT WORK CARRIES THAT BURST ALONE, AND
+    /// SAYS THAT WORK IS LEFT. The next step's first burst goes on from
+    /// there, and whoever steps the driver has come round in between.
+    ///
+    /// FAULTS CAUGHT: a second burst carried in such a step (the pair
+    /// goes round twice the figure in it); the step saying only whether
+    /// it handled something (`false` here, which its caller takes for
+    /// nothing having happened).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_left_work_carries_that_burst_alone_and_says_so() {
+        let (mut driver, _plugin, _home) = a_driver("pair-step", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let pair = Pair::goes_round(&mut driver, 1, 8 * BURST);
+        // (The first burst begins with the modules' start.)
+        driver.settle();
+        let before = pair.rounds();
+        let left = driver.step(Duration::ZERO).await;
+        assert_eq!((left, pair.rounds() - before), (true, BURST));
+    }
+
+    /// A PAIR THAT GOES ROUND ENDS WHERE ITS VIEW IS STARTED AGAIN: what
+    /// the view that ran asked and sent is dropped with it
+    /// (`Views::start`), and the plugin is asked nothing more. (A terminal
+    /// has no other close of one view: a view that is left for another
+    /// stays open behind it.)
+    ///
+    /// FAULT CAUGHT: the new start left out where a view runs there.
+    #[tokio::test]
+    async fn a_pair_that_goes_round_ends_where_its_view_is_started_again() {
+        let (mut driver, _plugin, _home) = a_driver("pair-again", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        Pair::goes_round(&mut driver, 1, 8 * BURST);
+        driver.settle();
+        // (The app's view on that terminal anew: one that reads nothing.)
+        driver.open_view(1, PAIR, Box::new(Fake::default()));
+        assert!(
+            !driver.settle(),
+            "the pair goes on though its view was started again"
+        );
+    }
+
+    /// A PAIR THAT GOES ROUND ENDS WHEN ITS TERMINAL LEAVES: the
+    /// terminal's views are over with it ([`Driver::detach`]).
+    ///
+    /// FAULT CAUGHT: the terminal's views not ended where it detaches.
+    #[tokio::test]
+    async fn a_pair_that_goes_round_ends_when_its_terminal_leaves() {
+        let (mut driver, _plugin, _home) = a_driver("pair-left", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        Pair::goes_round(&mut driver, 1, 8 * BURST);
+        driver.settle();
+        driver.detach(1);
+        assert!(
+            !driver.settle(),
+            "the pair goes on though its terminal left"
+        );
+    }
+
+    /// AN EVENT THAT IS NO `notice` IS KEPT FOR NO TERMINAL, however long
+    /// a pair keeps itself going and though the terminal takes nothing
+    /// meanwhile. A terminal reads one thing of the plugins' events: an
+    /// app's `notice`, for its notice line (`tui::App::settle`). This
+    /// pair's plugin says an event of another name at each of its turns,
+    /// sixteen bursts of them: the terminal is kept none, at no step.
+    /// (What was kept here before grew by a burst's events at each step
+    /// and was the terminal's to empty; nothing grows now, so this case
+    /// no longer sees the count of a burst: that is
+    /// `a_step_whose_first_burst_left_work_carries_that_burst_alone_and_says_so`'s.)
+    ///
+    /// FAULT CAUGHT: every event kept for every terminal, whatever its
+    /// name.
+    #[tokio::test]
+    async fn a_terminal_is_kept_nothing_of_a_pair_whose_events_are_no_notices() {
+        let (mut driver, _plugin, _home) = a_driver("pair-heard", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let pair = Pair::goes_round(&mut driver, 1, 16 * BURST);
+        let mut most_kept = 0;
+        for _ in 0..64 {
+            if pair.rounds() == pair.most {
+                break;
+            }
+            driver.step(Duration::ZERO).await;
+            most_kept = most_kept.max(driver.terminals[&1].heard.len());
+        }
+        let whole = pair.events.borrow().len() as u64 == pair.most;
+        assert_eq!((whole, most_kept), (true, 0));
+    }
+
+    /// A CHAIN LONGER THAN A BURST ARRIVES WHOLE AND IN ORDER, AND THE
+    /// DRIVER IS AT REST AFTER IT. The driver is stepped as a loop steps
+    /// it, with no limit, again and again: where a burst left work the
+    /// step waits for nothing, so the chain goes on with nothing from
+    /// outside; nothing of it is cut, refused or handed over out of its
+    /// turn; and when it is over the step waits, and nothing wakes the
+    /// loop. (The chain: a pair whose own end comes in its fourth burst.)
+    ///
+    /// FAULTS CAUGHT: the step's wait kept where its burst left work (the
+    /// chain stops after its first burst: nothing comes that ends the
+    /// wait); the step giving the thread up where no work is left (the
+    /// loop turns without end).
+    #[tokio::test]
+    async fn a_chain_longer_than_a_burst_arrives_whole_and_in_order_and_the_driver_rests_after_it()
+    {
+        let (mut driver, _plugin, _home) = a_driver("pair-chain", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let most = 3 * BURST + 7;
+        let pair = Pair::goes_round(&mut driver, 1, most);
+        let (stepped, polls) = Polled::of(async move {
+            loop {
+                driver.step(NO_LIMIT).await;
+            }
+        });
+        let outside = async {
+            let _stepped = tokio::task::spawn_local(stepped);
+            let whole = tokio::time::timeout(Duration::from_secs(20), pair.ended()).await;
+            let came = pair.events.borrow().clone();
+            assert!(
+                whole.is_ok() && came == (1..=most).collect::<Vec<u64>>(),
+                "{} of {most} events came (the last: {:?})",
+                came.len(),
+                came.last()
+            );
+            assert!(
+                at_rest(&polls).await,
+                "the driver's loop turns with no work left"
+            );
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// What `doing` comes to AT ITS FIRST POLL; none: it waits for
+    /// something there. (No clock is read and no time passes: whether a
+    /// step waits is seen from what one poll of it answers.)
+    pub(crate) async fn at_its_first_poll<F: std::future::Future>(doing: F) -> Option<F::Output> {
+        let mut doing = std::pin::pin!(doing);
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(match doing.as_mut().poll(cx) {
+                std::task::Poll::Ready(came) => Some(came),
+                std::task::Poll::Pending => None,
+            })
+        })
+        .await
+    }
+
+    /// A STEP WHOSE FIRST BURST CARRIED A CHAIN TO ITS END WAITS FOR
+    /// NOTHING, AND SAYS SO. The chain is a burst and a little long. One
+    /// burst is carried as a terminal's turn carries it, and leaves work;
+    /// then the driver is stepped ONCE, with no limit. That step's own
+    /// first burst carries the rest and leaves none: nothing comes after
+    /// it that ends a wait, and what it brought is the stepper's to look
+    /// at. The step is over at its first poll, and says `true`.
+    ///
+    /// FAULTS CAUGHT: the step waiting wherever its first burst left no
+    /// work (it is not over at its first poll); the count left out of
+    /// the burst (the one before the step leaves no work).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_carried_a_chain_to_its_end_waits_for_nothing() {
+        let (mut driver, _plugin, _home) = a_driver("chain-end", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let most = BURST + 7;
+        let pair = Pair::goes_round(&mut driver, 1, most);
+        assert!(
+            driver.settle(),
+            "a burst of a chain longer than it says that no work is left"
+        );
+        let stepped = at_its_first_poll(driver.step(NO_LIMIT)).await;
+        assert_eq!((stepped, pair.rounds()), (Some(true), most));
+    }
+
+    /// A STEP WHOSE FIRST BURST ONLY CARRIED WHAT WAITED IN THE BROKER
+    /// WAITS FOR NOTHING EITHER, AND TELLS THE TIME. The plugin is handed
+    /// something between two bursts (the host pokes it) and says an event
+    /// to whoever listens outside the modules; no burst follows before
+    /// the step. The step's first turn carries the event out and hands
+    /// the host no call: nothing moved here, and the burst has still
+    /// brought something. The step is over at its first poll, and says
+    /// `true`. AND A REQUEST FROM OUTSIDE WHOSE TIME CAME IS ENDED IN
+    /// THAT STEP, in the broker's words: a step that waits for nothing
+    /// tells the broker the time as every other does.
+    ///
+    /// FAULTS CAUGHT: the broker not asked whether it has something to
+    /// carry (the burst says it carried nothing, and the step waits); the
+    /// time not told in a step whose burst carried something and left no
+    /// work (the request is not ended in it).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_only_carried_what_waited_in_the_broker_waits_for_nothing() {
+        use psibase_broker::broker::REQUEST_TIMEOUT_MS;
+        let (mut driver, plugin, _home) = a_driver("queued", false);
+        driver.broker.listen("shop");
+        // (A request from outside, which the plugin does not answer.)
+        let asked = driver.broker.request_as(
+            &psibase_client_plugin::envelope::view_address("shop"),
+            "shop",
+            "buy",
+            vec![],
+        );
+        driver.settle();
+        driver.ahead_ms += REQUEST_TIMEOUT_MS + 1;
+        plugin.will_say(Envelope {
+            instance: plugin.instance(),
+            to: VIEWS.to_string(),
+            method: "changed".to_string(),
+            ..Envelope::default()
+        });
+        driver.broker.notify("shop", "poke", vec![]);
+        let stepped = at_its_first_poll(driver.step(NO_LIMIT)).await;
+        let came: Vec<(Option<u64>, String)> = driver
+            .broker
+            .take_outside()
+            .into_iter()
+            .map(|message| (message.in_reply_to, message.method))
+            .collect();
+        assert_eq!(
+            (stepped, came),
+            (
+                Some(true),
+                vec![
+                    (None, "changed".to_string()),
+                    (Some(asked), ERROR.to_string())
+                ]
+            )
+        );
+    }
+
     /// `seat`'s view asks its plugin something (the view's number 7);
     /// the plugin's number for that request.
     pub(crate) fn the_view_asks(
@@ -8344,6 +9131,564 @@ pub(crate) mod tests {
         );
     }
 
+    // -----------------------------------------------------------------
+    // The most presentations an app has queued at a terminal
+
+    /// THE FIGURE, written here and not read from the client: a case that
+    /// read the client's own would hold for any figure.
+    pub(crate) const QUEUED_MOST: u64 = 64;
+
+    /// The presentations queued for `seat`, in their order: each one's
+    /// app and request.
+    pub(crate) fn queued_at(driver: &Driver, seat: SeatId) -> Vec<String> {
+        let queued = driver.term(seat).presentations.iter();
+        queued
+            .map(|queued| format!("{} {}", queued.app, queued.request))
+            .collect()
+    }
+
+    /// What is kept for `seat` of its requests: how many it holds
+    /// ([`Terminal::taken`]), and how many ends wait for it.
+    pub(crate) fn kept_at(driver: &Driver, seat: SeatId) -> (usize, usize) {
+        let terminal = driver.term(seat);
+        (terminal.taken.len(), terminal.dismissed.len())
+    }
+
+    /// A DECISION IS ASKED FOR, AS AN APP WITH A VIEW DOES IT: `seat`'s
+    /// view of `app` asks its plugin for something (the view's request
+    /// `number`), and the plugin has the app's view presented for the
+    /// decision `request` (its call `number` to the host) and refuses the
+    /// asking as the person's to decide first ([`decide_in`]). The broker
+    /// keeps such an asking while the presentation is open.
+    pub(crate) fn a_decision_is_asked_for(
+        driver: &mut Driver,
+        plugin: &Fake,
+        view: &Fake,
+        seat: SeatId,
+        app: &str,
+        request: &str,
+        number: u64,
+    ) {
+        let serving = a_view_asks(driver, plugin, view, seat, app, number);
+        a_plugin_needs_a_decision(driver, plugin, app, serving, request, number);
+    }
+
+    /// What a plugin is answered whose presentation is queued.
+    pub(crate) fn is_queued() -> Vec<String> {
+        vec!["ok: []".to_string()]
+    }
+
+    /// ONE MORE PRESENTATION THAN AN APP MAY HAVE QUEUED AT A TERMINAL IS
+    /// REFUSED AND ENDED UNDECIDED, AND THOSE THAT ARE QUEUED STAY. Shop's
+    /// view at terminal 1 asks 65 times, and each time shop's plugin has
+    /// the view presented for a decision of another name and refuses the
+    /// asking as the person's to decide first. The first 64 are queued,
+    /// in their order, and the plugin is told so of each. The 65th is
+    /// not queued: the plugin is refused in the words it hears where no
+    /// view can be shown, and the asking that waited for it is answered
+    /// with the plugin's own refusal as it was. The askings of the 64
+    /// wait on.
+    ///
+    /// FAULTS CAUGHT: no most (65 are queued); the oldest pushed out for
+    /// the one more; the one more dropped and its plugin told that it is
+    /// queued; the one more refused and not ended (its asking waits for a
+    /// view that is never shown).
+    #[test]
+    fn one_more_presentation_than_an_app_may_have_queued_at_a_terminal_is_ended_undecided() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("queued-most");
+        driver.terminal(1).can_present = true;
+        for number in 1..=QUEUED_MOST + 1 {
+            let request = format!("r{number}");
+            a_decision_is_asked_for(&mut driver, &plugin, &one, 1, "shop", &request, number);
+        }
+        // THE 64 STAY, in their order.
+        let stay = (1..=QUEUED_MOST).map(|number| format!("shop r{number}"));
+        assert_eq!(queued_at(&driver, 1), stay.collect::<Vec<_>>());
+        // THE PLUGIN IS TOLD: each of the 64 is queued, and the one more is not shown.
+        let told = (1..=QUEUED_MOST).all(|number| answered(&plugin, number) == is_queued());
+        let one_more = format!("r{}", QUEUED_MOST + 1);
+        assert_eq!(
+            (told, answered(&plugin, QUEUED_MOST + 1)),
+            (true, not_shown(&one_more))
+        );
+        // ITS ASKING IS ANSWERED with the plugin's refusal as it was; the others wait.
+        let wait = (1..=QUEUED_MOST).all(|number| failures_of(&one, number).is_empty());
+        assert_eq!(
+            (wait, failures_of(&one, QUEUED_MOST + 1)),
+            (true, vec![decide_in("shop", &one_more)])
+        );
+    }
+
+    /// AN APP AT ITS MOST AT ONE TERMINAL SHUTS OUT NEITHER ANOTHER APP
+    /// THERE NOR ITSELF AT ANOTHER TERMINAL. Shop has 64 presentations
+    /// queued at terminal 1. Mall's view there asks, and mall's first is
+    /// queued behind them: it comes up in its turn. Shop's view at
+    /// terminal 2 asks, and shop's first there is queued there. And one
+    /// more of shop's at terminal 1 is not queued.
+    ///
+    /// FAULTS CAUGHT: a most for the terminal, whichever app queued (with
+    /// one app at it, another app's is refused there); a most for the
+    /// app, whichever terminal (at it at one terminal, the app's is
+    /// refused at another).
+    #[test]
+    fn an_app_at_its_most_at_a_terminal_shuts_out_no_other_app_there_and_not_itself_elsewhere() {
+        let (mut driver, shop, one, two, _home) = two_terminals("queued-most-others");
+        driver.terminal(1).can_present = true;
+        driver.terminal(2).can_present = true;
+        let (mall, malls) = (a_mall(&mut driver), Fake::default());
+        driver.open_view(1, "mall", Box::new(malls.clone()));
+        driver.settle();
+        for number in 1..=QUEUED_MOST {
+            let request = format!("r{number}");
+            a_decision_is_asked_for(&mut driver, &shop, &one, 1, "shop", &request, number);
+        }
+        let (there, again) = (QUEUED_MOST + 1, QUEUED_MOST + 2);
+        a_decision_is_asked_for(&mut driver, &mall, &malls, 1, "mall", "m1", 1);
+        a_decision_is_asked_for(&mut driver, &shop, &two, 2, "shop", "t1", there);
+        a_decision_is_asked_for(&mut driver, &shop, &one, 1, "shop", "r65", again);
+        // ANOTHER APP'S FIRST is queued behind the 64, and nothing more of shop's is.
+        let stay = (1..=QUEUED_MOST).map(|number| format!("shop r{number}"));
+        let stay: Vec<String> = stay.chain(["mall m1".to_string()]).collect();
+        assert_eq!(
+            (queued_at(&driver, 1), answered(&mall, 1)),
+            (stay, is_queued())
+        );
+        // THE APP'S OWN FIRST AT ANOTHER TERMINAL is queued there.
+        assert_eq!(
+            (queued_at(&driver, 2), answered(&shop, there)),
+            (vec!["shop t1".to_string()], is_queued())
+        );
+    }
+
+    /// A REQUEST PRESENTED AGAIN WHILE IT IS QUEUED IS QUEUED ONCE, AND
+    /// AT ITS APP'S MOST IT STAYS AS IT IS. Shop's view asks twice for
+    /// the decision `r1`: it is queued once, the plugin is told both
+    /// times that it is queued, and both askings wait for it. With 64 of
+    /// shop's queued the view asks for `r1` a third time: nothing is
+    /// refused and nothing is ended, and the three askings wait. (One
+    /// record in the broker stands for a request's presentation, however
+    /// many askings wait for it: a refusal of the third would end it for
+    /// the two that are queued.)
+    ///
+    /// FAULTS CAUGHT: a request queued as often as it is presented; the
+    /// app's most asked before whether the request is queued already (at
+    /// the most the third is refused, and the three askings are answered
+    /// with the plugin's refusal though the request is still queued).
+    #[test]
+    fn a_request_presented_again_while_it_is_queued_is_queued_once_and_stays_at_its_apps_most() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("queued-once");
+        driver.terminal(1).can_present = true;
+        let again = |driver: &mut Driver, number: u64| {
+            a_decision_is_asked_for(driver, &plugin, &one, 1, "shop", "r1", number);
+        };
+        again(&mut driver, 1);
+        again(&mut driver, 2);
+        assert_eq!(
+            (queued_at(&driver, 1), answered(&plugin, 2)),
+            (vec!["shop r1".to_string()], is_queued())
+        );
+        // SHOP IS AT ITS MOST, and `r1` is presented once more.
+        for number in 2..=QUEUED_MOST {
+            let request = format!("r{number}");
+            a_decision_is_asked_for(&mut driver, &plugin, &one, 1, "shop", &request, number + 1);
+        }
+        let third = QUEUED_MOST + 2;
+        again(&mut driver, third);
+        let stay = (1..=QUEUED_MOST).map(|number| format!("shop r{number}"));
+        let answers = [1, 2, third].map(|asking| failures_of(&one, asking));
+        assert_eq!(
+            (queued_at(&driver, 1), answered(&plugin, third), answers),
+            (stay.collect::<Vec<_>>(), is_queued(), Default::default())
+        );
+    }
+
+    /// WHAT A PLUGIN ENDS IS KEPT FOR NO TERMINAL THAT SHOWS NO VIEW. Two
+    /// terminals are attached, and neither shows views for a decision
+    /// (as a command's does not). Shop's plugin says of twenty requests
+    /// that the decision is made, and presents each for nobody. Neither
+    /// terminal is told of an end, and neither holds a request: it has
+    /// no turn that would take one.
+    ///
+    /// FAULT CAUGHT: every terminal told of every end a plugin says (its
+    /// list grows for as long as it is attached).
+    #[test]
+    fn what_a_plugin_ends_is_kept_for_no_terminal_that_shows_no_view() {
+        let (mut driver, plugin, _one, _two, _home) = two_terminals("ended-no-screen");
+        for number in 1..=20u64 {
+            let request = format!("n{number}");
+            let said = (request.clone(),);
+            asks_host(
+                &mut driver,
+                &plugin,
+                "shop",
+                None,
+                2 * number,
+                "dismiss",
+                &said,
+            );
+            the_plugin_presents(&mut driver, &plugin, None, &request, 2 * number + 1);
+        }
+        let kept = [1, 2].map(|seat| kept_at(&driver, seat));
+        assert_eq!(kept, [(0, 0), (0, 0)]);
+    }
+
+    // -----------------------------------------------------------------
+    // The most questions an app has waiting at a terminal
+
+    /// THE FIGURE, written here and not read from the client: a case that
+    /// read the client's own would hold for any figure.
+    const ASKED_MOST: u64 = 64;
+
+    /// What a call is refused with where its question is one more than
+    /// its app may have waiting at the terminal: the kind, and the one
+    /// sentence, which names the app as a person reads it.
+    fn too_many_from(app: &str) -> String {
+        format!("host: too many questions from {app} are waiting to be answered here; this one was not asked")
+    }
+
+    /// `app`'s plugin asks the person the question `title` while it
+    /// serves `serving`, as its request `number`.
+    fn a_plugin_asks(
+        driver: &mut Driver,
+        plugin: &Fake,
+        app: &str,
+        serving: u64,
+        number: u64,
+        title: &str,
+    ) {
+        let question = host::Question {
+            title: title.to_string(),
+            text: "buy it".to_string(),
+            choices: vec!["Yes".to_string(), "No".to_string()],
+        };
+        let serving = Some(serving);
+        asks_host(driver, plugin, app, serving, number, "ask", &(question,));
+    }
+
+    /// `app`'s plugin asks its most of questions while it serves
+    /// `serving`: `q1` to `q64`, as its requests 101 to 164.
+    fn asks_its_most(driver: &mut Driver, plugin: &Fake, app: &str, serving: u64) {
+        for number in 1..=ASKED_MOST {
+            let title = format!("q{number}");
+            a_plugin_asks(driver, plugin, app, serving, 100 + number, &title);
+        }
+    }
+
+    /// The questions that wait at `seat`, the open one first: each one's
+    /// title.
+    fn asked_at(driver: &Driver, seat: SeatId) -> Vec<String> {
+        let waiting = driver.term(seat).questions.iter();
+        waiting.map(|question| question.title.clone()).collect()
+    }
+
+    /// The titles `q<from>` to `q<to>`, in their order.
+    fn titles(from: u64, to: u64) -> Vec<String> {
+        (from..=to).map(|number| format!("q{number}")).collect()
+    }
+
+    /// ONE QUESTION MORE THAN AN APP MAY HAVE WAITING AT A TERMINAL IS NOT
+    /// ASKED, AND THE 64 STAY AS THEY ARE. Shop's plugin asks 65 questions
+    /// while it serves one request of terminal 1's view (a module's one
+    /// delivery is bounded in its bytes and not in how many calls it
+    /// makes). THE 65TH CALL IS REFUSED, as the host's own: in the one
+    /// sentence, which names the app, and the question's title after it.
+    /// It is not the refusal of nobody being there (a terminal is there),
+    /// and not the person's no (nobody was asked). THE 64 WAIT IN THEIR
+    /// ORDER, and none of their calls is answered.
+    ///
+    /// FAULTS CAUGHT: no most (the 65th is asked too); the oldest pushed
+    /// out for the newest; the refusal said as nobody's; said as the
+    /// person's no; the title left out.
+    #[test]
+    fn one_more_question_than_an_app_may_have_waiting_at_a_terminal_is_not_asked() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("asked-most");
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        a_plugin_asks(&mut driver, &plugin, "shop", serving, 165, "q65");
+        let wait = (101..=164).all(|number| plugin.replies(number).is_empty());
+        let why = refusal(&plugin, 165);
+        let refused = as_error(why.clone());
+        assert_eq!(
+            (asked_at(&driver, 1), wait, why, refused.is_no_terminal()),
+            (
+                titles(1, 64),
+                true,
+                format!("{}: q65", too_many_from("shop")),
+                false
+            )
+        );
+    }
+
+    /// AN APP AT ITS MOST OF QUESTIONS AT ONE TERMINAL SHUTS OUT NEITHER
+    /// ANOTHER APP THERE NOR ITSELF AT ANOTHER TERMINAL, AND THE SENTENCE
+    /// NAMES THE APP AS THE TERMINAL NAMES IT. Shop has its 64 waiting at
+    /// terminal 1. The plugin of `profiles` (a person reads "Profile")
+    /// asks while it serves terminal 1's view of it: asked there, behind
+    /// shop's. Shop's plugin asks for terminal 2's view: asked there.
+    /// Then `profiles` asks until it has its own 64 at terminal 1, and
+    /// once more: that one is refused, and the sentence says "Profile".
+    ///
+    /// FAULTS CAUGHT: a most for the terminal, whichever app asks (with
+    /// one app at it, another app's question is refused there); a most
+    /// for the app, whichever terminal; the app named by its account.
+    #[test]
+    fn an_app_at_its_most_of_questions_shuts_out_no_other_app_there_and_not_itself_elsewhere() {
+        let (mut driver, shop, one, two, _home) = two_terminals("asked-most-others");
+        let (profile, profiles) = (Fake::default(), Fake::default());
+        assert!(driver
+            .broker
+            .add_plugin("profiles", Box::new(profile.clone())));
+        driver.open_view(1, "profiles", Box::new(profiles.clone()));
+        driver.settle();
+        let here = the_view_asks(&mut driver, &shop, &one, 1);
+        asks_its_most(&mut driver, &shop, "shop", here);
+        // ANOTHER APP'S FIRST there, and the app's own first at another terminal.
+        let other = a_view_asks(&mut driver, &profile, &profiles, 1, "profiles", 8);
+        a_plugin_asks(&mut driver, &profile, "profiles", other, 201, "p1");
+        let there = the_view_asks(&mut driver, &shop, &two, 2);
+        a_plugin_asks(&mut driver, &shop, "shop", there, 300, "t1");
+        let mut behind = titles(1, 64);
+        behind.push("p1".to_string());
+        assert_eq!(
+            (asked_at(&driver, 1), asked_at(&driver, 2)),
+            (behind, vec!["t1".to_string()])
+        );
+        // THE OTHER APP AT ITS OWN MOST there: its one more is refused, by its name.
+        for number in 2..=ASKED_MOST + 1 {
+            let title = format!("p{number}");
+            a_plugin_asks(
+                &mut driver,
+                &profile,
+                "profiles",
+                other,
+                200 + number,
+                &title,
+            );
+        }
+        assert_eq!(
+            (asked_at(&driver, 1).len(), refusal(&profile, 265)),
+            (128, format!("{}: p65", too_many_from("Profile")))
+        );
+    }
+
+    /// IT IS A COUNT OF WHAT WAITS NOW: A QUESTION THAT IS ANSWERED MAKES
+    /// ROOM FOR ONE MORE. Shop has its 64 waiting at terminal 1. The
+    /// person answers the open one (`q1`), and shop's plugin asks again:
+    /// that question is asked, the last of 64.
+    ///
+    /// FAULT CAUGHT: a count of all the app ever asked there.
+    #[test]
+    fn a_question_that_is_answered_makes_room_for_one_more_of_its_app() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("asked-most-room");
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        driver.answer(1, Answer::Choice(0));
+        a_plugin_asks(&mut driver, &plugin, "shop", serving, 165, "q65");
+        assert_eq!(
+            (asked_at(&driver, 1), plugin.replies(165)),
+            (titles(2, 65), Vec::new())
+        );
+    }
+
+    /// What is left of a transaction, and what waits at terminal 1: how
+    /// often the node was asked for a head to sign against, how many
+    /// transactions wait for a word, a key or the head, how many are open
+    /// in the broker, and how many questions wait at the terminal.
+    fn left_of_it(driver: &Driver) -> (u64, usize, usize, usize) {
+        (
+            driver.heads_asked,
+            driver.waiting.len(),
+            driver.broker.open_transactions(),
+            asked_at(driver, 1).len(),
+        )
+    }
+
+    /// A TRANSACTION WHOSE "SIGN THIS TRANSACTION?" IS THE QUESTION THAT
+    /// IS NOT ASKED IS NOT SIGNED, AND NOTHING IS SENT. Mall's view at
+    /// terminal 1 asks mall's plugin, which asks shop's; shop's plugin has
+    /// its 64 questions waiting there and submits a transaction, which
+    /// crosses apps: the person would be asked to sign it. THE SUBMIT IS
+    /// REFUSED in the one sentence, and NOTHING IS LEFT OF THE
+    /// TRANSACTION: the node was not asked for a head, none waits for a
+    /// word or a key, none is open in the broker; the 64 questions wait
+    /// as before. (The key is open: a transaction that was approved here
+    /// would go to the head.)
+    ///
+    /// FAULTS CAUGHT: the transaction kept where its question is not
+    /// asked; the transaction taken as approved where nobody is asked.
+    #[tokio::test]
+    async fn a_transaction_whose_sign_question_is_not_asked_is_not_signed_and_nothing_is_sent() {
+        let (mut driver, plugin, _one, _two, home) = two_terminals("asked-most-sign");
+        let mall = a_mall(&mut driver);
+        alice_can_sign(&mut driver, &home);
+        let serving = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 11);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        the_plugin_submits(&mut driver, &plugin, serving, 51);
+        let end = Instant::now() + Duration::from_secs(60);
+        let open = |driver: &Driver, plugin: &Fake| {
+            plugin.replies(51).is_empty() && asked_at(driver, 1).len() == 64
+        };
+        while open(&driver, &plugin) && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            (refusal(&plugin, 51), left_of_it(&driver)),
+            (too_many_from("shop"), (0, 0, 0, 64))
+        );
+    }
+
+    /// THE SAME FOR THE PASSPHRASE OF ITS KEY, the other question a
+    /// transaction leads to. Shop's own view asks shop's plugin, which
+    /// has its 64 questions waiting at terminal 1 and submits an action
+    /// of its own service: nobody is asked whether to sign that, and the
+    /// key is locked, so the person would be asked its passphrase. THE
+    /// SUBMIT IS REFUSED in the one sentence, nothing is left of the
+    /// transaction, and the key is locked as before.
+    ///
+    /// FAULT CAUGHT: the transaction kept where the passphrase is not
+    /// asked for.
+    #[tokio::test]
+    async fn a_transaction_whose_passphrase_question_is_not_asked_is_not_signed_and_nothing_is_sent(
+    ) {
+        let (mut driver, plugin, one, _two, home) = two_terminals("asked-most-passphrase");
+        driver.broker.set_fuel_app("");
+        has_a_locked_key(&mut driver, &home);
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        the_plugin_submits(&mut driver, &plugin, serving, 51);
+        let locked = !driver.vault.is_unlocked(&driver.user);
+        assert_eq!(
+            (refusal(&plugin, 51), left_of_it(&driver), locked),
+            (too_many_from("shop"), (0, 0, 0, 64), true)
+        );
+    }
+
+    /// A QUESTION ABOUT A HOST OUTSIDE THE NETWORK COUNTS FOR THE APP
+    /// WHOSE PLUGIN ASKS TO CONTACT IT, and the sentence names that app.
+    /// Mall's view at terminal 1 asks mall's plugin, which asks shop's.
+    /// Shop's plugin has its 64 questions waiting there and asks to
+    /// contact a host that is not on the person's list: the question
+    /// would be "Allow mall, through shop, to contact example.com?". It
+    /// is one more of SHOP's (mall has none waiting): the call is
+    /// refused in the one sentence, with that title after it, and the 64
+    /// wait as before.
+    ///
+    /// FAULT CAUGHT: the question counted for the app whose view began
+    /// it (mall, which has none waiting: it is asked).
+    #[test]
+    fn a_question_about_an_outside_host_counts_for_the_app_whose_plugin_asks() {
+        let (mut driver, plugin, _one, _two, _home) = two_terminals("asked-most-outside");
+        let mall = a_mall(&mut driver);
+        let serving = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 11);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        let request = host::OutsideRequest {
+            method: "GET".into(),
+            path: "/".into(),
+            content_type: String::new(),
+            body: vec![],
+        };
+        let contact = ("example.com".to_string(), request);
+        let serving = Some(serving);
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            165,
+            "outside",
+            &contact,
+        );
+        let title = "Allow mall, through shop, to contact example.com?";
+        assert_eq!(
+            (refusal(&plugin, 165), asked_at(&driver, 1).len()),
+            (format!("{}: {title}", too_many_from("shop")), 64)
+        );
+    }
+
+    /// THE OTHER QUESTIONS OF AN APP AT ITS MOST ARE REFUSED IN THE ONE
+    /// SENTENCE ALONE: the chooser of files (which file, and where to
+    /// keep one), and whether the app may send transactions with nobody
+    /// asked (`host.background_ask`). Shop's own view at terminal 1 asks
+    /// shop's plugin, which has its 64 questions waiting there and asks
+    /// each of the three: each call is refused so, none as nobody's, and
+    /// the 64 wait as before.
+    ///
+    /// FAULTS CAUGHT: no most; the refusal said as nobody's.
+    #[test]
+    fn the_other_questions_of_an_app_at_its_most_are_refused_in_the_one_sentence_alone() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("asked-most-kinds");
+        driver.terminal(1).can_present = true;
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        asks_its_most(&mut driver, &plugin, "shop", serving);
+        let serving = Some(serving);
+        let (pick, save, send) = ((options(true),), ("x".to_string(),), (REASON.to_string(),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            165,
+            "pick_files",
+            &pick,
+        );
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            166,
+            "save_file",
+            &save,
+        );
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            167,
+            "background_ask",
+            &send,
+        );
+        let refused = [165, 166, 167].map(|number| refusal(&plugin, number));
+        let nobodys = refused.clone().map(|why| as_error(why).is_no_terminal());
+        assert_eq!(
+            (refused, nobodys, asked_at(&driver, 1).len()),
+            ([(); 3].map(|_| too_many_from("shop")), [false; 3], 64)
+        );
+    }
+
+    /// ONE QUESTION MORE THAN THE BRIDGE MAY HAVE WAITING AT A TERMINAL,
+    /// OF THOSE THE CLIENT ASKS BEFORE IT FINISHES A TRANSFER ON ANOTHER
+    /// NETWORK, IS NOT ASKED, AND ITS CARRY IS TOLD THAT NOBODY SAID YES.
+    /// Sixty-five carries each have the person at terminal 1 asked. The
+    /// first 64 questions wait, unanswered; the 65th carry has its answer
+    /// at once, and it is no.
+    ///
+    /// FAULTS CAUGHT: no most; the carry told yes where nobody was asked.
+    #[test]
+    fn one_more_question_of_the_bridges_carries_than_may_wait_is_answered_no() {
+        let (mut driver, _plugin, _one, _two, _home) = two_terminals("asked-most-carry");
+        let mut answers = Vec::new();
+        for number in 1..=ASKED_MOST + 1 {
+            let (answer, answered) = std::sync::mpsc::channel();
+            let lines = vec![format!("c{number}"), "as your account there?".to_string()];
+            let seat = 1;
+            crate::across::event(
+                &mut driver,
+                crate::across::Event::Ask {
+                    seat,
+                    lines,
+                    answer,
+                },
+            );
+            answers.push(answered);
+        }
+        let said: Vec<Option<bool>> = answers.iter().map(|said| said.try_recv().ok()).collect();
+        let mut expected = vec![None; 64];
+        expected.push(Some(false));
+        assert_eq!((said, asked_at(&driver, 1).len()), (expected, 64));
+    }
+
     /// What a module makes of a refusal.
     fn as_error(text: String) -> psibase_client_plugin::Error {
         psibase_client_plugin::Error::new(text)
@@ -8383,6 +9728,79 @@ pub(crate) mod tests {
             left.kind() == kind::NEEDS_USER && left.is_no_terminal(),
             "{}",
             left.text()
+        );
+    }
+
+    /// A TERMINAL'S LEAVING COMES BACK THOUGH A PLUGIN ASKS AGAIN EACH
+    /// TIME ITS QUESTION ENDS, and the question asked after the terminal
+    /// left is refused in the words the one it left open is. The plugin,
+    /// played, serves a request of the terminal's view and asks the
+    /// person; whenever a question of its own is refused it asks the same
+    /// again. IT HAS AN END OF ITS OWN (`most` questions, three bursts of
+    /// them), so that a leaving that lasts as long as the plugin asks
+    /// ends too, and says so.
+    ///
+    /// FAULTS CAUGHT: the terminal's questions decided while it is still
+    /// there, with a burst after each (every new question is put before
+    /// the terminal that leaves, and the plugin asks to its own end); a
+    /// question asked after its terminal left refused in a script's
+    /// words (the second refusal reads "declined", a person's own no).
+    #[tokio::test]
+    async fn a_terminals_leaving_comes_back_though_a_plugin_asks_again_each_time_it_is_refused() {
+        const AGAIN: &str = "again";
+        let most = 3 * BURST;
+        let (mut driver, _plugin, _home) = a_driver("ask-again", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let (counted, kept) = (asked.clone(), told.clone());
+        let mut serving = None;
+        let plugin = Acting::of(move |instance, heard: &Envelope| {
+            match (heard.in_reply_to, heard.method.as_str()) {
+                // The view's request: what the plugin serves from now on.
+                (None, "buy") => serving = Some(heard.request),
+                // A question of its own was refused. (What the first two
+                // were told is kept.)
+                (Some(_), ERROR) => {
+                    if kept.borrow().len() < 2 {
+                        let words = psio::from_pssz::<String>(&heard.body).unwrap_or_default();
+                        kept.borrow_mut().push(words);
+                    }
+                }
+                _ => return vec![],
+            }
+            if counted.get() == most {
+                return vec![];
+            }
+            counted.set(counted.get() + 1);
+            let question = host::Question {
+                title: "Really?".to_string(),
+                text: "buy it".to_string(),
+                choices: vec!["Yes".to_string(), "No".to_string()],
+            };
+            vec![to_the_host(
+                instance,
+                serving,
+                counted.get(),
+                "ask",
+                psio::to_pssz(&(question,)),
+            )]
+        });
+        assert!(driver.broker.add_plugin(AGAIN, Box::new(plugin)));
+        let view = Fake::default();
+        driver.open_view(1, AGAIN, Box::new(view.clone()));
+        driver.settle();
+        view.will_send(AGAIN, 7, "buy", b"");
+        driver.tell_view(1, AGAIN, "poke", vec![]);
+        driver.settle();
+        let open = driver.question(1).is_some();
+        driver.detach(1);
+        let told = told.borrow();
+        assert_eq!(
+            (open, asked.get() < most, told.len(), told.get(1)),
+            (true, true, 2, told.first()),
+            "the plugin asked {} times of at most {most}",
+            asked.get()
         );
     }
 
@@ -11826,6 +13244,97 @@ pub(crate) mod tests {
         }
     }
 
+    /// THE FIGURE, written here and not read from the client: a case that
+    /// read the client's own would hold for any figure.
+    const JOINED_MOST: u64 = 64;
+
+    /// What a plugin's call `number` to the host was answered, each answer
+    /// in words: `yes` or `no` for the person's decision, else the text
+    /// the call was refused with.
+    fn answers_of(plugin: &Fake, number: u64) -> Vec<String> {
+        let answers = plugin.replies(number).into_iter();
+        answers
+            .map(|(kind, body)| match kind == OK {
+                true if psio::from_pssz::<bool>(&body).unwrap_or_default() => "yes".to_string(),
+                true => "no".to_string(),
+                false => psio::from_pssz::<String>(&body).unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// ONE CALL MORE THAN MAY WAIT ON AN APP'S QUESTION WHETHER IT MAY SEND
+    /// UNASKED IS REFUSED, AND THE 64 ARE ANSWERED WHEN THE PERSON DECIDES.
+    /// Exchange1's plugin, serving one request of terminal 1's view, asks
+    /// 65 times while its first is up (a plugin makes as many calls as it
+    /// likes while it serves one request). THE QUESTION IS UP ONCE, at
+    /// terminal 1, and the first 64 calls wait. THE 65TH IS REFUSED, as
+    /// the host's own, in the one sentence alone, which names the app;
+    /// not as nobody's (a terminal is there). THE MOST IS OF THE TERMINAL
+    /// WHOSE VIEW ASKED, AND EACH TERMINAL HAS IT: exchange1's plugin,
+    /// serving terminal 2's view, asks 65 times too. Its first 64 calls
+    /// join and wait, though 64 of terminal 1's wait already, and
+    /// nothing is asked at terminal 2; ITS 65TH IS REFUSED in the same
+    /// sentence. THE PERSON ALLOWS IT: each of terminal 1's 64 is
+    /// answered yes, and so is each of terminal 2's.
+    ///
+    /// FAULTS CAUGHT: no most (the 65th waits too); the oldest pushed out
+    /// for the newest; the most read as one more (the 65th joins, and is
+    /// answered with the person's decision all the same); a most for the
+    /// app, whichever terminal's view asks (terminal 2's calls are
+    /// refused); the most asked only of the terminal the question is up
+    /// at (terminal 2's calls join without bound); the decision
+    /// answering only the calls of the terminal it was made at; the
+    /// decision answering the first call only.
+    #[tokio::test]
+    async fn one_call_more_than_may_wait_on_an_apps_one_question_at_a_terminal_is_refused() {
+        let (mut driver, ex, view, _home) = an_exchange("ask-most");
+        let other = Fake::default();
+        driver.open_view(2, EX, Box::new(other.clone()));
+        driver.settle();
+        // SIXTY-FIVE CALLS for terminal 1's view (the plugin's requests 101 to 165).
+        let serving = a_view_asks(&mut driver, &ex, &view, 1, EX, 7);
+        for number in 1..=JOINED_MOST + 1 {
+            asks_to_send(&mut driver, &ex, Some(serving), 100 + number, REASON);
+        }
+        let (most, one_more) = (100 + JOINED_MOST, 101 + JOINED_MOST);
+        let wait = (101..=most).filter(|number| ex.replies(*number).is_empty());
+        let why = answers_of(&ex, one_more);
+        let nobodys = why.iter().any(|why| as_error(why.clone()).is_no_terminal());
+        assert_eq!(
+            (asked_at(&driver, 1), wait.count() as u64, why, nobodys),
+            (
+                vec![crate::background::NAME.to_string()],
+                JOINED_MOST,
+                vec![too_many_from(EX)],
+                false
+            )
+        );
+        // SIXTY-FIVE CALLS for terminal 2's view (the plugin's requests 201 to 265).
+        let there = a_view_asks(&mut driver, &ex, &other, 2, EX, 7);
+        for number in 1..=JOINED_MOST + 1 {
+            asks_to_send(&mut driver, &ex, Some(there), 200 + number, REASON);
+        }
+        let (most_there, one_more_there) = (200 + JOINED_MOST, 201 + JOINED_MOST);
+        let wait = (201..=most_there).filter(|number| ex.replies(*number).is_empty());
+        let why = answers_of(&ex, one_more_there);
+        let nobodys = why.iter().any(|why| as_error(why.clone()).is_no_terminal());
+        let up = (asked_at(&driver, 1).len(), asked_at(&driver, 2).len());
+        assert_eq!(
+            (up, wait.count() as u64, why, nobodys),
+            ((1, 0), JOINED_MOST, vec![too_many_from(EX)], false)
+        );
+        // THE PERSON ALLOWS IT.
+        driver.answer(1, Answer::Choice(0));
+        let yes = |calls: std::ops::RangeInclusive<u64>| {
+            let allowed = calls.filter(|number| answers_of(&ex, *number) == ["yes"]);
+            allowed.count() as u64
+        };
+        assert_eq!(
+            (yes(101..=most), yes(201..=most_there)),
+            (JOINED_MOST, JOINED_MOST)
+        );
+    }
+
     #[tokio::test]
     async fn the_request_it_was_asked_in_ended_before_the_person_answered_refused_and_nothing_kept()
     {
@@ -12156,6 +13665,20 @@ pub(crate) mod tests {
         request: &str,
         number: u64,
     ) {
+        a_plugin_needs_a_decision(driver, plugin, "shop", serving, request, number);
+    }
+
+    /// The same of `app`'s plugin: `present` is its call `number` to the
+    /// host, and its answer to what it serves is the refusal
+    /// [`decide_in`].
+    fn a_plugin_needs_a_decision(
+        driver: &mut Driver,
+        plugin: &Fake,
+        app: &str,
+        serving: u64,
+        request: &str,
+        number: u64,
+    ) {
         plugin.will_say(Envelope {
             instance: plugin.instance(),
             request: number,
@@ -12169,11 +13692,17 @@ pub(crate) mod tests {
             instance: plugin.instance(),
             in_reply_to: Some(serving),
             method: ERROR.to_string(),
-            body: psio::to_pssz(&format!("needs-user: shop {request}: decide in shop")),
+            body: psio::to_pssz(&decide_in(app, request)),
             ..Envelope::default()
         });
-        driver.broker.notify("shop", "poke", vec![]);
+        driver.broker.notify(app, "poke", vec![]);
         driver.settle();
+    }
+
+    /// What such a plugin refuses an asking with: the person decides
+    /// `request` first, in `app`'s view.
+    fn decide_in(app: &str, request: &str) -> String {
+        format!("needs-user: {app} {request}: decide in {app}")
     }
 
     /// The failures a view was answered to its request 7.
@@ -12250,7 +13779,12 @@ pub(crate) mod tests {
     }
 
     fn failures(view: &Fake) -> Vec<String> {
-        view.replies(7)
+        failures_of(view, 7)
+    }
+
+    /// The failures a view was answered to its request `number`.
+    fn failures_of(view: &Fake, number: u64) -> Vec<String> {
+        view.replies(number)
             .into_iter()
             .filter(|(method, _)| method == ERROR)
             .map(|(_, body)| psio::from_pssz::<String>(&body).unwrap())
@@ -12450,6 +13984,85 @@ pub(crate) mod tests {
         assert_eq!((driver.heard(1).len(), driver.heard(2).len()), (0, 0));
     }
 
+    /// What the terminal `seat` is kept of the plugins' events, taken as
+    /// its turn takes it: each with its app and its text, in the order
+    /// kept (one that is no text by its name).
+    fn kept_of_events(driver: &mut Driver, seat: SeatId) -> Vec<(String, String)> {
+        let kept = driver.heard(seat).into_iter();
+        kept.map(|event| {
+            let app = psibase_client_plugin::envelope::app_of(&event.from).to_string();
+            match psio::from_pssz::<(String,)>(&event.body) {
+                Ok((text,)) => (app, text),
+                Err(_) => (app, format!("no text: {}", event.method)),
+            }
+        })
+        .collect()
+    }
+
+    /// OF ALL A PLUGIN SAYS IN ONE DELIVERY A TERMINAL IS KEPT ONE ENTRY:
+    /// ITS APP'S LAST NOTICE. The plugin says a hundred notices and,
+    /// between them, a hundred events of another name, all with one
+    /// delivery. Each terminal is kept what its notice line reads of
+    /// that (`tui::App::settle` shows the last notice it is handed): one
+    /// entry, the hundredth notice.
+    ///
+    /// FAULTS CAUGHT: every event kept (two hundred entries a terminal);
+    /// every notice kept (a hundred); an app's first notice kept in
+    /// place of its last.
+    #[test]
+    fn of_all_a_plugin_says_in_one_delivery_a_terminal_is_kept_its_apps_last_notice() {
+        let (mut driver, plugin, _one, _two, _home) = two_terminals("heard-many");
+        for number in 1..=100u64 {
+            plugin.will_send(VIEWS, 0, "changed", &psio::to_pssz(&number));
+            let text = psio::to_pssz(&(format!("n {number}"),));
+            plugin.will_send(VIEWS, 0, "notice", &text);
+        }
+        driver.broker.notify("shop", "poke", vec![]);
+        driver.settle();
+        let mut kept = |seat| {
+            let all = kept_of_events(&mut driver, seat);
+            (all.len(), all.last().cloned())
+        };
+        let last = (1, Some(("shop".to_string(), "n 100".to_string())));
+        assert_eq!((kept(1), kept(2)), (last.clone(), last));
+    }
+
+    /// OF EACH APP ITS LAST NOTICE THAT IS A TEXT, THE NEWEST LAST. shop
+    /// says `a1`, the mall says `b1`, shop says `a2`, and then shop says
+    /// a notice whose body is no text. A terminal is kept the mall's `b1`
+    /// and after it shop's `a2`: the notice line shows the last one it is
+    /// handed that is not of the app in front, so the order is the order
+    /// in which they were said, and a notice it could not read takes the
+    /// place of none it could.
+    ///
+    /// FAULTS CAUGHT: one notice kept in all, whichever app's (the
+    /// mall's is gone); an app's first notice kept in place of its last;
+    /// an app's new notice put where its earlier one was (shop's before
+    /// the mall's); a notice that is no text kept as the app's last.
+    #[test]
+    fn a_terminal_is_kept_each_apps_last_notice_that_is_a_text_the_newest_last() {
+        let (mut driver, plugin, _one, _two, _home) = two_terminals("heard-apps");
+        let mall = a_mall(&mut driver);
+        // (An app's events come out of the broker where a view of it is open.)
+        driver.open_view(1, "mall", Box::new(Fake::default()));
+        driver.settle();
+        let mut says = |who: &Fake, app: &str, body: Vec<u8>| {
+            who.will_send(VIEWS, 0, "notice", &body);
+            driver.broker.notify(app, "poke", vec![]);
+            driver.settle();
+        };
+        let text = |text: &str| psio::to_pssz(&(text.to_string(),));
+        says(&plugin, "shop", text("a1"));
+        says(&mall, "mall", text("b1"));
+        says(&plugin, "shop", text("a2"));
+        says(&plugin, "shop", vec![]);
+        let of = |app: &str, text: &str| (app.to_string(), text.to_string());
+        assert_eq!(
+            kept_of_events(&mut driver, 1),
+            [of("mall", "b1"), of("shop", "a2")]
+        );
+    }
+
     #[test]
     fn the_block_to_read_from_and_to_push_after_is_the_asking_terminals() {
         let (mut driver, _plugin, _one, _two, _home) = two_terminals("floor");
@@ -12559,7 +14172,7 @@ pub(crate) mod tests {
     }
 
     /// What the plugin was answered to its request `number`, in words.
-    fn answered(plugin: &Fake, number: u64) -> Vec<String> {
+    pub(crate) fn answered(plugin: &Fake, number: u64) -> Vec<String> {
         plugin
             .replies(number)
             .into_iter()
@@ -16409,6 +18022,17 @@ pub(crate) mod tests {
         pub(crate) fn held(&self) -> usize {
             self.driver.held.len()
         }
+    }
+
+    /// FOR A CASE THAT SEES WHAT A LOOP WAITS FOR: this driver looks at
+    /// its modules on no clock the case lives to see (a day from now).
+    /// The module check ends a step's wait when its time comes
+    /// ([`Driver::step`]), and its time is the environment's to set
+    /// (`PSICL_MODULE_CHECK_MS`). With it out of the way, a wait that the
+    /// case's fault leaves is ended by nothing else.
+    pub(crate) fn checks_its_modules_on_no_clock(driver: &mut Driver) {
+        driver.module_check = Duration::from_secs(24 * 60 * 60);
+        driver.last_module_check = Instant::now();
     }
 
     /// A PLUGIN PLAYED BY A FUNCTION: each thing the plugin is delivered

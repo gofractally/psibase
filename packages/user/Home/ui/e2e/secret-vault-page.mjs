@@ -17,7 +17,7 @@
 //   a terminal     the REAL listener of the terminal client in its test mode (`psicl sign-in --test-key`), as
 //                  Supervisor's e2e/cli-login.mjs runs it: its link in a tab of its own, the name, and the button
 //                  reads "Approve with secret key" by itself; the code, the key typed on that page, and the terminal
-//                  says what it unsealed: the account, and the signing key the chain has for it
+//                  says what it unsealed: for the account, on this network
 //   restore        the browser's copy of the vault gone, the saved file and its password: the key at once, by the
 //                  file's word alone (there is no record yet), and the vault is back, unlocked
 //   passkeys       asked for nowhere, by nobody: 0 requests a person would have been shown; and nothing a person
@@ -43,8 +43,8 @@
 //   - the terminal page never reads the record (cli-login/ways.ts `offered`, `wayPressed`): "a terminal" (the
 //     button reads "Approve with passkey")
 //   - the terminal page's words are the passkey's (cli-login/words.ts): "a terminal" (a screen says "passkey")
-//   - what is handed over is not made of the key typed (cli-login/handed.ts): "a terminal" (the key that arrived
-//     is not the chain's)
+// (NOT HELD HERE: which key is handed over. The walk does not compare the key that arrived with the account's record.
+// What is handed over for a typed key is held in the Vault page's unit cases, ui/src/cli-login/key-account.test.ts.)
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -144,12 +144,6 @@ const terminal = async (chain, account) => {
         });
     const offer = await next();
     return { ...offer, next, stop: () => child.kill() };
-};
-/** A public key however it is written (PEM, or the hex of its DER), as its point. */
-const pointOf = (key) => {
-    const k = key.includes("BEGIN") ? crypto.createPublicKey(key) : crypto.createPublicKey({ key: Buffer.from(key, "hex"), format: "der", type: "spki" });
-    const jwk = k.export({ format: "jwk" });
-    return `${jwk.crv}:${jwk.x}:${jwk.y}`;
 };
 
 await needsNewAccounts("secret-vault-page.mjs");
@@ -343,8 +337,8 @@ const walk = async (view) => {
     });
 
     if (TERMINAL)
-        await step(p, `${tag} a terminal asks to act as ${A}: its page's button reads "Approve with secret key" by itself, the key is typed on that page, and the terminal has ${A}'s signing key; nothing says "passkey" but the way round`, async () => {
-            // (This network's id, and later the account's record, as the vault's own host gives them to its pages.)
+        await step(p, `${tag} a terminal asks to act as ${A}: its page's button reads "Approve with secret key" by itself, the key is typed on that page, and the terminal unseals what arrives, for ${A} on this network; nothing says "passkey" but the way round`, async () => {
+            // (This network's id, as the vault's own host gives it to its pages.)
             const chain = (await p.page.evaluate(async () => (await fetch("/common/chainid")).json())).toLowerCase();
             const t = await terminal(chain, A);
             check(typeof t.link === "string" && typeof t.code === "string", `the terminal client's first line is ${JSON.stringify(t).slice(0, 200)}`);
@@ -434,18 +428,12 @@ const walk = async (view) => {
             for (const tab of tabs) await tab.waitForLoadState("domcontentloaded").catch(() => {});
             check(tabs.length === 1 && tabs[0].url().startsWith(`http://127.0.0.1:${t.port}/`), `the tabs that opened are at ${JSON.stringify(tabs.map((tab) => tab.url().slice(0, 80)))}`);
             for (const tab of tabs) await tab.close().catch(() => {});
-            const record = await page.evaluate(async (name) => {
-                const reply = await fetch("/proxy/auth-sig/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ account(name: ${JSON.stringify(name)}) { state owner { key seq } active { key seq } } }`, cache: "no-store" });
-                return { status: reply.status, account: reply.ok ? (await reply.json()).data?.account : undefined };
-            }, A);
-            check(record.account, `${A}'s record could not be read through the vault's host: ${record.status}`);
             check(arrived.account === A && String(arrived.chain).toLowerCase() === chain, `what arrived is for ${arrived.account} on ${String(arrived.chain).slice(0, 16)}…`);
-            check(pointOf(arrived.publicKey) === pointOf(record.account.active.key), "the key that arrived at the terminal is not the account's signing key on the chain");
             none("signing a terminal in");
             const sent = await text("#send-title", page);
             await page.close();
             p.page = home;
-            return `code ${t.code}; the terminal has ${arrived.account}'s signing key (number ${record.account.active.seq}); the page: "${sent}"`;
+            return `code ${t.code}; the terminal unsealed what arrived, for ${arrived.account} on this network; the page: "${sent}"`;
         });
     else console.log(`NOT WALKED ${tag} signing a terminal in as ${A} (TERMINAL=0): it needs the terminal client, PSICL=<the built psicl>`);
 

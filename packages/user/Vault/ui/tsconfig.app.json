@@ -3,7 +3,19 @@
     "compilerOptions": {
         "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
         "lib": ["ESNext", "DOM", "DOM.Iterable"],
-        "baseUrl": "./"
+        "baseUrl": "./",
+        // The first four are ../../../tsconfig.base.json's, said again: a `paths` here takes the place of the one
+        // it extends. The fifth is this package's own: the run time of a prepared query (src/generated/*.pql.ts
+        // imports it by this name) is PSIO's source, where this package takes all of PSIO's JavaScript from, and
+        // not the built copy of the workspace `psio`. The page host, which imports src/auth-record.ts, says the
+        // same in its own file (packages/user/Supervisor/ui/tsconfig.app.json).
+        "paths": {
+            "@/*": ["./src/*"],
+            "@shared/*": ["../../../shared-ui/*"],
+            "@psibase/common-lib": ["../../../user/CommonApi/common/packages/common-lib/src"],
+            "@psibase/common-lib/*": ["../../../user/CommonApi/common/packages/common-lib/src/*"],
+            "psio/pql-runtime": ["../../../../external/psio/js/src/pql-runtime.ts"]
+        }
     },
     "include": ["src"]
 }

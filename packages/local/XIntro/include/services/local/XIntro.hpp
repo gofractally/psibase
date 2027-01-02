@@ -80,6 +80,10 @@ namespace LocalService
       invalid = 4,
       /// `send` named an instance that is no live socket of (to, app).
       noInstance = 5,
+      /// The owner of the socket's account froze it (`accounts::ownerFreeze`):
+      /// it sends nothing. Asked at each `send`, so a socket opened before
+      /// the freeze is answered so too. Nothing else of the socket changes.
+      frozen = 6,
    };
 
    /// The answer to each message from the client that asked for something.
@@ -194,6 +198,11 @@ namespace LocalService
    /// signed, checked against the chain's state and put in no block), so
    /// any account of the chain can be known here, whichever node it usually
    /// uses. A cookie is never taken, and no socket is nobody's.
+   ///
+   /// AN ACCOUNT ITS OWNER FROZE RECEIVES AND DOES NOT SEND. It still gets a
+   /// ticket, opens a socket, sets what it is present for and is delivered
+   /// to: that is reading. Each `send` of it is refused (`frozen`), on a
+   /// socket opened before the freeze as on one opened after.
    ///
    /// WHICH APP. The labels are what the connection says (`present`). The
    /// node does not derive them from an Origin or a host name: the one who

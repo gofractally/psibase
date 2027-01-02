@@ -42,6 +42,15 @@ set(PSIBASE_RETIRED_PACKAGES
     WebCrypto
     WsAuth
     Www
+    # The billing app's two packages, and the network settings app
+    VirtualServer
+    TestStorage
+    Config
+    # The old price adjuster, and the mining app's name before PowerPlay
+    DiffAdjust
+    LuckyBlock
+    # The credentials service, for a transaction sent without an account
+    Credentials
 )
 
 if(NOT DEFINED SERVICE_DIR OR SERVICE_DIR STREQUAL "")

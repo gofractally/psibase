@@ -10,6 +10,7 @@
 #include <psio/pssz_view.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/system/Accounts.hpp>
+#include <services/system/BrowserSubmission.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
@@ -113,6 +114,25 @@ namespace SystemService
                           .contentType = "application/json",
                           .body        = std::vector(msg.begin(), msg.end())};
       }
+
+      template <typename T, typename Tables>
+      struct TableNumber;
+      template <typename T, DbId Db, typename... Ts>
+      struct TableNumber<T, DbTables<Db, Ts...>>
+          : boost::mp11::mp_find<boost::mp11::mp_list<Ts...>, T>
+      {
+      };
+
+      bool frozenByOwner(AccountNumber account)
+      {
+         UniqueKvHandle base{psibase::kvOpen(DbId::service, std::span<const char>{}, KvMode::read)};
+         AccountTable   rows{static_cast<KvHandle>(base),
+                             psibase::tablePrefix(Accounts::service,
+                                                  TableNumber<AccountTable, Accounts::Tables>::value),
+                             KvMode::read};
+         auto row = rows.getIndex<0>().get(account);
+         return row && (row->state & Account::ownerFrozen);
+      }
    }  // namespace
 
    void HttpServer::registerServer(AccountNumber server)
@@ -127,6 +147,8 @@ namespace SystemService
 
    std::optional<AccountNumber> HttpServer::getServer(AccountNumber service)
    {
+      if (frozenByOwner(service))
+         return std::nullopt;
       if (auto row = Tables{getReceiver(), KvMode::read}.open<RegServTable>().get(service))
          return row->server;
       return std::nullopt;
@@ -208,6 +230,23 @@ namespace SystemService
                           .contentType = "text/plain",
                           .body        = std::vector(words.begin(), words.end()),
                           .headers     = std::move(headers)};
+      }
+
+      // SAFETY: nothing is served as an account its owner froze, by
+      // whichever address a request came. This refusal is asked ahead of
+      // the account's redirect, its registered server, `sites` and its
+      // published folder, which a freeze leaves as they were set, and
+      // `getServer` names no server for it. The status stays 404: on that
+      // status alone a host of client plugins lets go of the account's plugin.
+      std::optional<HttpReply> frozenAddressRefusal(AccountNumber account)
+      {
+         if (!frozenByOwner(account))
+            return std::nullopt;
+         auto reply = plainRefusal(HttpStatus::notFound,
+                                   registeredName(account) +
+                                       " is frozen by its owner: its address answers nothing");
+         reply.headers.push_back({"Cache-Control", "no-store"});
+         return reply;
       }
 
       // A reply to a request that reached its service through another app's
@@ -486,6 +525,23 @@ namespace SystemService
       constexpr auto transactService   = AccountNumber{"transact"};
       constexpr auto signInPath        = "/sign-in.html";
 
+      bool isPush(AccountNumber service, std::optional<AccountNumber> server, const HttpRequest& req)
+      {
+         return req.method == "POST" &&
+                (service == transactService || server == RTransact::service) &&
+                req.path() == "/push_transaction";
+      }
+
+      HttpReply submitRefusal()
+      {
+         constexpr std::string_view msg =
+             R"({"error":"Submit transactions through Home and Supervisor"})";
+         return {.status      = HttpStatus::forbidden,
+                 .contentType = "application/json",
+                 .body        = std::vector(msg.begin(), msg.end()),
+                 .headers     = {{"Cache-Control", "no-store"}}};
+      }
+
       // Requests that must work with no session, or nobody could get one.
       bool gateExempt(AccountNumber service, const HttpRequest& req)
       {
@@ -497,24 +553,6 @@ namespace SystemService
             return true;
          // Shared library, root-domain lookup and the cookie-install endpoint.
          if (service == HttpServer::commonApiService)
-            return true;
-         // A SIGNED TRANSACTION PUSHED THROUGH AN APP'S OWN HOST
-         // (`POST /proxy/transact/push_transaction`) is the request that is
-         // exempt at `transact`'s own host, below, for the same reason: it
-         // carries its own signature, which `transact` verifies, and the
-         // signer pays. A page does not ask another app's host
-         // (gofractally/psibase#2328), so a page with a transaction to send
-         // for somebody who is signed in to NOTHING has only this address
-         // for it: an invite's accept page, whose visitor has no account,
-         // no session and maybe no billing identity, and whose transaction
-         // is signed by the invite's key (packages/user/Invite/ui/src/
-         // accept.ts). Without this, `servedSignedOut` refused it with every
-         // other `/proxy/…` and an invite could not be accepted on a network
-         // that gates (2026-12-10; proved on the gate chain,
-         // demo/e2e/gate-walk.mjs). NOTHING ELSE OF `/proxy/` IS LET
-         // THROUGH: this one service, this one path, a POST. It exposes
-         // nothing that the same request at `transact`'s host did not.
-         if (req.method == "POST" && req.path() == "/proxy/transact/push_transaction")
             return true;
          if (service == transactService)
          {
@@ -634,10 +672,11 @@ namespace SystemService
 
       constexpr auto             vaultService = http_detail::vaultHost;
       // The one address the vault's pages ask through their own host (the
-      // record of an account's keys, packages/user/Vault/ui/src/cli-login/
+      // record of an account's keys, asked as a prepared query at the
+      // signing service's `/pql`: packages/user/Vault/ui/src/cli-login/
       // chain-record.ts). The vault's host holds every account's keys:
       // it answers nothing else under `/proxy/`.
-      constexpr std::string_view vaultProxied = "/proxy/auth-sig/graphql";
+      constexpr std::string_view vaultProxied = "/proxy/auth-sig/pql";
       constexpr std::string_view enteringPath = "/common/enter";
       constexpr std::string_view vaultFrame   = http_detail::vaultEnterFramePath;
       // The last step of a sign-in: the route that is told whether a
@@ -673,6 +712,8 @@ namespace SystemService
 
       // WHO ANSWERS A REQUEST TO `<account>.<host>`, in this order:
       //
+      //   0. this service alone, for an account its owner froze
+      //      (frozenAddressRefusal), ahead of the account's redirect too;
       //   1. the server the account registered (registerServer). Its
       //      answer is sent with its own headers;
       //   2. the `sites` service: where there is no registered server, or
@@ -1244,6 +1285,12 @@ namespace SystemService
          return;
       }
 
+      if (auto refusal = frozenAddressRefusal(*service_opt))
+      {
+         sendReplyImpl(HttpServer::service, sock, std::move(*refusal));
+         return;
+      }
+
       // If the subdomain has a redirect set, that takes precedence
       if (auto dest = getRedirect(*service_opt))
       {
@@ -1500,10 +1547,23 @@ namespace SystemService
             notFound();
             return;
          }
+         auto refusedAsFrozen = [&](AccountNumber account)
+         {
+            auto refusal = frozenAddressRefusal(account);
+            if (refusal)
+               sendReplyImpl(HttpServer::service, sock, std::move(*refusal), Via::proxy);
+            return refusal.has_value();
+         };
+         if (refusedAsFrozen(other))
+            return;
          // A service that only redirects (the home page's name) is asked
          // where it is served.
          if (auto dest = getRedirect(other))
+         {
             other = *dest;
+            if (refusedAsFrozen(other))
+               return;
+         }
          req.headers.push_back(
              {std::string{http_detail::viaHeader}, registeredName(*service_opt)});
          req.target = std::move(path);
@@ -1517,6 +1577,20 @@ namespace SystemService
 
       // First check the registered server
       auto                     registered = getServer(service);
+      if (isPush(service, registered, req))
+      {
+         auto from = [&](std::string_view account)
+         {
+            auto url = getSiblingUrl(req, std::optional{sock}, AccountNumber{account}, false);
+            url.pop_back();
+            return url;
+         };
+         if (!http_detail::maySubmit(req, proxied, root.empty(), from))
+         {
+            sendReplyImpl(HttpServer::service, sock, submitRefusal(), via());
+            return;
+         }
+      }
       std::optional<HttpReply> result;
       psibase::AccountNumber   server;
 
@@ -1679,6 +1753,8 @@ namespace SystemService
       {
          if (auto refusal = refusedBetweenHosts(req, root, *service_opt))
             return refusal;
+         if (auto refusal = frozenAddressRefusal(*service_opt))
+            return refusal;
       }
       if (!service_opt || service_opt->subaccount() || getRedirect(*service_opt))
          return {};
@@ -1699,6 +1775,8 @@ namespace SystemService
 
       std::optional<HttpReply> result;
       auto                     registered = getServer(service);
+      if (isPush(service, registered, req))
+         return submitRefusal();
       if (registered)
       {
          // The virtual `/graphql` of a service that answers pql, as in serve
