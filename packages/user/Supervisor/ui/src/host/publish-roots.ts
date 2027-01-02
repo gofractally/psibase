@@ -27,8 +27,9 @@
 // service is on the denylist of ./consent.ts.
 // (These two modules of the shared library, from their source: they import nothing, and the frame takes nothing else with them. Of the library's entry `./tapos`, the head's type alone.)
 import { limitDoesNotCover } from "../../../../CommonApi/common/packages/common-lib/src/refusal";
-import { HASH_SIGN_AHEAD_SECONDS, signatureBudget, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { signatureBudget, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import type { SigningHead } from "@psibase/common-lib/tapos";
+import { hashHeader } from "../hash-header";
 import { failure } from "./failure";
 import type { AppKeySaid } from "./app-keys";
 import { DOCK_APP } from "./origin";
@@ -197,7 +198,8 @@ const sendAlone = async (account: string, method: string, data: Uint8Array, door
     const transaction = packTransaction(
         // (The three names this file holds itself, numbered once, here: ./transaction.ts `numbered`, `sentBy`.)
         sentBy(account, [numbered({ service: KEY_ROOTS, method, data })]),
-        { expiration: head.headTime + BigInt(HASH_SIGN_AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget },
+        // (The header of a transaction signed and sent at once: this package's one statement of it, ../hash-header.ts.)
+        hashHeader(head, claimBudget),
         [{ verifier: checker, data: key.der }],
     );
     const { signedHash } = await whatAKeySigns(transaction, head);
