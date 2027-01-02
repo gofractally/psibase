@@ -406,7 +406,10 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// are another account's, are each a compile error.
 ///
 /// `interface` is the path of the interface's module from the root of
-/// its crate (`crate::..` for a module of this crate).
+/// its crate (`crate::..` for a module of this crate). An interface that an
+/// implementation names keeps the default names of its generated items:
+/// the implementation takes `Wrapper` and `action_structs` from it by
+/// those names.
 ///
 /// `tables` names the tables module. Beside `interface` it is the path
 /// of that module from the root of its crate where it begins with `::`
@@ -417,9 +420,12 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// account from the service module; a value that begins with `::` or
 /// `crate::` is refused.
 ///
-/// `recursive`, `ui_events` and `query` are options of the
-/// implementation. Events, the annotations of an action and every option
-/// that names a generated item belong to the interface.
+/// `recursive`, `ui_events`, `query` and `psibase_mod` are options of the
+/// implementation. Events and the annotations of an action belong to the
+/// interface, and so do the options `constant`, `actions`, `wrapper`,
+/// `structs`, `history_events`, `merkle_events`, `event_structs`,
+/// `pub_constant` and `gql`: an implementation that gives one of them
+/// another value than its default is refused, as is `dispatch = false`.
 #[proc_macro_error]
 #[proc_macro_attribute]
 pub fn service(attr: TokenStream, item: TokenStream) -> TokenStream {

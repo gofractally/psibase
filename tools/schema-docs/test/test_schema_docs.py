@@ -310,7 +310,7 @@ class SourceReading(unittest.TestCase):
         self.assertEqual(len(result.facts["disagree"]), 1)
         self.assertIn("Emits no UI events (no emit call in source", text)
 
-    def write_a_service_in_three_crates(self):
+    def write_a_service_in_two_crates(self):
         self.write("CMakeLists.txt", "cargo_psibase_package(\n  OUTPUT x\n  PATH packages/Bank\n)\n")
         self.write("packages/Bank/interface/Cargo.toml", "[package]\nname = \"bank-interface\"\n")
         self.write("packages/Bank/interface/src/lib.rs", "#[psibase::service(name = \"bank\", dispatch = false)]\npub mod service {\n    /// Moves the amount.\n    #[action]\n    fn pay(to: u64) {\n        unimplemented!()\n    }\n    #[action]\n    fn close() {\n        unimplemented!()\n    }\n}\n")
@@ -318,7 +318,7 @@ class SourceReading(unittest.TestCase):
         self.write("packages/Bank/service/src/lib.rs", "#[psibase::service(\n    name = \"bank\",\n    interface = \"bank_interface::service\",\n)]\nmod service {\n    #[action]\n    fn pay(to: u64) {}\n    #[action]\n    fn close() {}\n}\n")
 
     def test_an_actions_comment_is_the_one_in_the_interface_the_shipped_implementation_names(self):
-        self.write_a_service_in_three_crates()
+        self.write_a_service_in_two_crates()
         tree = docs.source_tree.Tree(self.top)
         shipped = next(i for i in tree.implementations("bank", ["bank"]) if i.shipped)
         self.assertEqual(shipped.path, "packages/Bank/service/src/lib.rs")
@@ -329,7 +329,7 @@ class SourceReading(unittest.TestCase):
         self.assertIn("quoted from the module the Rust implementation names as its `interface` (`packages/Bank/interface/src/lib.rs:1`)", text)
 
     def test_a_module_that_names_its_interface_is_not_a_second_declaration_of_the_service(self):
-        self.write_a_service_in_three_crates()
+        self.write_a_service_in_two_crates()
         result = generate(build(BUILD), **{"--source": self.top})["bank"]
         compared = [line for line in result.lines if line.startswith("- Rust at ")]
         self.assertEqual(compared, ["- Rust at `packages/Bank/interface/src/lib.rs` (interface only): the same 2 actions."])
