@@ -28,6 +28,7 @@
 // and cross only as bytes on ports.
 //
 // Nothing here touches the page: what it needs is handed in, so that it is tested without a browser.
+import { isAccountName } from "../../../../shared-ui/lib/account-form.ts";
 import type { HostFrame } from "./carry";
 import { address, isApp, isRoute } from "./desk";
 import { fromHex, toHex } from "./hex";
@@ -235,7 +236,9 @@ export const enrollDesk = (hands: {
         const no = await gate(app, inFront);
         if (no) return refused(no);
         const { name, request, resume } = asked;
-        if (!isApp(name) || !hands.mayBeAccount(name)) return { ok: false, why: "bad-name", words: SAID.refused["bad-name"](shown(name)) };
+        // THE NEW NAME IS AN ACCOUNT'S, NOT AN APP'S: the tree's one rule for an account's name (`isAccountName`: it
+        // may begin with a digit, which an app's name may not), and the chain's own rule for its number.
+        if (typeof name !== "string" || !isAccountName(name) || !hands.mayBeAccount(name)) return { ok: false, why: "bad-name", words: SAID.refused["bad-name"](shown(name)) };
         if (!(request instanceof Uint8Array) || request.length < REQUEST_MIN || request.length > REQUEST_MAX) return refused("bad-request");
         if (!isRoute(resume) || resume.length > RESUME_MAX) return refused("bad-resume");
         // ONE ROUND AT A TIME IN THIS TAB: not while an `enroll` taken here has not left, and not while this tab's
