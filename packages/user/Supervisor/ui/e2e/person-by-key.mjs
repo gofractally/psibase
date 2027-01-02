@@ -17,10 +17,16 @@
 // paste it is given the file's place (`ownerKeyFile`); nothing prints it.
 //
 // IT DOES WHAT A PERSON WOULD AT EACH SCREEN, EACH THING ONCE, as signup-steps.mjs `carryOn` does, and with that
-// file's one rule for the vault page's button (`vaultButton`: once for a screen). EVERY PRESS AND EVERY FIELD IS OF
-// WHAT A PERSON CAN SEE: the control is drawn, whole, inside the window as it stands. Nothing is scrolled for one, and
-// a control that is not there ends the step, naming it. A key the page does not take ends the step with the page's
-// own words, and the key is not typed a second time.
+// file's one rule for the vault page's button (`vaultButton`: once for a screen). THE STEP'S OWN PRESSES AND TYPING
+// ARE OF WHAT A PERSON CAN SEE: before each, the control is read to be drawn, whole, inside the window as it stands.
+// Nothing is scrolled for one, and one that is drawn outside the window ends the step, naming it. Three things are
+// only read or waited for and are not held to the window: the words on the form's button, the name in the form's
+// field, and the first screen's button becoming active. The screen for a secret key is typed into and sent by the
+// caller's `typeSecret`: the step holds nothing of how that is done. A screen that never comes does not end the step
+// by its name: the step goes on to its limit, and then says where the window stands and what was done. A key the
+// page does not take ends the step with the page's own words, and the key is not typed a second time.
+// ONE THING IS WRITTEN ON A PAGE: a property on the vault page's field for the secret key, by which the step knows a
+// form it has typed into (as `vaultButton` keeps its count on the button). No field is set behind the page.
 //
 // THE KEYS. A secp256k1 pair is made in the walk's process. The private key is written once, as PEM (pkcs8), to a
 // file only its owner reads (0600), in a folder only its owner opens (0700) under the temporary directory; the public
@@ -29,11 +35,21 @@
 // its name, then their folder where nothing else is in it). A process that is ended by a signal leaves them: a rig
 // that gives the walk a temporary directory of the run takes them with it.
 //
-// NO KEY REACHES A PICTURE OR A LINE. The step is handed its library's guard (`secrets`: secret-on-page.mjs, as
-// signin-lib.mjs gives it) and types nothing without one: the window is marked before the key is read (`on`), the key
-// is said as soon as it is read (`read`), and the mark comes off (`off`) only once the step has read that the field
-// is gone or empty. The step takes no picture and reads no text of the window in between. The same mark is on while
-// a secret key is on the vault's page.
+// NO KEY REACHES A PICTURE OR A LINE OF THE STEP OR OF ITS LIBRARY. The step is handed its library's guard
+// (`secrets`: secret-on-page.mjs, as signin-lib.mjs gives it) and types nothing without one: the window is marked
+// before the key is read (`on`), the key is said as soon as it is read (`read`), and the mark comes off (`off`) only
+// once the step has read that both fields for a key (the form's, and the vault page's for a secret key) are gone or
+// empty. The same mark is on while a secret key is on the vault's page. The step takes no picture. Of those two
+// fields it reads whether they hold anything, and never what they hold; what else it reads of a window, marked or
+// not, is what it finds its way by (which controls are shown, a button's words, the vault page's heading).
+// WHERE THE STEP ENDS BY A THROW WHILE THE MARK IS ON, it first empties each of the two fields that holds anything,
+// by its own checked typing, and takes the mark off only where it then reads them gone or empty. Where it cannot,
+// the mark stays on and what is thrown ends with fixed words that say a key may stand in the window (`keyMayStand`
+// on what is thrown). WHAT IS THROWN REPEATS NOTHING THAT WAS TYPED: an error of a typing, the step's own or the
+// caller's `typeSecret`, is not repeated, and fixed words stand in its place; the key's file is not named.
+// WHAT A CALLER OWES: every picture the walk takes by itself asks the same marks first (signin-lib.mjs `snap` and
+// `pictureOf`), since a picture taken past them can hold a key where the step could not empty a field; and a secret
+// key the caller types (`typeSecret`) is said to the guard by the caller before the step is called.
 //
 // THE LINE A STEP THAT ENDS WELL WRITES, a detail line of the walk: `     a person by key import: in, signing with
 // the passkey; asked of the passkey: create N, get N; pushes N`. It names no account, no host and no file. A step
@@ -62,6 +78,8 @@ export const NO_DOOR = "cannot make a person: this walk needs the chain's operat
  * network's name. Nothing where the tool or the folder is not named: the walk has no door.
  * `create(publicKeyFile, name)`: the tool's own `create -k`, which makes `name` with that key as its owner key and
  * its signing key. What the tool throws is thrown.
+ * ON A CHAIN WHERE SOMEBODY BILLS the operator gives the new account its fuel first, since round two's transaction is
+ * the account's own: this door does not, and the step asks it for `create` alone.
  */
 export const operatorDoor = ({ env = process.env, host, run = execFileSync } = {}) => {
     const tool = env.PSIBASE;
@@ -73,15 +91,25 @@ export const operatorDoor = ({ env = process.env, host, run = execFileSync } = {
     };
 };
 
+/** How long a walk with no door waits for what it has to end first (`noDoor`). */
+const CLOSE_WAIT_MS = 10000;
 /**
  * A WALK THAT IS HANDED NO DOOR ENDS: the one line on the error stream, then what the library has to end first
- * (`close`: its browser), then the status 2. Nothing of the walk is run after it.
+ * (`close`: its browser), then the status 2. Nothing of the walk is run after it. THE CLOSING HAS A BOUND: what has
+ * not ended in CLOSE_WAIT_MS is not waited for any longer, and the walk ends with its status all the same.
  */
 export const noDoor = async ({ close, proc = process } = {}) => {
     proc.stderr.write(`${NO_DOOR}\n`);
-    await Promise.resolve()
-        .then(() => close?.())
-        .catch(() => {});
+    let late;
+    await Promise.race([
+        Promise.resolve()
+            .then(() => close?.())
+            .catch(() => {}),
+        new Promise((over) => {
+            late = setTimeout(over, CLOSE_WAIT_MS);
+        }),
+    ]);
+    clearTimeout(late);
     proc.exit(2);
 };
 
@@ -114,7 +142,10 @@ const newKey = () => {
     fs.writeFileSync(pub, pair.publicKey.export({ format: "pem", type: "spki" }), { flag: "wx" });
     return { file, pub };
 };
-/** What the operator said where it made no account: the tool's last words, with no place of a key file in them. */
+/**
+ * What the operator said where it made no account: the tool's last words, with the folder of this file's key files
+ * taken out of them. (A place the tool names of its own, as the file it was told to sign with, is the tool's to say.)
+ */
 const operatorSaid = (e) => {
     const last = String(e?.stderr ?? "").trim().split("\n").pop().trim();
     const words = last || (e?.status != null ? `the tool ended with the status ${e.status} and said nothing` : String(e?.code ?? e?.message ?? e).split("\n")[0]);
@@ -141,13 +172,24 @@ const seen = async (page, control, what) => {
     await inWindow(page, control, what);
     await control.click({ timeout: 5000 });
 };
-/** A field typed into as a person does. (What the browser library throws of a typing repeats what was to be typed: fixed words stand in its place.) */
+/**
+ * A field's text put in: the field is read to be drawn inside the window, and then the whole text is set at once
+ * (the browser library's `fill`, which waits for a field that is shown and can be typed into, and does not ask
+ * whether something covers it). What the browser library throws of a typing repeats what was to be typed: fixed
+ * words stand in its place.
+ */
 const typed = async (page, field, text, what) => {
     await inWindow(page, field, what);
-    await field.fill(text).catch(() => {
+    await field.fill(text, { timeout: 5000 }).catch(() => {
         throw new Error(`${what} could not be typed into`);
     });
 };
+/** The two fields a key is typed into, by their ids: the sign-in page's form, and the vault page's screen for a secret key. */
+const KEY_FIELDS = { "import-key": "the form's field for the key", "sk-field": "the vault page's field for the secret key" };
+/** What ends what the step throws where it could not empty a field a key was typed into. */
+const KEY_MAY_STAND = "A KEY MAY STILL STAND IN THE WINDOW: the step could not empty the field it was typed into, and the window stays marked";
+/** What the step throws where the caller's typing of the secret key threw. */
+const SECRET_NOT_TYPED = "the secret key was not typed and sent on the vault's page: the caller's typing (`typeSecret`) threw, and what it said is not repeated, since it can hold characters of the key";
 
 const KEY_FILE = '#below button:has-text("Sign in with a key file")';
 const CHANGE = '#view-manage:not([hidden]) button.si-btn:has-text("Change it to your passkey")';
@@ -168,15 +210,25 @@ const CHANGE = '#view-manage:not([hidden]) button.si-btn:has-text("Change it to 
  *
  * Gives `{ page, did, asked, pushes, ownerKeyFile }`: what was done, each thing once, in order (`did.pressed`: the
  * presses of the vault page's button, as `carryOn` gives them); the passkey requests of the step; the transactions
- * its pages sent; the private key's file. IT RETURNS ONLY AFTER ROUND TWO, with the window at `host`. What it throws
- * carries `did` and `pressed`.
+ * its pages sent; the private key's file. IT RETURNS ONLY AFTER ROUND TWO, with the window at `host`.
+ * WHAT IT THROWS once the operator has made the account carries `did` and `pressed` (and `keyMayStand`, above). Before
+ * that it throws plainly: something it was not handed (nothing is done then, and the operator is not asked), or the
+ * operator's own refusal.
  */
 export const personByKey = async (p, name, { operator, host, toKeys, secrets, asks, by = "passkey", typeSecret, limit = 180000 } = {}) => {
     if (typeof operator?.create !== "function") throw new Error("personByKey: no operator was given. `operatorDoor` gives the chain's; a walk that is handed none ends (`noDoor`)");
     if (![secrets?.read, secrets?.on, secrets?.off].every((one) => typeof one === "function")) throw new Error("personByKey: the library's guard was not given (`secrets`: read, on, off). No key is typed without it");
+    const secretKey = by === "secret-key";
+    const lacks = [
+        ["host", typeof host === "string" && host.includes(".")],
+        ["toKeys", typeof toKeys === "function"],
+        ["asks", typeof asks === "function"],
+        ["by (\"passkey\" or \"secret-key\")", secretKey || by === "passkey"],
+        ["typeSecret", !secretKey || typeof typeSecret === "function"],
+    ].filter(([, given]) => !given);
+    if (lacks.length) throw new Error(`personByKey: not given: ${lacks.map(([what]) => what).join(", ")}. Nothing was done, and the operator was not asked`);
     const root = host.slice(host.indexOf(".") + 1);
     const page = p.page;
-    const secretKey = by === "secret-key";
     const key = newKey();
     try {
         await operator.create(key.pub, name);
@@ -212,11 +264,31 @@ export const personByKey = async (p, name, { operator, host, toKeys, secrets, as
         did.push(what);
         await run();
     };
-    /** A key may be on the window's page: the mark is on, until the field is read to be gone or empty. */
+    /** A key may be on the window's page: the mark is on, until the fields for a key are read to be gone or empty. */
     let marked = false;
     const mark = () => {
         secrets.on();
         marked = true;
+    };
+    /** Whether a field for a key holds anything, read of the page. What it holds is not read; where the page cannot be asked, it may. */
+    const holds = (id) => page.evaluate((id) => !!document.getElementById(id)?.value, id).catch(() => true);
+    /** THE MARK COMES OFF HERE AND NOWHERE ELSE: once both fields for a key are read to be gone or empty. Gives whether it is off. */
+    const unmarked = async () => {
+        if (!marked) return true;
+        for (const id of Object.keys(KEY_FIELDS)) if (await holds(id)) return false;
+        secrets.off();
+        marked = false;
+        return true;
+    };
+    /**
+     * THE STEP ENDS BY A THROW WHILE THE MARK IS ON: each field for a key that holds anything is emptied, by the
+     * checked typing, and the mark comes off only where the fields are then read to be gone or empty. Gives whether
+     * it is off.
+     */
+    const emptied = async () => {
+        if (await unmarked()) return true;
+        for (const [id, what] of Object.entries(KEY_FIELDS)) if (await holds(id)) await typed(page, page.locator(`#${id}`), "", what).catch(() => {});
+        return unmarked();
     };
     /** The form for the key: the account's name where the page has not filled it in, the key file's text, and the round's button. */
     const typeKey = async (words) => {
@@ -226,7 +298,13 @@ export const personByKey = async (p, name, { operator, host, toKeys, secrets, as
         const whose = page.locator("#import-for");
         if ((await whose.inputValue()) !== name) await typed(page, whose, name, "the form's field for the account's name");
         mark();
-        const text = fs.readFileSync(key.file, "utf8");
+        let text;
+        try {
+            text = fs.readFileSync(key.file, "utf8");
+        } catch {
+            // (What the read throws names the file's place.)
+            throw new Error("the key's file could not be read (its place is not said)");
+        }
         secrets.read(text);
         await typed(page, page.locator("#import-key"), text, "the form's field for the key");
         await seen(page, go, `the form's "${words}"`);
@@ -254,10 +332,7 @@ export const personByKey = async (p, name, { operator, host, toKeys, secrets, as
                     `did not become a person by key import in ${Math.round(limit / 1000)} s: the window is at ${url.host}${url.pathname}${standing ? `, where the vault's page still shows "${standing.heading}", with the button "${standing.button}", which ${standing.pressed ? "was pressed once and is not pressed again" : "could not be pressed"}` : ""}`,
                 );
             standing = undefined;
-            if (marked && (await page.evaluate(() => ["import-key", "sk-field"].every((id) => !document.getElementById(id)?.value)).catch(() => false))) {
-                secrets.off();
-                marked = false;
-            }
+            await unmarked();
             const here = did.includes("key") ? await rests() : undefined;
             if (here) {
                 await page.waitForTimeout(400);
@@ -305,7 +380,12 @@ export const personByKey = async (p, name, { operator, host, toKeys, secrets, as
                     typedAt.add(stage());
                     if (!did.includes("secret-key")) did.push("secret-key");
                     mark();
-                    await typeSecret(page);
+                    // (What the caller's typing throws can hold characters of the key: it is not repeated.)
+                    await Promise.resolve()
+                        .then(() => typeSecret(page))
+                        .catch(() => {
+                            throw ended(SECRET_NOT_TYPED);
+                        });
                 }
             } else if (vlt && secretKey && url.pathname === "/passkey.html" && (await visible(page, "#other:not([hidden]) #other-way"))) {
                 // (The vault's page waits for a passkey: its "Other options" is what a person with no passkey presses.)
@@ -325,7 +405,10 @@ export const personByKey = async (p, name, { operator, host, toKeys, secrets, as
             await page.waitForTimeout(300);
         }
     } catch (error) {
-        throw error?.did ? error : ended(String(error?.message ?? error).split("\n")[0], { screen: error?.screen });
+        const thrown = error?.did ? error : ended(String(error?.message ?? error).split("\n")[0], { screen: error?.screen });
+        // THE STEP CLEARS WHAT IT TYPED before it throws; where it cannot, the mark stays on and what is thrown says so.
+        if (!(await emptied())) Object.assign(thrown, { message: `${thrown.message}. ${KEY_MAY_STAND}`, keyMayStand: true });
+        throw thrown;
     } finally {
         p.context.off("request", counted);
     }

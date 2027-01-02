@@ -7,25 +7,34 @@
 //
 //   1. THE WHOLE ROAD, BY PASSKEY: it returns only after round two; the operator was given the public key's file
 //      alone; the private key's file is its owner's alone to read; both rounds typed that file's own text; the
-//      window is marked before the key is read and until the field is empty, and the guard told the very text; the
-//      one line, which names nothing; the private key's file given back; the transactions counted; the passkey
-//      requests of the step alone;
+//      window is marked before the key is read, the guard is told the very text, and the mark comes off after the
+//      press; the one line, which names nothing; the private key's file given back; the transactions counted; the
+//      passkey requests of the step alone;
 //   2. WHAT A PERSON CANNOT SEE IS NOT USED: a button of the sign-in page, the vault page's button, and the field
 //      for the key, each drawn below the window's edge: the step ends, naming it, and nothing was pressed or typed;
-//   3. A KEY THE PAGE DOES NOT TAKE: the step ends with the page's own words, and the key was sent once;
-//   4. AN OPERATOR THAT MAKES NO ACCOUNT: the step ends with the tool's last words, no page touched, and no place
-//      of a key file in what it says;
-//   5. THE DOOR: none where the tool or the node's folder is not named; the tool's arguments, as they are run; a
-//      walk with no door writes the one line, ends what it was given to end, and ends with 2; the step itself goes
-//      nowhere without a door, and types nothing without a guard;
-//   6. BY SECRET KEY, for a visitor with no passkey: "Other options" on the first screen and on the vault's page,
-//      the key typed once wherever it is asked for; its line; a screen for the key that stays is not typed into
-//      again; one that comes again where the key was typed ends the step;
-//   7. THE VAULT'S PAGE ASKS FOR A PASSWORD: the step ends there, with words;
-//   8. ON THE WAY TO ANOTHER APP than the one the keys page leaves the person in: on to it, "Continue as";
-//   9. THE VAULT PAGE'S BUTTON, where the passkey needs the press: pressed once, and given back as pressed;
-//   10. THE LIMIT: where the window stands (its host and path; nothing of its address's query) and what was done;
-//   11. THE KEY FILES AT THE END (last, by itself): none is left, nor their folder, and the process's end runs that.
+//   3. THE STEP CLEARS WHAT IT TYPED where it ends by a throw: with the key in the form's field (the form's button
+//      is drawn below the window's edge) the field is empty when the step has thrown, and the mark is off; a field
+//      that cannot be emptied leaves the mark on, and what is thrown ends with the fixed words for that;
+//   4. THE MARK COMES OFF ONLY WHERE THE FIELD IS READ TO BE EMPTY: a page that keeps the key in its field after
+//      the press is not taken for one that emptied it;
+//   5. A KEY'S FILE THAT IS GONE: fixed words, which name no file and no folder;
+//   6. A KEY THE PAGE DOES NOT TAKE: the step ends with the page's own words, and the key was sent once;
+//   7. AN OPERATOR THAT MAKES NO ACCOUNT: the step ends with the tool's last words, no page touched, and the
+//      folder of the key files is not in what it says;
+//   8. THE DOOR: none where the tool or the node's folder is not named; the tool's arguments, as they are run; a
+//      walk with no door writes the one line, ends what it was given to end, and ends with 2, also where that
+//      closing never ends (its bound); the step itself goes nowhere without a door, types nothing without a guard,
+//      and asks for everything else it is to be handed before anything is done;
+//   9. BY SECRET KEY, for a visitor with no passkey: "Other options" on the first screen and on the vault's page,
+//      the key typed once wherever it is asked for; its line; the window marked from before each typing until the
+//      field is gone; a caller's typing that throws is not repeated, and the vault page's field is emptied; a
+//      screen for the key that stays is not typed into again; one that comes again where the key was typed ends
+//      the step;
+//   10. THE VAULT'S PAGE ASKS FOR A PASSWORD: the step ends there, with words;
+//   11. ON THE WAY TO ANOTHER APP than the one the keys page leaves the person in: on to it, "Continue as";
+//   12. THE VAULT PAGE'S BUTTON, where the passkey needs the press: pressed once, and given back as pressed;
+//   13. THE LIMIT: where the window stands (its host and path; nothing of its address's query) and what was done;
+//   14. THE KEY FILES AT THE END (last, by itself): none is left, nor their folder, and the process's end runs that.
 //
 // WHAT THE STEP WRITES ON STANDARD OUTPUT IS CAUGHT HERE (`listened`), as carry-on.selftest.mjs does it.
 //
@@ -120,13 +129,27 @@ const form = (convert, account, refused) => {
     const name = make("input", { id: "import-for", value: account });
     const key = make("textarea", { id: "import-key" });
     const go = make("button", { type: "button", id: "import-go", textContent: convert ? "Change to my passkey" : "Import" });
-    key.oninput = () => void tell({ what: "field", holds: key.value !== "" });
+    let kept = "";
+    key.oninput = () => {
+        // (keyReturns: a field that cannot be emptied. What it held is put back where it is emptied.)
+        if (CONFIG.keyReturns) {
+            if (key.value) kept = key.value;
+            else key.value = kept;
+        }
+        void tell({ what: "field", holds: key.value !== "" });
+    };
     go.onclick = async () => {
         const text = key.value;
-        key.value = "";
+        // (keepsKey: a page that does not empty the field at the press, and does it that many milliseconds later.)
+        if (!CONFIG.keepsKey) key.value = "";
         $("acct-notice").hidden = true;
         const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
         const answer = await tell({ what: "import", round: convert ? 2 : 1, name: name.value, digest });
+        if (CONFIG.keepsKey) {
+            await later(CONFIG.keepsKey);
+            key.value = "";
+            await tell({ what: "emptied" });
+        }
         if (answer.refused) return form(convert, name.value, answer.refused);
         show("done");
         if (!convert) {
@@ -143,7 +166,7 @@ const form = (convert, account, refused) => {
         await later(250);
         enter(name.value);
     };
-    $("acct-list").replaceChildren(...(CONFIG.fold === "key" ? [below()] : []), name, key, go);
+    $("acct-list").replaceChildren(...(CONFIG.fold === "key" ? [below()] : []), name, key, ...(CONFIG.fold === "go" ? [below()] : []), go);
     $("acct-notice").textContent = refused ?? "";
     $("acct-notice").hidden = !refused;
 };
@@ -238,6 +261,7 @@ const askKey = () => {
     screen("Use your secret key");
     const form = make("form", { innerHTML: '<input id="sk-name" name="username" readonly><input id="sk-field" type="password" name="password"><button type="submit" id="sk-go">Continue</button><p id="sk-why"></p>' });
     form.querySelector("#sk-name").value = account;
+    form.querySelector("#sk-field").oninput = (event) => void tell({ what: "sk", holds: event.target.value !== "" });
     form.onsubmit = async (event) => {
         event.preventDefault();
         const field = form.querySelector("#sk-field");
@@ -337,6 +361,8 @@ const visitor = async (config = {}) => {
             operator: {
                 create: (pub, name) => {
                     operated.push({ pub, name, text: fs.readFileSync(pub, "utf8") });
+                    // (`keyFileGone`: the private key's file, beside the public key's, is gone before the step reads it.)
+                    if (settings.keyFileGone) fs.rmSync(pub.replace(/\.pub$/, ".pem"));
                     // (As the tool fails: its status, and what it said, the last line with the file it was given.)
                     if (settings.createFails) throw Object.assign(new Error(`Command failed: a-tool create -k ${pub} ${name}`), { status: 1, stderr: Buffer.from(`a warning of the tool\nError: ${name} already exists (${pub})\n`) });
                 },
@@ -421,7 +447,7 @@ add("the whole road, by passkey", async (check) => {
         const guard = v.events.filter((one, at, all) => ["on", "read", "field", "import", "off"].includes(one.what) && !(one.what === "field" && all[at - 1]?.what === "field"));
         check(
             guard.map((one) => one.what).join(" ") === "on read field import off on read field import off" && guard.filter((one) => one.what === "read").every((one) => one.digest === D),
-            "in each round the window is marked before the key is read, the guard is told the very text before it is typed, and the mark comes off only after the page has emptied the field",
+            "in each round the window is marked before the key is read, the guard is told the very text before it is typed, and the mark comes off after the press",
             guard.map((one) => one.what).join(" "),
         );
         check(
@@ -462,9 +488,69 @@ add("the field for the key, drawn below the window's edge", async (check) => {
     try {
         const ran = await walked(v);
         check(
-            !!ran.error?.message.startsWith("the form's field for the key is not inside the window as it stands (1000x700)") && v.told("field").length === 0 && v.told("import").length === 0 && v.told("off").length === 0,
-            "the step ends, naming the field and the window; nothing was typed or sent, and the window stays marked",
+            !!ran.error?.message.startsWith("the form's field for the key is not inside the window as it stands (1000x700)") && v.told("field").length === 0 && v.told("import").length === 0 && v.told("off").length === 1 && v.events.at(-1)?.what === "off",
+            "the step ends, naming the field and the window; nothing was typed or sent, and the mark, put on before the key was read, is taken off as the step ends: the field is read to be empty",
             ran.found,
+        );
+    } finally {
+        await v.end();
+    }
+});
+
+/** The words that end what the step throws where a key may still stand in the window. */
+const MAY_STAND = ". A KEY MAY STILL STAND IN THE WINDOW: the step could not empty the field it was typed into, and the window stays marked";
+
+add("the form's button, drawn below the window's edge: the step ends with the key typed", async (check) => {
+    const v = await visitor({ fold: "go" });
+    try {
+        const ran = await walked(v);
+        const fields = v.told("field").map((one) => one.holds);
+        check(
+            !!ran.error?.message.startsWith('the form\'s "Import" is not inside the window as it stands (1000x700)') && fields.includes(true) && fields.at(-1) === false && (await v.p.page.inputValue("#import-key")) === "" && v.told("import").length === 0 && v.events.at(-1)?.what === "off" && !ran.error.keyMayStand && !ran.error.message.includes("A KEY MAY"),
+            "the key was in the field when the step ended, and the step emptied the field itself before it threw: the field is empty, nothing was sent, and the mark came off after that",
+            { ...ran.found, fieldHeld: fields.join(" ") },
+        );
+    } finally {
+        await v.end();
+    }
+});
+
+add("a field that cannot be emptied, where the step ends with the key typed", async (check) => {
+    const v = await visitor({ fold: "go", keyReturns: true });
+    try {
+        const ran = await walked(v);
+        const holds = (await v.p.page.inputValue("#import-key")) !== "";
+        check(holds && v.told("off").length === 0, "the mark stays on: it is not taken off while the field holds the key", { ...ran.found, fieldHolds: holds, off: v.told("off").length });
+        check(
+            !!ran.error?.message.startsWith('the form\'s "Import" is not inside the window as it stands (1000x700)') && ran.error.message.endsWith(MAY_STAND) && ran.error.keyMayStand === true && same(ran.error.did, ["name", "no-passkey", "key-file", "key"]),
+            "what is thrown says, in fixed words at its end, that a key may still stand in the window, and carries that (`keyMayStand`) beside what was done",
+            { ...ran.found, keyMayStand: ran.error?.keyMayStand },
+        );
+    } finally {
+        await v.end();
+    }
+});
+
+add("a page that keeps the key in its field after the press", async (check) => {
+    const v = await visitor({ keepsKey: 1500 });
+    try {
+        const ran = await walked(v);
+        const order = v.events.filter((one) => ["on", "import", "emptied", "off"].includes(one.what)).map((one) => one.what).join(" ");
+        check(!!ran.gave && order === "on import emptied off on import emptied off", "in each round the mark stays on while the field holds the key after the press, and comes off only after the page has emptied it: the step reads the field, and no press takes the mark off", { ...ran.found, order });
+    } finally {
+        await v.end();
+    }
+});
+
+add("a key's file that is gone when the step comes to read it", async (check) => {
+    const v = await visitor({ keyFileGone: true });
+    try {
+        const ran = await walked(v);
+        const folder = path.dirname(v.operated[0]?.pub ?? "-");
+        check(
+            !!ran.error?.message.startsWith("the key's file could not be read (its place is not said); did: name, no-passkey, key-file, key;") && !ran.error.message.includes(folder) && !ran.error.message.includes(".pem") && v.told("field").length === 0,
+            "the step ends with fixed words that name no file and no folder, and nothing was typed",
+            { ...ran.found, threw: ran.error?.message.split(folder).join("<THE FOLDER>") },
         );
     } finally {
         await v.end();
@@ -476,7 +562,7 @@ add("a key the page does not take", async (check) => {
     try {
         const ran = await walked(v, { limit: 15000 });
         check(!!ran.error?.message.startsWith(`the page did not take the key: "That key is neither the owner key nor the signing key of ${NAME}."; did: name, no-passkey, key-file, key;`), "the step ends with the page's own words, and what was done", ran.found);
-        check(v.told("import").length === 1 && v.events.at(-1)?.what === "off", "the key was sent once, and the mark came off with the form empty again", ran.found);
+        check(v.told("import").length === 1 && v.events.at(-1)?.what === "off", "the key was sent once, and the mark was off when the step ended", ran.found);
     } finally {
         await v.end();
     }
@@ -491,7 +577,7 @@ add("an operator that makes no account", async (check) => {
             "the step ends with the tool's last words, and no page was touched",
             ran.found,
         );
-        check(!!ran.error?.message.endsWith("((the key files' folder)/" + path.basename(v.operated[0]?.pub ?? "") + ")") && !ran.error.message.includes(path.dirname(v.operated[0].pub)), "what it says has no place of a key file in it", { said: ran.error?.message.split(path.dirname(v.operated[0]?.pub ?? "-")).join("<THE FOLDER>") });
+        check(!!ran.error?.message.endsWith("((the key files' folder)/" + path.basename(v.operated[0]?.pub ?? "") + ")") && !ran.error.message.includes(path.dirname(v.operated[0].pub)), "the folder of the key files is not in what it says: fixed words stand in its place", { said: ran.error?.message.split(path.dirname(v.operated[0]?.pub ?? "-")).join("<THE FOLDER>") });
     } finally {
         await v.end();
     }
@@ -526,9 +612,31 @@ add("the door", async (check) => {
         check(none.startsWith("personByKey: no operator was given"), "the step itself goes nowhere without a door", none);
         const bare = await personByKey(v.p, NAME, { ...v.options, host: APP, limit: 2000, secrets: undefined }).then(() => "it went on", (error) => error.message);
         check(bare.startsWith("personByKey: the library's guard was not given") && v.operated.length === 0, "and without its library's guard it types nothing, and the operator is not asked", { said: bare, operatorAsked: v.operated.length });
+        const said = (options) => personByKey(v.p, NAME, { ...v.options, host: APP, limit: 2000, ...options }).then(() => "it went on", (error) => error.message);
+        const lacking = [await said({ toKeys: undefined, asks: undefined }), await said({ by: "secret-key", typeSecret: undefined }), await said({ host: undefined })];
+        check(
+            same(lacking, ["toKeys, asks", "typeSecret", "host"].map((what) => `personByKey: not given: ${what}. Nothing was done, and the operator was not asked`)) && v.operated.length === 0,
+            "what else it is to be handed (where it goes, the way to the keys page, the count of the passkey requests; the typing of a secret key, by secret key) is asked for before anything is done: it throws naming what is missing, and the operator is not asked",
+            { said: lacking, operatorAsked: v.operated.length },
+        );
     } finally {
         await v.end();
     }
+});
+
+add("a walk with no door, whose browser does not close", async (check) => {
+    const ended = [];
+    const began = Date.now();
+    let late;
+    const how = await Promise.race([
+        noDoor({ close: () => new Promise(() => {}), proc: { stderr: { write: (text) => void ended.push(text) }, exit: (status) => void ended.push(status) } }).then(() => "ended"),
+        new Promise((over) => {
+            late = setTimeout(() => over("it still waits"), 25000);
+        }),
+    ]);
+    clearTimeout(late);
+    const waited = Date.now() - began;
+    check(how === "ended" && same(ended, [`${NO_DOOR}\n`, 2]) && waited >= 9000, "the closing has a bound: the walk ends with its line and the status 2 all the same, about ten seconds on", { how, ended, seconds: Math.round(waited / 1000) });
 });
 
 add("by secret key, for a visitor with no passkey", async (check) => {
@@ -541,6 +649,37 @@ add("by secret key, for a visitor with no passkey", async (check) => {
             { ...ran.found, secret: v.told("secret"), typed: v.typedSecret },
         );
         check(ran.wrote.length === 1 && ran.wrote[0].startsWith("     a person by key import: in, signing with the secret key; asked of the passkey: create "), "its line says what signs", ran.wrote);
+        // (A typing is told once for each piece the browser puts in: the pieces of one typing are taken as one.)
+        const order = v.events
+            .filter((one, at, all) => ["on", "read", "field", "import", "off", "sk", "secret"].includes(one.what) && !(["field", "sk"].includes(one.what) && all[at - 1]?.what === one.what))
+            .map((one) => one.what)
+            .join(" ");
+        check(
+            order === "on sk secret off on sk secret off on read field import off on sk secret off on read field import off",
+            "the window is marked before the secret key is typed on the vault's page, each time, and the mark comes off only after the page has taken the key and the field is gone",
+            order,
+        );
+    } finally {
+        await v.end();
+    }
+});
+
+add("a typing of the secret key that throws with the key half typed", async (check) => {
+    const v = await visitor({ device: false });
+    try {
+        // (As a caller's typing can fail: part of the key is in the field, and what is thrown says how the field begins.)
+        const typeSecret = async (window) => {
+            await window.fill("#sk-field", SECRET.slice(0, 20));
+            throw new Error(`the field for the key holds "${SECRET.slice(0, 6)}…", and the whole key was typed`);
+        };
+        const ran = await walked(v, { by: "secret-key", typeSecret });
+        check(
+            !!ran.error?.message.startsWith("the secret key was not typed and sent on the vault's page: the caller's typing (`typeSecret`) threw, and what it said is not repeated, since it can hold characters of the key; did: name, secret-key;") && !ran.error.message.includes(SECRET.slice(0, 6)),
+            "the step ends with fixed words: nothing of what the caller's typing threw is repeated, and no character of the key is in what is thrown",
+            ran.found,
+        );
+        const sk = v.told("sk").map((one) => one.holds);
+        check(sk.includes(true) && sk.at(-1) === false && (await v.p.page.inputValue("#sk-field")) === "" && v.events.at(-1)?.what === "off" && !ran.error?.keyMayStand, "the step emptied the vault page's field for the secret key itself before it threw, and the mark came off after that", { ...ran.found, fieldHeld: sk.join(" ") });
     } finally {
         await v.end();
     }

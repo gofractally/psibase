@@ -361,10 +361,11 @@ let n = 0;
 export const results = [];
 // A WINDOW WITH A SECRET ON ITS PAGE (secret-on-page.mjs): a signing key shown, or typed into a field. A walk says so
 // before the key can be there (`secretOn`), and takes that back (`noSecretOn`) only once it has read that the page
-// holds the key no more. Of such a window NO PICTURE IS TAKEN (`snap`, by whoever asks) AND A FAILED STEP DOES NOT
-// READ ITS TEXT (`step`): a step that fails in between never takes the mark off, so its failure records the window's
-// address, its frames and the end of its log, and nothing of what the page shows. (And those lines, as every line of
-// this process, hold no key the walk has said it read: `secretRead`, at the top of this file.)
+// holds the key no more. Of such a window NO PICTURE IS TAKEN (`snap`, by whoever asks; `pictureOf`, for a picture a
+// walk takes by itself) AND A FAILED STEP DOES NOT READ ITS TEXT (`step`): a step that fails in between never takes
+// the mark off, so its failure records the window's address, its frames and the end of its log, and nothing of what
+// the page shows. (And those lines, as every line of this process, hold no key the walk has said it read:
+// `secretRead`, at the top of this file.)
 // THE END OF ITS LOG ONLY ONCE THE WALK HAS SAID A KEY. Between the mark and the key's reading the page may have
 // written to its console a key the walk has not read yet, and nothing could keep that out of a line: until a key was
 // said, fixed words stand where the end of a marked window's log would be. The marks are told of the keys said.
@@ -385,6 +386,13 @@ export const snap = (p, name, { fullPage = true } = {}) =>
         await p.page.screenshot({ path: file, fullPage }).catch(() => {});
         return file;
     });
+/**
+ * A PICTURE A WALK TAKES BY ITSELF (of a window of `p`'s, into a file of the walk's own naming) ASKS THE SAME MARKS:
+ * what `take` gives, or the words that say why there is none. `take` IS NOT CALLED while a secret is on `p`'s page.
+ * A walk that makes a person on this library (`signUp`, `newAccount`) takes every picture of its own through this:
+ * the step that makes the person types a key, and can end with its mark on (person-by-key.mjs).
+ */
+export const pictureOf = (p, take) => secrets.picture(p, take);
 // THE WINDOW A STEP STANDS IN. A step is started with one visitor and may go on in another's window (a second
 // browser of the same person, a visitor made inside the step): it says so as it goes (`goesOnIn`), and WHAT A FAILURE
 // RECORDS (the address, the frames, the picture, the text, the end of the log) IS OF THAT WINDOW, not of the one the

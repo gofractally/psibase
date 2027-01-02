@@ -34,7 +34,10 @@
 //     process. A walk that reads no key runs as it did.
 //
 // THE LIMITS. ONCE ANY KEY WAS SAID the end of a marked window's log is printed, and the keys said so far are kept
-// out of it: a second key on that page, which the walk has not read yet, is not known here. (The one walk that says a key, sign-in-flow.mjs, reads one key.)
+// out of it: a second key on that page, which the walk has not read yet, is not known here. (Who says keys: every walk
+// that makes a person says that person's key file's text, and says it before it is typed, so no key of that kind is on
+// a page unsaid (signin-lib.mjs `signUp`, person-by-key.mjs); import-key.mjs says the keys it types before it types
+// any; sign-in-flow.mjs reads one key off a page, and says it as it is read.)
 // A key that two writes put out in two pieces is found only where a piece has PIECE characters or more.
 // The key in another form than the text that was read (its bytes, a key file made of it) is not known here. What the
 // browser, or any other process, writes for itself does not pass the walk's streams.

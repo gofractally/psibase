@@ -21,7 +21,7 @@
 // Screenshots go to PROGRESS_SHOTS (default /tmp/progress-shots).
 import fs from "node:fs";
 
-import { S, SIGN_IN, accounts, check, done, person, readableName, root, signUp, step, wallet, welcome } from "./signin-lib.mjs";
+import { S, SIGN_IN, accounts, check, done, person, pictureOf, readableName, root, signUp, step, wallet, welcome } from "./signin-lib.mjs";
 
 const shots = process.env.PROGRESS_SHOTS ?? "/tmp/progress-shots";
 fs.mkdirSync(shots, { recursive: true });
@@ -103,12 +103,14 @@ const slowWalletLoad = async (page, scheme) => {
         .waitForFunction(() => document.querySelector("psibase-progress")?.shadowRoot?.querySelector(".detail")?.textContent, null, { timeout: 5000 })
         .catch(() => {});
     const during = await stripNow(page);
-    await page.screenshot({ path: `${shots}/wallet-${scheme}-loading.png` });
-    await page.screenshot({ path: `${shots}/wallet-${scheme}-strip.png`, clip: { x: 0, y: 0, width: 1280, height: 90 } });
+    // (The walk's own pictures ask the library's marks first, signin-lib.mjs `pictureOf`: none is taken of a window a
+    // key may be on, which the step that made the person can leave marked.)
+    await pictureOf(p, () => page.screenshot({ path: `${shots}/wallet-${scheme}-loading.png` }));
+    await pictureOf(p, () => page.screenshot({ path: `${shots}/wallet-${scheme}-strip.png`, clip: { x: 0, y: 0, width: 1280, height: 90 } }));
     await walletUp(page);
     await page.waitForFunction(() => !document.querySelector("psibase-progress"), null, { timeout: 15000 });
     await slow(0);
-    await page.screenshot({ path: `${shots}/wallet-${scheme}-loaded.png` });
+    await pictureOf(p, () => page.screenshot({ path: `${shots}/wallet-${scheme}-loaded.png` }));
     return during;
 };
 

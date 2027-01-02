@@ -24,7 +24,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { S, accounts, app, chainId, check, done, newAccount, readableName, root, snap, step } from "./signin-lib.mjs";
+import { S, accounts, app, chainId, check, done, newAccount, pictureOf, readableName, root, snap, step } from "./signin-lib.mjs";
 
 const A = process.argv[3] ?? readableName("cl1");
 accounts({ A });
@@ -268,7 +268,8 @@ await step(a, `${A} is typed and approved with its passkey, asked for anew thoug
     const tabText = (await tab.locator("body").innerText()).replace(/\s+/g, " ");
     check(tabUrl === `http://127.0.0.1:${t.port}/cli-login`, "the new tab is at " + tabUrl);
     check(tabText.includes(`signed in as ${A}`), "the terminal's page says: " + tabText.slice(0, 200));
-    await tab.screenshot({ path: `${process.env.SHOTS ?? "/tmp/sign-in-flow-shots"}/cli-the-terminals-tab.png` }).catch(() => {});
+    // (The walk's own picture asks the library's marks first: signin-lib.mjs `pictureOf`.)
+    await pictureOf(a, () => tab.screenshot({ path: `${process.env.SHOTS ?? "/tmp/sign-in-flow-shots"}/cli-the-terminals-tab.png` }).catch(() => {}));
     check(await tab.evaluate(() => window.opener === null), "the terminal's tab was given a handle on this page");
     await tab.close();
     await visible(page, "view-send");

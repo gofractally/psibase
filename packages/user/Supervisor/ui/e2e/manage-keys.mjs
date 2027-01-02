@@ -9,8 +9,11 @@
 //   CHAIN_DIR=<chain directory> PSIBASE=<path to the psibase client> \
 //   node manage-keys.mjs <port>
 //
-// (with signin-lib.mjs beside it). Without CHAIN_DIR and PSIBASE the
-// command-line check is skipped, and the run says so. (Supervisor ui e2e
+// (with signin-lib.mjs beside it). CHAIN_DIR and PSIBASE ARE NEEDED, and
+// BOOT_KEY on a chain booted with a key: the walk's people are made by the
+// chain's operator (signin-lib.mjs `signUp`), and a run that is handed only
+// an address ends at its first person with one line and the status 2. The
+// command-line check uses the same two. (Supervisor ui e2e
 // production-signed-log.mjs hands both to the walk it starts. The client
 // first signs in as the account with the exported key file, `psibase
 // login`: a node that asks its visitors to sign in answers the client's own

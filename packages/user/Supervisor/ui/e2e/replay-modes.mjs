@@ -41,7 +41,7 @@ import os from "node:os";
 import path from "node:path";
 
 process.env.APP ??= "tokens";
-const { S, SIGN_IN, T, accounts, app, browser, carryOn, check, person, port, readableName, record, root, sessionSub, shots, toFirstScreen } = await import("./signin-lib.mjs");
+const { S, SIGN_IN, T, accounts, app, browser, carryOn, check, person, pictureOf, port, readableName, record, root, sessionSub, shots, toFirstScreen } = await import("./signin-lib.mjs");
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { findCli } = await import(new URL("chain-cli.mjs", tokensE2e).href);
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
@@ -59,11 +59,17 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "replay-modes-"));
 
 const results = [];
 let shotNo = 0;
-const snap = async (p, name) => {
-    const file = `${shots}/${String(++shotNo).padStart(2, "0")}-${p.label}-${name}.png`;
-    await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
-    return file;
-};
+/**
+ * A picture of the device's page: its file, or the library's words that say why there is none. IT ASKS THE LIBRARY'S
+ * MARKS FIRST (signin-lib.mjs `pictureOf`): no picture is taken of a window a key may be on, which the step that
+ * makes a person can leave marked where it fails (step 7).
+ */
+const snap = (p, name) =>
+    pictureOf(p, async () => {
+        const file = `${shots}/${String(++shotNo).padStart(2, "0")}-${p.label}-${name}.png`;
+        await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
+        return file;
+    });
 const step = async (id, label, p, fn) => {
     try {
         const out = await fn(p?.page);
@@ -382,12 +388,13 @@ await step("6", `the owner key's transaction from the sign-in pages (${O}: "Chan
     return `txSequence ${before} -> ${chain}; the head's time was ${at}`;
 });
 
-// THE SIGN-UP WITH A PASSKEY. The account is created by the node's sign-up
-// service, which signs for it (XSignup/XKeys: another owner's signer). This
-// step says what a visitor meets: an account, or the words on the page.
+// A NEW PERSON OF THE WALK, WITH A PASSKEY. The chain's operator makes the
+// account with a key file, and the visitor takes it in on the sign-in page
+// and changes it to their passkey (signin-lib.mjs `signUp`). This step says
+// what a visitor meets: an account, or the words on the page.
 // SIGNUP=0 leaves it out.
 if (process.env.SIGNUP !== "0")
-    await step("7", "a visitor signs up with a passkey (the sign-up service creates the account)", null, async () => {
+    await step("7", "a visitor becomes a person of the walk with a passkey (the chain's operator makes the account; the visitor takes it in with its key file and changes it to the passkey)", null, async () => {
         const { signUp } = await import("./signin-lib.mjs");
         const d = await device("D");
         const name = readableName("rn1");

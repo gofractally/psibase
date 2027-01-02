@@ -17,7 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { S, SIGN_IN, T, VAULT_OWN, accounts, app, carryOn, check, done, notice, person, port, prompts, readableName, record, root, sessionSub, snap, step, toFirstScreen, vaultKeys, vaultPlaceUnder } from "./signin-lib.mjs";
+import { S, SIGN_IN, T, VAULT_OWN, accounts, app, carryOn, check, done, noSecretOn, notice, person, port, prompts, readableName, record, root, secretOn, secretRead, sessionSub, snap, step, toFirstScreen, vaultKeys, vaultPlaceUnder } from "./signin-lib.mjs";
 
 const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
 const cli = findCli(port);
@@ -68,7 +68,25 @@ const K = process.argv[3] ?? readableName("ik1"); // held by a key file, importe
 accounts({ K });
 const key = heldByKeyFile(K);
 const other = crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" }).privateKey.export({ format: "pem", type: "pkcs8" });
+// THE KEYS THIS WALK TYPES ARE SAID TO THE LIBRARY'S GUARD as soon as they are there (signin-lib.mjs `secretRead`),
+// each text that is typed: the account's key in its base58 form and as its file's text, and the key that is nobody's.
+// AND THE WINDOW IS MARKED WHILE ONE IS IN THE FORM'S FIELD (`typesKey`): the library takes no picture of a marked
+// window and reads none of its text, where a step fails too.
+const wif = toWif(key.pair);
+for (const text of [wif, key.pem, other]) secretRead(text);
 const a = await person("A", true);
+/**
+ * A KEY IS TYPED INTO THE FORM'S FIELD AND THE FORM'S BUTTON PRESSED, in `p`'s window: the window is marked before
+ * the typing, and the mark comes off only once the field is read to be gone or empty (the page empties it at the
+ * press). A step that fails in between leaves the mark on.
+ */
+const typesKey = async (p, text) => {
+    secretOn(p);
+    await p.page.fill("#import-key", text);
+    await p.page.click("#import-go");
+    await p.page.waitForFunction(() => !document.getElementById("import-key")?.value, null, { timeout: T });
+    noSecretOn(p);
+};
 const importUrl = `${SIGN_IN}?step=account&intent=import&app=${app}&path=/`;
 const acctNotice = async (page) => {
     await page.waitForSelector("#acct-notice:not([hidden])", { timeout: T });
@@ -106,8 +124,7 @@ await step(a, `${K} is an account and this device has no passkey for it: the vau
 
 await step(a, "a key that is not the account's is refused, and nothing is kept", async (page) => {
     await page.fill("#import-for", K);
-    await page.fill("#import-key", other);
-    await page.click("#import-go");
+    await typesKey(a, other);
     const said = await acctNotice(page);
     const kept = await everywhere(a);
     check(kept.length === 0, `a place of the vault's keeps a key: ${JSON.stringify(kept)}`);
@@ -119,10 +136,10 @@ await step(a, `the account's key, pasted as text, signs the browser in as ${K}: 
     await page.goto(importUrl);
     await page.waitForSelector("#import-key", { timeout: T });
     await page.fill("#import-for", K);
-    // (The picture of the form is taken BEFORE the key is typed: none is taken with a key in the field.)
+    // (The walk's picture of the form is taken BEFORE the key is typed. From the typing until the field is read to be
+    // gone or empty the window is marked, `typesKey`: the library takes no picture of it then, of a failed step either.)
     await snap(a, "import");
-    await page.fill("#import-key", toWif(key.pair));
-    await page.click("#import-go");
+    await typesKey(a, wif);
     await carryOn(a, K);
     check((await sessionSub(a)) === K, `the app's session is ${await sessionSub(a)}`);
     const r = await record(a, K);
@@ -144,8 +161,7 @@ await step(a, `change it to your passkey: the key file signs once more, as owner
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     await page.click("text=Change it to your passkey");
     await page.waitForSelector("#import-key", { timeout: T });
-    await page.fill("#import-key", key.pem);
-    await page.click("#import-go");
+    await typesKey(a, key.pem);
     await carryOn(a, K);
     const r = await record(a, K);
     check(String(r.active.seq) === "1", `the signing key was not replaced: ${JSON.stringify(r)}`);
