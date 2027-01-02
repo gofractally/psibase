@@ -1230,10 +1230,10 @@ fn auth_any_asks_for_the_base_only() {
 
 /// A part that asks for the interface of a service outside the base is
 /// refused in words, before any compiler is run. http-server's service
-/// asks for Sites' itself. And a part that asks for the header of what
-/// x-signup asks of an invite service:
-/// that one is of the base and asks for Tokens', which is not, so the
-/// refusal names the line in psibase's own header. (Transact's service
+/// asks for Sites' itself. And a part that asks for an interface of the
+/// base that asks for one outside it: the refusal names the line in
+/// psibase's own header. No interface of the tree's base asks so, so the
+/// base of that case is a folder of this test's own. (Transact's service
 /// was the real part that asked so, until it took the billing interface
 /// in its place. It asks for the base only now, and the last lines here
 /// hold it to that.)
@@ -1269,21 +1269,45 @@ fn a_part_that_asks_for_a_service_outside_the_base() {
                 "account = \"through\"\nname = \"through-cpp\"\n\
                  [service]\nsource = \"src/part.cpp\"\n",
             ),
+            ("src/part.cpp", "#include <services/near/Near.hpp>\n"),
+        ],
+    );
+    let base = Project::new(
+        "asks-through-base",
+        &[(
+            "interfaces/services/near/Near.hpp",
+            "#pragma once\n#include <services/far/Far.hpp>\n",
+        )],
+    );
+    let mut small = kit.clone();
+    small.services = vec!["interfaces".to_string()];
+    assert_eq!(
+        asks_for_the_base_only(&project.0, &project.read(), &small, &base.0).unwrap_err(),
+        not_of_the_base(
+            "service",
+            "services/far/Far.hpp",
+            "psibase's interfaces/services/near/Near.hpp",
+            2
+        )
+    );
+
+    let project = Project::new(
+        "asks-invite",
+        &[
+            (
+                "app.toml",
+                "account = \"asksinvite\"\nname = \"asks-invite-cpp\"\n\
+                 [service]\nsource = \"src/part.cpp\"\n",
+            ),
             (
                 "src/part.cpp",
                 "#include <services/local/XSignupAsksInvite.hpp>\n",
             ),
         ],
     );
-    let through = "packages/local/XSignup/include/services/local/XSignupAsksInvite.hpp";
     assert_eq!(
-        asks_for_the_base_only(&project.0, &project.read(), &kit, &psibase).unwrap_err(),
-        not_of_the_base(
-            "service",
-            "services/user/Tokens.hpp",
-            &format!("psibase's {through}"),
-            line_of(through, "#include <services/user/Tokens.hpp>")
-        )
+        asks_for_the_base_only(&project.0, &project.read(), &kit, &psibase),
+        Ok(())
     );
 
     // Transact's own service, as it is in the tree, asks for the base

@@ -1,12 +1,13 @@
 #!/usr/bin/python
 
-# x-signup's own pages and the provider's round trip on a running node
-# (gofractally/psibase#2390, #2532): the service's pages, /begin, the way
-# back from a provider that has pages of its own, the page that asks for the
-# invite, and /invite as far as a chain that names no billing service takes
-# it. The service's own test (packages/local/XSignup/test) covers the rules,
-# on a chain that names none either; this covers what only a node has:
-# requests to a provider outside, timers, and a request that is held open.
+# x-signup's own page and the provider's round trip on a running node
+# (gofractally/psibase#2390, #2532): the service's page, a host that is
+# closed and says why, its settings, /begin, the way back from a provider
+# that has pages of its own, and the hand-off at /ready. The chain is booted
+# from the base and has no invite service of its own: the service's own test
+# (packages/local/XSignup/test) covers the rules and /invite, with a
+# stand-in for one; this covers what only a node has: requests to a provider
+# outside, timers, and a request that is held open.
 
 import testutil
 import unittest
@@ -19,6 +20,10 @@ from predicates import new_block
 from psinode import PrivateKey
 
 INVITER = 'signupsvc'
+HOLDS_CODE_ON_EVERY_CHAIN = 'accounts'
+HOST = {'invite_service': HOLDS_CODE_ON_EVERY_CHAIN, 'campaign': 'campaign1', 'max_per_identity': 3,
+        'identity_window_seconds': 3600, 'max_in_all': 100, 'all_window_seconds': 3600}
+NO_SERVICE = 'Sign-up by invitation is closed: this host has no invite service set.'
 # (`img-src data:`: the pages' own empty icon; XSignup.cpp, `pagePolicy`.)
 POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
           "form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
@@ -110,13 +115,13 @@ def guest_session(node):
 class TestSignup(unittest.TestCase):
     @testutil.psinode_test
     def test_own_pages(self, cluster):
-        """The service's pages, /begin, the provider's round trip, the page that asks for the invite, and /invite"""
+        """The service's page, a closed host that says why, the settings, /begin, the provider's round trip and the hand-off"""
         a = cluster.complete(*testutil.generate_names(1))[0]
         own = {'Origin': 'https://x-signup.%s' % a.hostname}
         vault = {'Origin': 'https://vault.%s' % a.hostname}
         browser = Browser()
         def pages():
-            for path in ['/', '/ready', '/?app=homepage&path=%2F', '/ready?ticket=abc']:
+            for path in ['/', '/?app=homepage&path=%2F']:
                 with a.get(path, 'x-signup') as reply:
                     self.assertEqual(reply.status_code, 200, path)
                     self.assertTrue(reply.headers['Content-Type'].startswith('text/html'), reply.headers['Content-Type'])
@@ -124,22 +129,26 @@ class TestSignup(unittest.TestCase):
                     self.assertEqual(reply.headers['Referrer-Policy'], 'no-referrer')
                     self.assertEqual(reply.headers['Cache-Control'], 'no-cache')
                     self.assertIn('/signup.css', reply.text)
-                    self.assertIn('/ready.js' if path.startswith('/ready') else '/how.js', reply.text)
-            for (path, kind) in [('/how.js', 'text/javascript'), ('/ready.js', 'text/javascript'),
-                                 ('/common.js', 'text/javascript'), ('/signup.css', 'text/css')]:
+                    self.assertIn('/how.js', reply.text)
+            for (path, kind) in [('/how.js', 'text/javascript'), ('/common.js', 'text/javascript'), ('/signup.css', 'text/css')]:
                 with a.get(path, 'x-signup') as reply:
                     self.assertEqual(reply.status_code, 200, path)
                     self.assertTrue(reply.headers['Content-Type'].startswith(kind), reply.headers['Content-Type'])
                     self.assertEqual(reply.headers['Referrer-Policy'], 'no-referrer')
                     self.assertGreater(len(reply.content), 100)
+            for path in ['/ready', '/ready?ticket=abc', '/ready?ticket=' + 'A' * 43]:
+                with a.get(path, 'x-signup', allow_redirects=False) as reply:
+                    self.assertEqual((reply.status_code, reply.headers['Location']), (303, '/'), path)
+            with a.get('/ready.js', 'x-signup') as reply:
+                self.assertEqual(reply.status_code, 404)
         def begin(provider, headers=own):
             return a.post('/begin', 'x-signup', json={'provider': provider}, headers=headers)
         def info(ticket, headers=own, browser=browser):
             return a.post('/ticket/info', 'x-signup', json={'ticket': ticket}, headers=browser.shows(ticket, headers))
-        def invite(ticket, headers=own, browser=browser):
-            """Asks for the ticket's invite, with the fingerprint of a new key and text of a sealed key's shape"""
-            body = {'ticket': ticket, 'fingerprint': sha256(PrivateKey().spki_der()).hexdigest(), 'sealed': 'A' * 180}
-            return a.post('/invite', 'x-signup', json=body, headers=browser.shows(ticket, headers), timeout=60)
+        def configure(**more):
+            with a.put('/config', 'x-signup', json=dict({'open': True, 'inviter': INVITER, 'dev_provider': True,
+                                                         'providers': [provider.config()]}, **more)) as reply:
+                reply.raise_for_status()
         def ready_page(ticket, cookie=None):
             headers = {} if cookie is None else {'Cookie': cookie}
             return a.get('/ready?ticket=' + ticket, 'x-signup', headers=headers, allow_redirects=False)
@@ -162,8 +171,7 @@ class TestSignup(unittest.TestCase):
             self.assertEqual(reply.status_code, 403, reply.text)
             self.assertIn("isn't inviting new accounts", reply.json()['error'])
         provider = StandInProvider()
-        with a.put('/config', 'x-signup', json={'open': True, 'inviter': INVITER, 'dev_provider': True, 'providers': [provider.config()]}) as reply:
-            reply.raise_for_status()
+        configure()
         # THE PROVIDER'S CLIENT SECRET IS IN THE NODE'S VAULT, under the service's
         # name for the provider, and in no configuration. Until it is set the
         # provider is not offered. (A test node's vault asks for no passkey touch;
@@ -182,17 +190,19 @@ class TestSignup(unittest.TestCase):
         with a.get('/config', 'x-signup') as reply:
             self.assertNotIn(PROVIDER_SECRET, reply.text)
             self.assertNotIn('client_secret', reply.text)
-        # What is left out has its default. The gift's is nothing: this chain names no billing
-        # service, so there is no token a gift could be of.
+        # What is left out has its default: of a host that signs invitations, nothing.
         with a.get('/config', 'x-signup') as reply:
             config = reply.json()
-            self.assertEqual((config['inviter'], config['gift'], config['max_per_day']), (INVITER, '0', 100))
-            self.assertIsNone(config.get('fuel'))
-            self.assertIsNone(config.get('max_total'))
+            self.assertEqual(config['inviter'], INVITER)
+            for name in HOST:
+                self.assertIsNone(config.get(name), name)
+        with a.put('/config', 'x-signup', json=dict({'inviter': INVITER}, **dict(HOST, max_in_all=0))) as reply:
+            self.assertEqual(reply.status_code, 400, reply.text)
+            self.assertIn('`max_in_all` is 1 or more.', reply.text)
         with a.get('/inviter', 'x-signup') as reply:
             reply.raise_for_status()
             inviter = reply.json()
-            self.assertEqual((inviter['account'], inviter['ready'], inviter['made_total']), (INVITER, False, 0))
+            self.assertEqual((inviter['account'], inviter['ready']), (INVITER, False))
             self.assertIn('BEGIN PUBLIC KEY', inviter['key'])
         pages()
         # What made accounts here is gone. (Asked on a chain: a path that is none of the service's
@@ -200,13 +210,26 @@ class TestSignup(unittest.TestCase):
         for path in ['/name', '/name.js']:
             with a.get(path, 'x-signup') as reply:
                 self.assertEqual(reply.status_code, 404, path)
-        # What the first page reads. This chain names no billing service: there is nothing an invite
-        # could give, and the node says it is not inviting.
+        # What the first page reads. The host names no invite service: it is closed, and says why,
+        # to the page, to whoever begins, and to its administrator.
         with a.get('/status', 'x-signup') as reply:
             status = reply.json()
-            self.assertFalse(status['open'])
+            self.assertEqual((status['open'], status['why'], status['invite_service']), (False, NO_SERVICE, None))
             self.assertEqual(status['inviter'], INVITER)
             self.assertIn({'name': 'standin', 'label': 'Stand-in'}, status['providers'])
+        with begin('dev') as reply:
+            self.assertEqual((reply.status_code, reply.json()['error']), (503, NO_SERVICE))
+            self.assertEqual(cookies_of(reply), [])
+        with a.get('/issuer', 'x-signup') as reply:
+            issuer = reply.json()
+            self.assertEqual((issuer['ready'], issuer['why'], issuer['invite_service'], issuer['campaign']), (False, NO_SERVICE, None, None))
+            self.assertTrue(len(issuer['key']) == 130 and issuer['key'].startswith('04'))
+        configure(**HOST)
+        with a.get('/status', 'x-signup') as reply:
+            status = reply.json()
+            self.assertEqual((status['open'], status['why'], status['invite_service']), (True, '', HOST['invite_service']))
+        with a.get('/issuer', 'x-signup') as reply:
+            self.assertEqual((reply.json()['ready'], reply.json()['why']), (True, ''))
 
         # The development provider: begun, verified at once
         with begin('dev') as reply:
@@ -220,19 +243,12 @@ class TestSignup(unittest.TestCase):
         with info(ticket) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
             self.assertEqual(reply.json(), {'state': 'verified', 'handle': 'developer', 'provider': 'Development sign-in (no identity check)'})
-        # No invite on a chain that has nothing to give: said in words, at once
-        with invite(ticket) as reply:
-            self.assertEqual(reply.status_code, 503, reply.text)
-            self.assertEqual(reply.json()['code'], 'closed')
-            self.assertIn("isn't inviting new accounts", reply.json()['error'])
 
         # Only this host's own pages ask; and only for a way this node offers
         for headers in [{}, vault, {'Origin': 'https://supervisor.%s' % a.hostname}, {'Origin': 'https://invite.%s' % a.hostname}]:
             with begin('dev', headers=headers) as reply:
                 self.assertEqual(reply.status_code, 403)
             with info(ticket, headers=headers) as reply:
-                self.assertEqual(reply.status_code, 403)
-            with invite(ticket, headers=headers) as reply:
                 self.assertEqual(reply.status_code, 403)
         with begin('nobody') as reply:
             self.assertEqual(reply.status_code, 404)
@@ -279,7 +295,7 @@ class TestSignup(unittest.TestCase):
         self.assertEqual(provider.asked[-1]['client_secret'], [PROVIDER_SECRET])
         # The ticket is in the address; what makes it count is not. A browser that is handed the
         # address (with no cookie, or with the cookie of a sign-up of its own) is sent to the
-        # first page, is told nothing, and is given no invite.
+        # first page, is told nothing, and is handed off nowhere.
         held = browser.held[ticket]
         self.assertNotIn(held.split('=')[1], location)
         with begin('dev') as reply:
@@ -297,32 +313,37 @@ class TestSignup(unittest.TestCase):
                 self.assertEqual(reply.json()['code'], 'other-browser')
                 self.assertNotIn('octo-visitor7', reply.text)
                 self.assertEqual(cookies_of(reply), [])
-            with invite(ticket, headers=dict(own, **headers), browser=stranger) as reply:
-                self.assertEqual(reply.status_code, 403, cookie)
-                self.assertEqual(reply.json()['code'], 'other-browser')
-                self.assertEqual(cookies_of(reply), [])
-        # In the browser that began it is the page, and the cookie is set again as it was
-        with ready_page(ticket, held) as reply:
-            self.assertEqual(reply.status_code, 200, reply.text)
-            self.assertIn('/ready.js', reply.text)
-            self.assertNotIn(held.split('=')[1], reply.text)
-            (again,) = cookies_of(reply)
-            self.assertRegex(again, TICKET_COOKIE)
-            self.assertEqual(again.split(';')[0], held)
         with info(ticket) as reply:
             self.assertEqual(reply.json(), {'state': 'verified', 'handle': 'octo-visitor7', 'provider': 'Stand-in'})
-        # The same person again, while no invite of theirs was used: verified again, as themselves
+        # In the browser that began, on a host that is closed: back to the first page, and nothing is made
+        configure()
+        with ready_page(ticket, held) as reply:
+            self.assertEqual((reply.status_code, reply.headers['Location']), (303, back + 'closed'))
+        with info(ticket) as reply:
+            self.assertEqual(reply.json()['state'], 'verified')
+        # SAFETY: THE HAND-OFF VALUE IS NOT PRINTED: the address that holds it is checked as a yes or no.
+        configure(**HOST)
+        with ready_page(ticket, held) as reply:
+            self.assertEqual(reply.status_code, 303)
+            self.assertTrue(re.match(r'^https?://home\.[^/@#?]+/@%s/i/new#host=[A-Za-z0-9_-]{43}$' % HOST['invite_service'],
+                                     reply.headers['Location']) is not None)
+            self.assertEqual(reply.headers['Referrer-Policy'], 'no-referrer')
+        with ready_page(ticket, held) as reply:
+            self.assertEqual((reply.status_code, reply.headers['Location']), (303, back + 'used'))
+        with info(ticket) as reply:
+            self.assertEqual(reply.json()['state'], 'used')
+        # The same person again: verified again, as themselves
         (ticket, location) = round_trip('visitor7')
         self.assertEqual(location, '/ready?ticket=' + ticket)
         with a.get('/oauth/callback?code=abc&state=' + 'a' * 64, 'x-signup', allow_redirects=False) as reply:
             self.assertEqual(reply.status_code, 303)
             self.assertEqual(reply.headers['Location'], '/?provider_error=unknown')
-        # A ticket whose provider step did not complete is given no invite
+        # A ticket whose provider step did not complete is handed off nowhere
         (ticket, location) = round_trip(None)
         # The visitor said no; the provider said no
         self.assertEqual(location, back + 'cancelled')
-        with invite(ticket) as reply:
-            self.assertEqual((reply.status_code, reply.json()['code']), (403, 'not-verified'))
+        with ready_page(ticket, browser.held[ticket]) as reply:
+            self.assertEqual((reply.status_code, reply.headers['Location']), (303, back + 'unknown'))
         # The provider answered, and refused (its token address said 400): that is not a time-out,
         # and it is said at once
         begun = time.monotonic()
@@ -579,49 +600,6 @@ class TestSignup(unittest.TestCase):
         taken = [(headers, who) for headers in unnamed
                  for who in [named({**cookie, **headers})] if who != '']
         self.assertEqual(taken, [])
-
-    @testutil.psinode_test
-    def test_arrival_goes_by_the_signups_own_cookie(self, cluster):
-        # /arrival tells the invite's page where its visitor was going. That
-        # page is on another host (invite.<network>) and asks by a GET
-        # across origins with credentials: it names its Origin, and what
-        # says whose sign-up it is is this service's own cookie for the
-        # sign-up's ticket, not a session. So the rule that a session cookie
-        # with a request naming another origin is nobody
-        # (gofractally/psibase#3386) is not on this road: the road is
-        # answered before any session is read.
-        #
-        # Held here, on a node: the invite's page is answered, with its
-        # origin named as the one that may read the answer with credentials,
-        # as a browser sends the request (its labels) and whatever other
-        # cookie of this host goes with it (a guest's session); a page of
-        # any other host is refused. That the answer carries the
-        # destination for the sign-up's own cookie needs an invite, which
-        # needs a chain that bills: the service's own test holds that
-        # (packages/local/XSignup/test, "where the visitor was going is
-        # carried from the first request to the arrival").
-        #
-        # Fails if the invite's page is refused or is not named as the
-        # reader, with or without a session's cookie beside its request.
-        a = cluster.complete(*testutil.generate_names(1))[0]
-        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
-        with a.put('/config', 'x-signup', json={'open': True, 'inviter': INVITER, 'dev_provider': True}) as reply:
-            reply.raise_for_status()
-        token, _ = guest_session(a)
-        invite_page = 'https://invite.%s' % a.hostname
-        as_a_browser = {'Origin': invite_page, 'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Mode': 'cors',
-                        'Sec-Fetch-Dest': 'empty', 'Referer': invite_page + '/'}
-        for more in [{}, {'Cookie': '__Host-SESSION=' + token}]:
-            with a.get('/arrival?invite=1', 'x-signup', headers=dict(as_a_browser, **more)) as reply:
-                self.assertEqual(reply.status_code, 200, (more, reply.text))
-                self.assertEqual(reply.headers.get('Access-Control-Allow-Origin'), invite_page, more)
-                self.assertEqual(reply.headers.get('Access-Control-Allow-Credentials'), 'true', more)
-                # (no invite 1 was made here: there is no destination to tell)
-                self.assertIsNone(reply.json().get('next'), more)
-        for origin in ['https://tokens.%s' % a.hostname, 'https://x-signup.%s' % a.hostname, 'null']:
-            with a.get('/arrival?invite=1', 'x-signup', headers={'Origin': origin, 'Cookie': '__Host-SESSION=' + token}) as reply:
-                self.assertEqual(reply.status_code, 403, origin)
-                self.assertNotIn('Access-Control-Allow-Origin', reply.headers, origin)
 
 if __name__ == '__main__':
     testutil.main()

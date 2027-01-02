@@ -14,75 +14,45 @@
 # this file when its code leaves the tree, or when a test here covers it again.
 
 path:  packages/local/XSignup/include/services/local/XSignupAsksInvite.hpp
-what:  That what x-signup asks of an invite service is what such a service answers: three
-       calls (getGiftCost, getGift, getInvite), two constants (kindDeposit, favorMax) and
-       four types (InvPayload, InviteRecord, GiftRecord, GiftState), written there member
-       for member as the invite service's own header had them. Nothing in this tree
-       compares the two sides, and no test here makes the calls: on a chain with no invite
-       service x-signup does not make them.
-why:   The invite service's headers left with its package, Invite. Owed where the invite
-       service lives: a test that fails when either side changes a member, an order or a
-       number. One is written: the last case of packages/local/XSignup/test/XSignup-test.cpp
-       as commit eb98195473 has it, which needs the invite service's headers and package.
-
-path:  packages/local/XSignup/include/services/local/XSignupAsksInvite.hpp
 what:  That the one call a host that signs invitations makes (hostStatement) and the record
        that answers it (HostStatement) are what an invite service declares: the arguments
-       and their order, the two members, and the width PSSZ gives a byte list. They are
-       written there by hand. The cases of packages/local/XSignup/test/XSignup-test.cpp
-       hold x-signup to a stand-in (test/InviteStub) written from the same header, so
-       nothing in this tree fails when an invite service and this header part ways.
+       and their order, the three members (refused, statement, digest) with their types and
+       order, and the width PSSZ gives a byte list. They are written there by hand. The
+       cases of packages/local/XSignup/test/XSignup-test.cpp hold x-signup to a stand-in
+       (test/InviteStub) written from the same header, so nothing in this tree fails when
+       an invite service and this header part ways.
 why:   The invite service is not of this tree, and was never here in this form. Owed where
        it lives: a test that fails when either side changes an argument, a member, an order
        or a width, and one that redeems an invitation x-signup signed.
 
 path:  packages/local/XSignup/include/services/local/XSignupAsksBilling.hpp
-what:  That what x-signup asks of the service that bills is what such a service answers: four
-       calls (get_billing_token, is_billing_enabled, std_buffer_cost, get_resources) and one
-       record (Fuel), written there member for member as the billing service's own header
-       had them. Nothing in this tree compares the two sides, and no test here makes the
-       calls: they are made only on the road of an invite, on a network where a service
-       bills, and this tree has neither.
+what:  That what x-signup asks of the service that bills is what such a service answers: two
+       calls (get_billing_token, is_billing_enabled), written there as the billing
+       service's own header had them. Nothing in this tree compares the two sides, and no
+       test here makes the calls: they are made only where the inviting account accepts
+       the network's token (`POST /inviter/accept`), on a network where a service bills,
+       and this tree has none.
 why:   The billing service is not of the base: its package, VirtualServer, is not read for
        this header. Owed where the billing service lives: a test that fails when either
        side changes a member, an order or a name.
 
 path:  packages/local/XSignup/src/XSignup.cpp
-what:  Sign-up through a provider, from the ticket as far as the account: the invite the
-       node makes for a ticket and the account made with it; the operator's limits, in
-       words a page can show; what an invite gives; an invite nobody used giving back what
-       it held, and a used one deleted; the inviting account's key being the vault's, and a
-       locked vault closing sign-up in words; a ticket counting only in the browser it was
-       issued to; where the visitor was going, carried from the first request to the
-       arrival, and a destination's fragment cut off; what the operator is told the
-       inviting account holds, and how many invites that funds; sign-up not being open,
-       and saying why, while the inviting account cannot pay for an invite; and, where
-       nobody bills, the node inviting with no fuel, no gift and no token, an unused
-       invite taken back and a used one deleted with nothing paid, and a gift or a fuel
-       above nothing refused when it is set.
-why:   Thirteen cases of packages/local/XSignup/test/XSignup-test.cpp as commit
-       eb98195473 has it boot the package InviteService, which is not of this tree
-       (there the chain makes its own token: no Genesis). The twelve cases that stay
-       run on a chain with no invite service, where a request for an invite is answered
-       "not inviting", or "no invites to give" where the node's inviting account is
-       there with its key. Owed where the invite service lives.
+what:  The inviting account accepting the network's token (`POST /inviter/accept`): the
+       token read from the service that bills, and the two actions signed as the account
+       with its key in the node's vault and handed to the node.
+why:   It needs a service that bills and the network's token, and neither is of the base:
+       the cases of packages/local/XSignup/test/XSignup-test.cpp run on a chain where
+       nobody bills, and none asks it. Owed where the billing service lives.
 
 path:  packages/local/XSignup/src/XSignup.cpp
 what:  The recovery partner's tie: the inviting account acting as recovery partner for a
        user who signs in again; and a recovery grant being kept where the node's newest
        block is too old to sign on.
 why:   Two cases of packages/local/XSignup/test/XSignup-test.cpp as commit eb98195473 has
-       it, which rest on an invite having made the account (InviteService, as above).
-       Owed where the invite service lives.
-
-path:  packages/local/XSignup/src/XSignup.cpp
-what:  That terms are given on a network with an invite service and no favor service
-       (`termsNow` asks for code on the billing, invite and token services and no longer
-       on the account `favor`).
-why:   Never tested here: terms are given only after a call to the invite service
-       (getGiftCost), and the twelve cases of packages/local/XSignup/test/XSignup-test.cpp
-       run on a chain that has none (Invite left). Owed where the invite service lives: a
-       case that boots it without a favor service and reads the terms.
+       it, which booted the package InviteService (not of this tree) for an invite that
+       made the account a provider identity's record names. No sign-up made by a signed
+       invitation records an account for its identity, so nothing in this tree makes such
+       a record. Owed where one is made.
 
 path:  rust/node/psinode/src/delta_join.rs
        rust/node/psinode-native/src/state_delta_set.rs
@@ -162,5 +132,4 @@ what:  That the amounts the page counts new people with, and the limits it sets 
        half more it keeps; the most an invite gives; the token's unit, the most issued and
        the treasury's half.
 why:   packages/local/XAdmin/ui/test/signup-count.test.mjs read the sources of the packages
-       Invite and Genesis, which left. Owed where those services live. (The most an invite
-       gives now also stands in this tree, in XSignupAsksInvite.hpp.)
+       Invite and Genesis, which left. Owed where those services live.
