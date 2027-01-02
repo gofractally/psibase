@@ -1,24 +1,12 @@
 // x-signup, as much of it as the base system can test: the encrypted
 // account lists, the service's own pages, a sign-up's first steps (its
 // ticket, the provider's round trip, the bound on tickets), the providers'
-// secrets and the configuration; and a host that signs invitations: its
-// settings, what closes it, the hand-off and the invitation it signs. The
-// chain these cases run on has no invite service and no billing service:
-// where a case needs an invite service it installs a stand-in
-// (InviteStub) at the account a network keeps one at.
+// secrets and the configuration. The chain these cases run on has no invite
+// service and no billing service.
 //
-// NOT TESTED HERE ANY MORE: two roads that need a network's token and its
-// invite service, which the base system does not have.
-//   - Sign-up through a provider as far as the account: the invite the
-//     node makes for a ticket, the operator's limits, what an invite
-//     gives, an unused invite taken back, the inviting account's key, the
-//     browser a ticket counts in, where the visitor was going, and what
-//     the inviting account holds.
-//   - The recovery partner's tie: the inviting account acting for a user
-//     who signs in again, which rests on an invite having made the
-//     account.
-// The ten cases that held them left this file. They are tested where the
-// invite service lives; tools/basesdk/untested-in-the-base.txt lists them.
+// NOT TESTED HERE: the recovery partner's tie, the inviting account acting
+// for a user who signs in again, which rests on an account that a provider
+// identity's record names. tools/basesdk/untested-in-the-base.txt lists it.
 #include <services/local/XSignup.hpp>
 
 #include <algorithm>
@@ -35,7 +23,6 @@
 #include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
 #include <services/local/XAdmin.hpp>
-#include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
@@ -43,34 +30,19 @@
 #include <services/system/SetCode.hpp>
 #include <services/system/Spki.hpp>
 #include <services/system/VerifyR1.hpp>
-#include <services/user/Tokens.hpp>
 #include "Guest.hpp"
 #include "InviteStub.hpp"
 
 using namespace psibase;
 using namespace LocalService;
 using namespace SystemService;
-using AuthSig::AccountState;
-using AuthSig::KeySpec;
-using AuthSig::PrivateKeyInfo;
 using AuthSig::SubjectPublicKeyInfo;
 using TestGuest::Guest;
-using UserService::Quantity;
-using UserService::Tokens;
-using UserService::TokensAddress;
 
 namespace
 {
    // The account that invites
    const auto inviter = AccountNumber{"signupsvc"};
-
-   struct Key
-   {
-      PrivateKeyInfo       priv = PrivateKeyInfo::create();
-      SubjectPublicKeyInfo pub  = getSubjectPublicKeyInfo(priv);
-      KeyPair              pair() const { return {pub, priv}; }
-      std::vector<char>    bytes() const { return {pub.data.begin(), pub.data.end()}; }
-   };
 
    struct StartRequest
    {
@@ -107,20 +79,14 @@ namespace
       std::optional<RecoveryInfo> recovery;
       AccountNumber               inviter;
       std::string                 host;
-      std::string                 gift;
-      std::string                 fuel;
-      std::string                 unit;
-      PSIO_REFLECT(Status, open, providers, guest, recovery, inviter, host, gift, fuel, unit)
+      PSIO_REFLECT(Status, open, providers, guest, recovery, inviter, host)
    };
    struct InviterInfo
    {
       AccountNumber account;
       std::string   key;
       bool          ready;
-      std::uint32_t made_today;
-      std::uint64_t made_total;
-      std::uint32_t unfinished;
-      PSIO_REFLECT(InviterInfo, account, key, ready, made_today, made_total, unfinished)
+      PSIO_REFLECT(InviterInfo, account, key, ready)
    };
    struct ListReply
    {
@@ -207,10 +173,8 @@ namespace
       return psio::from_ijson<ErrorBody>(textOf(reply)).error;
    }
 
-   // A node that invites, on the chain every test shares: nothing bills
-   // there and no invite service is installed, so no invite can be made.
-   // What is asked before an invite is the same as on a network that has
-   // both.
+   // A node on the chain every test shares: nothing bills there and no
+   // invite service is installed.
    struct Fixture
    {
       std::unique_ptr<DefaultTestChain> chain;
@@ -686,10 +650,7 @@ TEST_CASE("x-signup: the service's own pages")
        "form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 
    using Pairs = std::vector<std::pair<std::string, std::string>>;
-   for (const auto& [path, script] : Pairs{{"/", "/how.js"},
-                                           {"/ready", "/ready.js"},
-                                           {"/?app=homepage&path=%2F", "/how.js"},
-                                           {"/ready?ticket=abc", "/ready.js"}})
+   for (const std::string path : {"/", "/?app=homepage&path=%2F"})
    {
       INFO(path);
       auto reply = get(path);
@@ -700,11 +661,10 @@ TEST_CASE("x-signup: the service's own pages")
       CHECK(headerOf(reply, "cache-control") == "no-cache");
       auto text = textOf(reply);
       CHECK(text.starts_with("<!doctype html>"));
-      CHECK(text.find("src=\"" + script + "\"") != std::string::npos);
+      CHECK(text.find("src=\"/how.js\"") != std::string::npos);
       CHECK(text.find("href=\"/signup.css\"") != std::string::npos);
    }
    for (const auto& [path, type] : Pairs{{"/how.js", "text/javascript"},
-                                         {"/ready.js", "text/javascript"},
                                          {"/common.js", "text/javascript"},
                                          {"/signup.css", "text/css"}})
    {
@@ -716,17 +676,20 @@ TEST_CASE("x-signup: the service's own pages")
       CHECK(headerOf(reply, "cache-control") == "no-cache");
       CHECK(reply.body.size() > 100);
    }
-   // The scripts ask what the service answers.
+   CHECK(textOf(get("/how.js")).find("\"/begin\"") != std::string::npos);
+   for (const auto& path : {std::string{"/ready"}, std::string{"/ready?ticket=abc"},
+                            "/ready?ticket=" + std::string(43, 'A')})
    {
-      CHECK(textOf(get("/how.js")).find("\"/begin\"") != std::string::npos);
-      auto text = textOf(get("/ready.js"));
-      CHECK(text.find("\"/ticket/info\"") != std::string::npos);
-      CHECK(text.find("\"/invite\"") != std::string::npos);
-      // The page that asks for the invite sends the key's fingerprint and
-      // the sealed key, and never the link's secret.
-      CHECK(text.find("{ ticket, fingerprint: key.fingerprint, sealed: key.sealed }") !=
-            std::string::npos);
+      INFO(path);
+      auto reply = get(path);
+      CHECK(reply.status == HttpStatus::seeOther);
+      CHECK(headerOf(reply, "location") == "/");
+      CHECK(reply.body.empty());
    }
+   CHECK(f.t.http(XSignup::service).post<HttpReply>("/ready", RawJson{"{}"}).status ==
+         HttpStatus::methodNotAllowed);
+   CHECK(get("/ready.js").status == HttpStatus::notFound);
+   CHECK(get("/arrival?invite=1").status == HttpStatus::notFound);
    CHECK(get("/other.js").status == HttpStatus::notFound);
    CHECK(get("/ready.html").status == HttpStatus::notFound);
    // What made accounts here is gone: the name page, and the routes that
@@ -782,7 +745,6 @@ TEST_CASE("x-signup: a sign-up begun on the service's own page")
    CHECK(f.info("abc").status == HttpStatus::notFound);
    CHECK(f.own("/ticket/info", "{}").status == HttpStatus::badRequest);
 
-   // A host whose operator named no invite service is not open.
    CHECK(!f.status().open);
 
    // A node that has stopped inviting begins none.
@@ -959,7 +921,6 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
    CHECK(info.handle.empty());
    CHECK(info.provider.empty());
 
-   // A ticket whose provider step is not complete is handed off nowhere.
    {
       auto client = f.t.http(XSignup::service);
       client.header("Cookie", f.cookieOf(begun.ticket));
@@ -1123,9 +1084,6 @@ TEST_CASE("x-signup: a configuration that is not one is refused with the name of
          Wrong{R"({"inviter":7})", {"`inviter`", "account"}},
          Wrong{R"({"open":"yes"})", {"`open`", "true or false"}},
          Wrong{R"({"dev_provider":1})", {"`dev_provider`", "true or false"}},
-         Wrong{R"({"gift":100})", {"`gift`", "amount as text"}},
-         Wrong{R"({"max_per_day":-1})", {"`max_per_day`", "whole number"}},
-         Wrong{R"({"max_per_day":"many"})", {"`max_per_day`", "whole number"}},
          Wrong{R"({"providers":{"name":"github"}})", {"`providers`", "list"}},
          Wrong{R"({"providers":[{"client_id":"x"}]})", {"`providers`", "`name`"}},
          Wrong{R"({"providers":[{"name":"github","client_id":5}]})", {"`providers`", "`client_id`"}},
@@ -1731,8 +1689,8 @@ namespace
    }
 }  // namespace
 
-TEST_CASE("x-signup: on a host that signs invitations the provider round ends in a hand-off to "
-          "the invite service's app")
+TEST_CASE("x-signup: on a host that signs invitations the provider round trip ends in a "
+          "hand-off to the invite service's app")
 {
    HostFixture f;
    auto        begun = f.begun("dev");
@@ -1796,8 +1754,9 @@ TEST_CASE("x-signup: on a host that signs invitations the provider round ends in
 
    {
       auto unknown = f.ready(std::string(43, 'A'));
-      CHECK(unknown.status == HttpStatus::ok);
-      CHECK(unknown.contentType == "text/html");
+      CHECK(unknown.status == HttpStatus::seeOther);
+      CHECK(headerOf(unknown, "location") == "/");
+      CHECK(f.handoffs().size() == 2);
    }
 }
 

@@ -1,4 +1,4 @@
-// What both pages share. The pages ask only this host.
+// What the first page uses (how.js). The page asks only this host.
 export const $ = (id) => document.getElementById(id);
 
 /** The network's host, with its port: this host without its first label. */
@@ -12,8 +12,6 @@ const APP = /^(?=.{1,24}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const appName = (value) => (typeof value === "string" && APP.test(value) && value !== "vault" && value !== "supervisor" ? value : undefined);
 /** A page within a host, or "/". */
 export const localPath = (value) => (typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") ? value : "/");
-
-export const TICKET = /^[A-Za-z0-9_-]{16,128}$/;
 
 const PLAIN = "Something went wrong. Try again.";
 
@@ -150,19 +148,3 @@ export const beginErrorWords = (status, said, network) =>
         403: closedWords(network),
         404: "That way of signing up is no longer offered here. Reload this page to see the ways that are.",
     })[[403, 404].includes(status) ? status : 0] ?? (typeof said === "string" && said ? said : "Something went wrong. Try again.");
-
-const INVITE_CODES = ["ticket-unknown", "ticket-expired", "other-browser", "not-verified", "has-account", "closed", "limit-day", "limit-total", "limit-identity", "not-confirmed"];
-
-/**
- * Why the invitation was not made. The service says it in words a page can
- * show (`{"error": words, "code"}`), and they are shown as they are for the
- * codes this page knows: a limit the operator set, an identity that has its
- * account, a network that did not confirm in time. Anything else: a plain line.
- */
-export const inviteErrorWords = (code, said, network) => {
-    if (code === "other-browser") return providerErrorWords("other-browser");
-    if (code === "ticket-unknown" || code === "ticket-expired") return "This sign-up ran out of time. Start again.";
-    if (typeof code === "string" && INVITE_CODES.includes(code) && typeof said === "string" && said) return said;
-    if (code === undefined && typeof said === "string" && /^Could not reach/.test(said)) return said;
-    return `${network} could not make your invitation. Try again.`;
-};
