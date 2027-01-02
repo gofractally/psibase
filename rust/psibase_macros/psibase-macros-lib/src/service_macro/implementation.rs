@@ -8,6 +8,7 @@ use proc_macro2::TokenStream;
 use proc_macro_error::abort;
 use quote::quote;
 use std::str::FromStr;
+use syn::ext::IdentExt;
 use syn::{parse_quote, FnArg, Item, ItemFn, ItemMod, Pat};
 
 fn crate_path(text: &str, what: &str, at: &ItemMod) -> syn::Path {
@@ -188,9 +189,7 @@ pub fn process_implementation(
                 );
             });
         }
-        let spelled = names
-            .iter()
-            .map(|name| name.to_string().trim_start_matches("r#").to_string());
+        let spelled = names.iter().map(|name| name.unraw().to_string());
         let in_another_order =
             format!("the parameters of `{name}` are not in the order its interface names them in");
         parameters_named_alike.push(quote! {
