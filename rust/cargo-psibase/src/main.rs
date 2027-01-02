@@ -1593,14 +1593,8 @@ async fn build_service(
         let lib = lib.to_owned();
         spawn_blocking(move || file_sha256(&lib)).await??
     };
-    let record = made_from_record(&lib_hash, stack);
-    if output_file.exists()
-        && schema_file.exists()
-        && ui_events_file.exists()
-        && query_file.exists()
-        && fs::read_to_string(&made_from).is_ok_and(|recorded| recorded == record)
-        && carries_an_interface(output_file)
-    {
+    let beside = [schema_file, ui_events_file, query_file];
+    if is_as_built(output_file, beside, &lib_hash, stack).unwrap_or(false) {
         return Ok(());
     }
     // (a run that stops below leaves no record: the service is made again)
@@ -1679,25 +1673,62 @@ async fn build_service(
             return Err(error);
         }
     };
-    let schema = interface.schema_json().map_err(Error::msg)?;
-    write_whole(schema_file, schema.as_bytes())?;
-    write_whole(
-        ui_events_file,
-        interface
-            .service
-            .ui_events_json()
-            .unwrap_or_default()
-            .as_bytes(),
-    )?;
-    write_whole(
-        query_file,
-        printed.query_text.as_deref().unwrap_or_default().as_bytes(),
-    )?;
+    for (file, text) in beside.iter().zip(beside_a_module(&interface, &printed)?) {
+        write_whole(file, text.as_bytes())?;
+    }
     fs::rename(&module_file, output_file)
         .with_context(|| format!("Failed to write {}", output_file.display()))?;
-    fs::write(&made_from, record)
+    fs::write(&made_from, made_from_record(&lib_hash, stack, &printed))
         .with_context(|| format!("Failed to write {}", made_from.display()))?;
     Ok(())
+}
+
+fn beside_a_module(
+    interface: &ModuleInterface,
+    printed: &GeneratedInterface,
+) -> Result<[String; 3], Error> {
+    Ok([
+        interface.schema_json().map_err(Error::msg)?,
+        interface.service.ui_events_json().unwrap_or_default(),
+        printed.query_text.clone().unwrap_or_default(),
+    ])
+}
+
+fn printed_in(module: &[u8], query_text: &str) -> Result<GeneratedInterface, Error> {
+    let part = |name| -> Result<Option<Vec<u8>>, Error> {
+        match ModuleInterface::section_of(module, name)? {
+            Some(contents) => Ok(Some(psio::wasm_section::unframed(contents)?.to_vec())),
+            None => Ok(None),
+        }
+    };
+    let [service, table, query] = ModuleInterface::SECTIONS;
+    Ok(GeneratedInterface {
+        service: part(service)?.ok_or(psibase::PsifError::NoSection(service))?,
+        table: part(table)?,
+        query: part(query)?,
+        query_text: (!query_text.is_empty()).then(|| query_text.to_string()),
+    })
+}
+
+fn is_as_built(
+    output_file: &Path,
+    beside: [&Path; 3],
+    lib_hash: &str,
+    stack: Option<u64>,
+) -> Result<bool, Error> {
+    let module = fs::read(output_file)?;
+    let printed = printed_in(&module, &fs::read_to_string(beside[2])?)?;
+    let interface = carried_interface(&module, &printed, "")?;
+    let recorded = fs::read_to_string(service_made_from_path(output_file))?;
+    if recorded != made_from_record(lib_hash, stack, &printed) {
+        return Ok(false);
+    }
+    for (file, text) in beside.iter().zip(beside_a_module(&interface, &printed)?) {
+        if fs::read(file)? != text.as_bytes() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn printed_interface(printed: &[u8], service: &str) -> Result<GeneratedInterface, Error> {
@@ -1727,10 +1758,6 @@ fn remove_earlier_build(files: &[&Path]) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-fn carries_an_interface(module: &Path) -> bool {
-    fs::read(module).is_ok_and(|module| ModuleInterface::from_module(&module).is_ok())
 }
 
 // Keep in sync with the file `service/src/lib.rs` includes.
@@ -1802,14 +1829,19 @@ fn the_one_module<'a>(files: &'a [PathBuf], what: &str) -> Result<&'a Path, Erro
 }
 
 /// What a service is recorded to be made from (`<service>.wasm.from`):
-/// the hash of its library, and the stack it names where it names one
+/// the hash of its library, the stack it names where it names one
 /// (`[package.metadata.psibase] stack-size`), so that a service whose
-/// stack changed is made again. A service that names none is recorded as
-/// it was before there was such a key.
-fn made_from_record(lib_hash: &str, stack: Option<u64>) -> String {
+/// stack changed is made again, and the hash of what its schema generator
+/// printed, which its sections and the text of its queries are made from.
+fn made_from_record(lib_hash: &str, stack: Option<u64>, printed: &GeneratedInterface) -> String {
+    use sha2::Digest;
+    let interface: String = sha2::Sha256::digest(psio::to_pssz(printed))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     match stack {
-        Some(bytes) => format!("{lib_hash} stack-size={bytes}\n"),
-        None => format!("{lib_hash}\n"),
+        Some(bytes) => format!("{lib_hash} stack-size={bytes} interface={interface}\n"),
+        None => format!("{lib_hash} interface={interface}\n"),
     }
 }
 
@@ -2640,19 +2672,139 @@ mod tests {
         module
     }
 
-    #[test]
-    fn a_module_made_without_its_interface_is_not_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("service.wasm");
-        let service = psio::wasm_section::framed(&printed_by("example").service);
+    const BUILT_FROM: &str = "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef";
 
-        fs::write(&file, module_with(&[("service.psif", &service)])).unwrap();
-        assert!(carries_an_interface(&file));
-        fs::write(&file, module_with(&[("name", b"x")])).unwrap();
-        assert!(!carries_an_interface(&file));
-        fs::write(&file, module_with(&[("service.psif", b"not a frame")])).unwrap();
-        assert!(!carries_an_interface(&file));
-        assert!(!carries_an_interface(&dir.path().join("none.wasm")));
+    struct Built {
+        _dir: tempfile::TempDir,
+        module: PathBuf,
+        beside: [PathBuf; 3],
+    }
+
+    impl Built {
+        fn is_kept_for(&self, lib_hash: &str, stack: Option<u64>) -> bool {
+            let beside = [0, 1, 2].map(|at| self.beside[at].as_path());
+            is_as_built(&self.module, beside, lib_hash, stack).unwrap_or(false)
+        }
+
+        fn is_kept(&self) -> bool {
+            self.is_kept_for(BUILT_FROM, None)
+        }
+
+        fn write_beside(&self, printed: &GeneratedInterface) {
+            let texts = beside_a_module(&printed.interface().unwrap(), printed).unwrap();
+            for (file, text) in self.beside.iter().zip(texts) {
+                fs::write(file, text).unwrap();
+            }
+        }
+
+        fn record(&self, printed: &GeneratedInterface) {
+            let record = made_from_record(BUILT_FROM, None, printed);
+            fs::write(service_made_from_path(&self.module), record).unwrap();
+        }
+    }
+
+    fn framed_sections(printed: &GeneratedInterface) -> Vec<(&'static str, Vec<u8>)> {
+        let framed =
+            |(name, bytes): &(&'static str, &[u8])| (*name, psio::wasm_section::framed(bytes));
+        printed.sections().iter().map(framed).collect()
+    }
+
+    fn carrying(sections: &[&(&'static str, Vec<u8>)]) -> Vec<u8> {
+        let sections: Vec<(&str, &[u8])> = sections
+            .iter()
+            .map(|(name, contents)| (*name, &contents[..]))
+            .collect();
+        module_with(&sections)
+    }
+
+    fn built_from(printed: &GeneratedInterface) -> Built {
+        let dir = tempfile::tempdir().unwrap();
+        let module = dir.path().join("example.wasm");
+        let built = Built {
+            beside: ["schema.json", "ui-events.json", "query.graphql"]
+                .map(|ending| module.with_extension(ending)),
+            module,
+            _dir: dir,
+        };
+        let sections = framed_sections(printed);
+        fs::write(
+            &built.module,
+            carrying(&sections.iter().collect::<Vec<_>>()),
+        )
+        .unwrap();
+        built.write_beside(printed);
+        built.record(printed);
+        built
+    }
+
+    #[test]
+    fn a_module_is_kept_as_its_build_left_it_and_not_without_its_interface() {
+        let built = built_from(&printed_by("example"));
+        assert!(built.is_kept());
+        assert!(!built.is_kept_for(&BUILT_FROM.replace('5', "6"), None));
+        assert!(!built.is_kept_for(BUILT_FROM, Some(16_384)));
+
+        let as_built = fs::read(&built.module).unwrap();
+        fs::write(&built.module, module_with(&[("name", b"x")])).unwrap();
+        assert!(!built.is_kept());
+        fs::write(
+            &built.module,
+            module_with(&[("service.psif", b"not a frame")]),
+        )
+        .unwrap();
+        assert!(!built.is_kept());
+        fs::remove_file(&built.module).unwrap();
+        assert!(!built.is_kept());
+        fs::write(&built.module, as_built).unwrap();
+        assert!(built.is_kept());
+        fs::remove_file(service_made_from_path(&built.module)).unwrap();
+        assert!(!built.is_kept());
+    }
+
+    #[test]
+    fn a_kept_module_names_the_account_its_generator_printed() {
+        let built = built_from(&printed_by("example"));
+        let another = printed_by("another");
+        let sections = framed_sections(&another);
+        fs::write(
+            &built.module,
+            carrying(&sections.iter().collect::<Vec<_>>()),
+        )
+        .unwrap();
+        built.write_beside(&another);
+        assert!(!built.is_kept());
+        built.record(&another);
+        assert!(built.is_kept());
+    }
+
+    #[test]
+    fn a_kept_module_has_the_sections_of_its_interface_alone_and_in_their_order() {
+        let printed = printed_by("example");
+        let built = built_from(&printed);
+        let sections = framed_sections(&printed);
+        let [service, table, query] = [&sections[0], &sections[1], &sections[2]];
+        let name = ("name", b"x".to_vec());
+
+        fs::write(&built.module, carrying(&[&name, service, table, query])).unwrap();
+        assert!(!built.is_kept());
+        fs::write(&built.module, carrying(&[table, service, query])).unwrap();
+        assert!(!built.is_kept());
+        fs::write(&built.module, carrying(&[service, table, query])).unwrap();
+        assert!(built.is_kept());
+    }
+
+    #[test]
+    fn a_kept_module_has_beside_it_what_its_sections_give() {
+        let built = built_from(&printed_by("example"));
+        for file in &built.beside {
+            let as_built = fs::read(file).unwrap();
+            fs::write(file, [&as_built[..], b" "].concat()).unwrap();
+            assert!(!built.is_kept(), "{}", file.display());
+            fs::remove_file(file).unwrap();
+            assert!(!built.is_kept(), "{}", file.display());
+            fs::write(file, as_built).unwrap();
+            assert!(built.is_kept());
+        }
     }
 
     #[test]
@@ -3126,21 +3278,32 @@ checksum = "abcdef01"
     #[test]
     fn a_changed_stack_is_a_changed_made_from() {
         const LIB: &str = "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef";
-        assert_eq!(made_from_record(LIB, None), format!("{LIB}\n"));
+        let printed = printed_by("example");
+        let without = made_from_record(LIB, None, &printed);
+        let interface = without
+            .strip_prefix(&format!("{LIB} interface="))
+            .and_then(|rest| rest.strip_suffix('\n'))
+            .unwrap();
+        assert_eq!(interface.len(), 64);
+        assert!(interface.bytes().all(|digit| digit.is_ascii_hexdigit()));
         assert_eq!(
-            made_from_record(LIB, Some(16_384)),
-            format!("{LIB} stack-size=16384\n")
+            made_from_record(LIB, Some(16_384), &printed),
+            format!("{LIB} stack-size=16384 interface={interface}\n")
         );
-        let records =
-            [None, Some(16u64), Some(16_384), Some(32_768)].map(|s| made_from_record(LIB, s));
+        let records = [None, Some(16u64), Some(16_384), Some(32_768)]
+            .map(|s| made_from_record(LIB, s, &printed));
         for (i, one) in records.iter().enumerate() {
             for other in &records[i + 1..] {
                 assert_ne!(one, other);
             }
         }
         assert_ne!(
-            made_from_record(LIB, Some(16_384)),
-            made_from_record(&LIB.replace('5', "6"), Some(16_384))
+            made_from_record(LIB, Some(16_384), &printed),
+            made_from_record(&LIB.replace('5', "6"), Some(16_384), &printed)
+        );
+        assert_ne!(
+            made_from_record(LIB, Some(16_384), &printed),
+            made_from_record(LIB, Some(16_384), &printed_by("another"))
         );
     }
 
