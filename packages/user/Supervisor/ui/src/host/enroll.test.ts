@@ -182,10 +182,21 @@ describe("dock/activate-begin: the note of a new account's first transaction is 
         expect([await begin(h, said), h.rows.size]).toEqual([{ ok: false }, 1]);
     });
 
-    it("A BROWSER THAT REFUSES THE NOTE'S WRITE: the frame answers that it was not begun", async () => {
+    it("A BROWSER THAT REFUSES THE NOTE'S WRITE, where what lies there says a vault was made for the word, the name and the app: the frame answers that it was not begun, AND THAT THE WRITE IS WHAT FAILED", async () => {
         const h = hands({ refuses: true });
         lies(h);
-        expect(await begin(h)).toEqual({ ok: false });
+        expect(await begin(h)).toEqual({ ok: false, unsaved: true });
+    });
+
+    it.each([
+        ["what lies there says the round was begun for another app", {}, { app: "market" }],
+        ["what lies there says no vault was made", {}, { is: "cancelled", cause: "held" }],
+        ["the path has a fragment", { path: "/@shop/new#i=1" }, {}],
+        ["the arguments are no bytes", { data: "5a".repeat(16) }, {}],
+    ])("A BROWSER THAT REFUSES WRITES, AND %s: the frame answers as a begin that left nothing, WITH NO WORD OF THE WRITE (none was tried)", async (_what, said, lying) => {
+        const h = hands({ refuses: true });
+        lies(h, lying);
+        expect(await begin(h, said)).toEqual({ ok: false });
     });
 });
 

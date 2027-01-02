@@ -27,7 +27,13 @@
 //                                             signed only for a note it takes, so a note is left for no other app
 //                                             than the one the round was begun for, and for no round that made no
 //                                             vault.
-//                      -> { ok }                   whether it was left. Nothing else is done, and nothing is asked.
+//                      -> { ok: true }             it was left. Nothing else is done, and nothing is asked.
+//                      -> { ok: false }            it was not: a member is not what it is to be, or no such outcome
+//                                                  is kept. Nothing was written.
+//                      -> { ok: false, unsaved: true }   the members and the outcome are as they are to be, and
+//                                                  THE BROWSER REFUSED THE NOTE'S WRITE. Said apart from the other,
+//                                                  so that the asker can tell a write that failed from a round no
+//                                                  note is left for.
 //   dock/enrollment    { word, name, begun? } WHAT BECAME OF THE ROUND, now. `begun`: the dock's word that the first
 //                                             transaction was begun for the round (`true`; anything else: it was not).
 //                      -> { is: "made", owner, active }   a vault was made for the name; the new account's two public
@@ -87,6 +93,8 @@ export interface EnrollDoors {
 
 export type SignUpAppSaid = { asked: false } | { asked: true; app: string | null };
 export type BeginSaid = { ok: boolean };
+/** `unsaved`: nothing stood against leaving the note but its write, which the browser refused. */
+export type ActivateBeginSaid = { ok: true } | { ok: false; unsaved?: true };
 export type EnrollmentSaid =
     | { is: "not-read" }
     | { is: "cancelled"; cause: EnrollCause | "kept-apart" }
@@ -132,14 +140,16 @@ const begin = (doors: EnrollDoors, said: { word?: unknown; name?: unknown; path?
  * rule: ../sign-in/activation-tx.ts.) THE NOTE IS LEFT ONLY WHERE THE OUTCOME KEPT FOR THE WORD AND THE NAME SAYS A
  * VAULT WAS MADE FOR THIS VERY APP (../enroll-note.ts `outcomeOf`: the app the enrollment's round was begun for).
  * With no outcome, another round's, another name's, another app's, or one that says no vault was made: nothing is
- * left, and the answer is that of a begin that left nothing.
+ * left, and the answer is that of a begin that left nothing. WHERE NONE OF THAT STANDS AGAINST IT AND THE NOTE'S WRITE
+ * FAILS, the answer says so by one member more (`unsaved`), and in no other answer.
  */
-const activateBegin = (doors: EnrollDoors, said: { word?: unknown; name?: unknown; path?: unknown; app?: unknown; method?: unknown; data?: unknown }): BeginSaid => {
+const activateBegin = (doors: EnrollDoors, said: { word?: unknown; name?: unknown; path?: unknown; app?: unknown; method?: unknown; data?: unknown }): ActivateBeginSaid => {
     const { word, name, path, app, method, data } = said;
     if (!isWord(word) || !isName(name) || !isPath(path) || !isAppName(app) || typeof method !== "string" || !(data instanceof Uint8Array)) return { ok: false };
     const outcome = outcomeOf(doors.kept, word, name);
     if (outcome?.is !== "made" || outcome.app !== app) return { ok: false };
-    return { ok: leaveNote(doors.kept, { word, name, path, app, digest: activationDigest({ app, method, data }) }, doors.now()) };
+    if (!leaveNote(doors.kept, { word, name, path, app, digest: activationDigest({ app, method, data }) }, doors.now())) return { ok: false, unsaved: true };
+    return { ok: true };
 };
 
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
@@ -187,7 +197,7 @@ const enrollment = async (doors: EnrollDoors, said: { word?: unknown; name?: unk
 };
 
 /** One of the dock's four questions, answered. (What is none of the four is answered nothing.) */
-export const answerEnroll = async (ask: unknown, doors: EnrollDoors): Promise<SignUpAppSaid | BeginSaid | EnrollmentSaid | undefined> => {
+export const answerEnroll = async (ask: unknown, doors: EnrollDoors): Promise<SignUpAppSaid | BeginSaid | ActivateBeginSaid | EnrollmentSaid | undefined> => {
     const asked = (typeof ask === "object" && ask !== null ? ask : {}) as { type?: unknown; word?: unknown; name?: unknown; path?: unknown; app?: unknown; method?: unknown; data?: unknown; begun?: unknown };
     if (asked.type === "dock/sign-up-app") return signUpAppOf(await doors.status());
     if (asked.type === "dock/enroll-begin") return begin(doors, asked);
