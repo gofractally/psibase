@@ -1270,6 +1270,15 @@ namespace
       std::string why;
       PSIO_REFLECT(Opening, open, why)
    };
+   // What `POST /admin-login/token` of the admin host answers
+   struct PageToken
+   {
+      std::string   token;
+      std::uint32_t expires;
+      PSIO_REFLECT(PageToken, token, expires)
+   };
+   // The admin host's own pages
+   const std::string adminOrigin = "https://" + XAdmin::service.str() + ".psibase.io";
 
    const std::string lockedWords =
        "Sign-up is not available right now: this node is waiting for its administrator to sign "
@@ -1304,6 +1313,30 @@ TEST_CASE("x-signup: a host that signs invitations is closed, and says why, whil
       auto shown = issuer();
       CHECK(!shown.ready);
       CHECK(shown.why == sentence);
+   };
+   // AN ADMINISTRATOR WHILE THE VAULT IS LOCKED. The tester's own
+   // connection is a test node's socket, which is an administrator's only
+   // while the vault is unlocked. What makes an administrator on any node
+   // needs no vault: here, the token the admin host gives its page for the
+   // node's other services. It is asked for while the vault is unlocked
+   // and shown as the page shows it, with the admin host's Origin.
+   auto pageToken = [&]
+   {
+      HttpRequestBuilder page{XAdmin::service};
+      page.header("Origin", adminOrigin);
+      auto reply = f.t.http(page.request("POST", "/admin-login/token"));
+      REQUIRE(reply.status == HttpStatus::ok);
+      return psio::from_ijson<PageToken>(textOf(reply)).token;
+   };
+   auto issuerAsPage = [&](const std::string& token)
+   {
+      HttpRequestBuilder page{XSignup::service};
+      page.header("Origin", adminOrigin);
+      page.header("Authorization", "Bearer padm." + token);
+      auto reply = f.t.http(page.get("/issuer"));
+      INFO(textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      return unpackReply<IssuerInfo>(std::move(reply));
    };
 
    const std::string noService =
@@ -1373,13 +1406,21 @@ TEST_CASE("x-signup: a host that signs invitations is closed, and says why, whil
 
    f.configure(HostSettings{}.members());
    REQUIRE(opening().open);
+   const auto token = pageToken();
+   {
+      // (With the vault unlocked the page's token is answered as the
+      // tester's own connection is.)
+      auto shown = issuerAsPage(token);
+      CHECK(shown.ready);
+      CHECK((shown.key == unset.key));
+   }
    f.t.lockVault();
    {
       auto told = opening();
       CHECK(!told.open);
       CHECK(told.why == lockedWords);
       beginsNone(lockedWords);
-      auto shown = issuer();
+      auto shown = issuerAsPage(token);
       CHECK(!shown.ready);
       CHECK(shown.why == lockedWords);
       CHECK(shown.key.empty());
