@@ -546,12 +546,16 @@ fn nothing_is_written_for_the_tree_at_a_quiet_block(
     assert_eq!(emit(&chain, ALICE, b"k", b"v"), 0);
     assert_eq!(emit(&chain, ALICE, b"k", b"w"), 1);
     assert_eq!((kept(&chain).block, kept(&chain).tree.i), (with, 2));
-    for _ in 0..5 {
+    for quiet in [
+        account!("quieta"),
+        account!("quietb"),
+        account!("quietc"),
+        account!("quietd"),
+        account!("quiete"),
+    ] {
         chain.start_block();
         // A transaction that emits nothing.
-        chain.new_account(AccountNumber::from(
-            format!("quiet{}", head(&chain).blockNum).as_str(),
-        ))?;
+        chain.new_account(quiet)?;
     }
     assert_eq!(head(&chain).blockNum, with + 4);
     assert_eq!(head(&chain).eventMerkleRoot, [0u8; 32]);
