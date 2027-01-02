@@ -5596,10 +5596,11 @@ fn a_primary_takes_the_bit_back_from_a_sub_account_whose_number_never_stands_sti
 /// `transact` runs.
 ///
 /// What is seen: the account a service saw as the sender of the
-/// sub-account's action (`who`). The sub-account's two changes are run by
-/// its primary (`runAs`), which may act as its sub-account: sent by the
-/// sub-account itself they would be actions of `accounts` and `setcode`
-/// run as the primary, and those are refused (the first is shown).
+/// sub-account's action (`who`). The sub-account's change of auth service
+/// is run by its primary (`runAs`), which may act as its sub-account: sent
+/// by the sub-account itself it would be an action of `accounts` run as
+/// the primary, and that is refused (shown). Its code is set by its
+/// primary's own send: `setcode` takes it from the primary alone.
 #[test]
 fn a_sub_account_acts_as_its_primary_until_it_is_another_account() {
     let check = "checkAuthSys";
@@ -5701,7 +5702,17 @@ fn a_sub_account_acts_as_its_primary_until_it_is_another_account() {
     let code = module(1);
     let size = code.len() as u32;
     let sent = psio::to_pssz(&(child, 0u8, 0u8, size, psibase::compress_code(&code)));
-    assert_eq!(as_child(&mut chain, "setcode", "setCode", sent), done);
+    transact_refused(
+        as_child(&mut chain, "setcode", "setCode", sent.clone()),
+        SUB_CODE_NEEDS_ITS_PRIMARY,
+    );
+    assert_eq!(
+        trx(
+            &mut chain,
+            vec![action("alice", "setcode", "setCode", sent)]
+        ),
+        done
+    );
     assert!(code_tuple(&chain, child).is_some());
     assert_eq!(row_of(&mut chain), (yea_too, first + 4, 0));
     assert_eq!(seen_as(&mut chain), Ok(child));
