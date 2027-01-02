@@ -72,8 +72,13 @@ export type EnrollmentSaid =
 
 /** The longest path of the dock a round goes back to. */
 const MOST_PATH = 1024;
-/** A path as the sign-in page takes one (sign-in/destination.ts `readDestination`): the note's path is compared with what that page read. */
-const isPath = (path: unknown): path is string => typeof path === "string" && path.length <= MOST_PATH && path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
+/**
+ * A path as the sign-in page takes one (sign-in/destination.ts `readDestination`): the note's path is compared with
+ * what that page read. WITHOUT A FRAGMENT: the path goes into that page's address, and an address is sent to the
+ * host; the dock keeps a place's fragment in the tab and gives the place without it.
+ */
+const isPath = (path: unknown): path is string =>
+    typeof path === "string" && path.length <= MOST_PATH && path.startsWith("/") && !path.startsWith("//") && !path.includes("\\") && !path.includes("#");
 const isName = (name: unknown): name is string => typeof name === "string" && isAccountName(name);
 
 /** WHICH APP THE HOST NAMES, from what its sign-up service answered at `/status`. */

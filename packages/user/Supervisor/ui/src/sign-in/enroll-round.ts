@@ -12,9 +12,11 @@
 //                     origin's storage apart from its pages: the note the frame left is not in this page's storage.)
 //   THE TAB IS BACK   from the vault's page, with what this tab asked for there: the outcome is kept for the frame.
 //                     WHERE A VAULT WAS MADE, the new passkey's guest session is made and kept first, as a sign-up
-//                     makes one: the frame reads the new account's record as that guest. A session that could not be
-//                     made is an outcome that says no vault was made: the passkey and the vault the vault's page made
-//                     are left in this browser then, and a later round for the name starts that vault again.
+//                     makes one: the frame reads the new account's record as that guest. What the passkey unlocked
+//                     is then left with the vault (`outcomeOf`); at every other end the vault is told to forget it.
+//                     A session that could not be made is an outcome that says no vault was made: the passkey and
+//                     the vault the vault's page made are left in this browser then, and a later round for the name
+//                     starts that vault again.
 import { isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import { type EnrollCause, type EnrollNote, type EnrollOutcome, isWord } from "../enroll-note";
 import { DOCK_APP } from "../host/origin";
@@ -66,11 +68,16 @@ const outcomeOf = async (back: Returned, hands: RoundHands): Promise<{ is: "made
     if (!back.unlocked) return { is: "cancelled", cause: causeOf(back) };
     try {
         await hands.session(back.unlocked);
+        // WHERE A VAULT WAS MADE, WHAT THE PASSKEY UNLOCKED IS LEFT WITH THE VAULT, under its handle: it stays there
+        // for the vault's own time (ten minutes at most) and goes at any sign-out. The new account's first
+        // transaction is what it is left for. (`kept`: the `wipe` below then releases nothing. passkey.ts
+        // `Unlocked`.)
+        back.unlocked.kept = true;
         return { is: "made" };
     } catch {
         return { is: "cancelled", cause: "not-made" };
     } finally {
-        // (The session is all that is needed of what the passkey unlocked: the vault is told to forget it.)
+        // (A session that could not be made: the outcome says no vault was made, and the vault is told to forget what the passkey unlocked.)
         back.unlocked.wipe();
     }
 };

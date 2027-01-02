@@ -87,12 +87,12 @@ describe("dock/sign-up-app: which app the host names as its sign-up app", () => 
 });
 
 describe("dock/enroll-begin: the note is left for the sign-in page", () => {
-    const begin = (h: ReturnType<typeof hands>, said: Record<string, unknown>) => answerEnroll({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new#i=1", ...said }, h.doors);
+    const begin = (h: ReturnType<typeof hands>, said: Record<string, unknown>) => answerEnroll({ type: "dock/enroll-begin", word: WORD, name: "alice", path: "/@shop/new?i=1", ...said }, h.doors);
 
     it("THE ROUND BEGINS: the frame answers that the note was left, and the sign-in page takes the word, the name and the path as the dock said them; nothing is asked of anybody", async () => {
         const h = hands();
         expect(await begin(h, {})).toEqual({ ok: true });
-        expect([takeNote(h.kept, NOW + 1), h.asked]).toEqual([{ word: WORD, name: "alice", path: "/@shop/new#i=1" }, []]);
+        expect([takeNote(h.kept, NOW + 1), h.asked]).toEqual([{ word: WORD, name: "alice", path: "/@shop/new?i=1" }, []]);
     });
 
     it.each([
@@ -103,6 +103,7 @@ describe("dock/enroll-begin: the note is left for the sign-in page", () => {
         ["a path that does not begin at the root", { path: "@shop/new" }],
         ["a path that names another host", { path: "//elsewhere.example/" }],
         ["a path with a backslash", { path: "/\\elsewhere.example" }],
+        ["a path with a fragment (an address is sent to the host; the dock keeps the fragment in the tab)", { path: "/@shop/new#i=1" }],
         ["a path longer than 1024 characters", { path: `/${"p".repeat(1024)}` }],
         ["a path that is no text", { path: null }],
     ])("NOT BEGUN for %s: the frame answers that nothing was left, and nothing is", async (_what, said) => {

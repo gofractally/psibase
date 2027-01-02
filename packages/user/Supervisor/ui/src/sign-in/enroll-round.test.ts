@@ -14,7 +14,7 @@ vi.mock("../vault-client", () => ({ shareVaultFrame: () => undefined, warmVault:
 const WORD = "a".repeat(32);
 const OTHER = "b".repeat(32);
 const ROUND = { word: WORD, name: "alice" };
-const PATH = "/@shop/new#i=1";
+const PATH = "/@shop/new";
 const NOTE: EnrollNote = { word: WORD, name: "alice", path: PATH };
 
 /** The page's hands, and what was done with them, in order. `note`: what lies for the page to take. `sent`: whether the visit to the vault's page begins. `session`: whether the node takes the guest login. */
@@ -47,8 +47,15 @@ const hands = (at: { note?: EnrollNote; app?: string; sent?: boolean; session?: 
     };
     return { own, did, kept };
 };
-/** What a passkey unlocked, as far as the round uses it: it can be given up, once. */
-const unlocked = (did: string[]): Unlocked => ({ wipe: () => void did.push("wipe") }) as unknown as Unlocked;
+/**
+ * What a passkey unlocked, as far as the round uses it. At its `wipe` the vault is told to forget it ("given up"); or,
+ * where the step marked it kept first, nothing is released and it is left with the vault ("left"): the page's own
+ * does the same (passkey.ts `unlockedFrom`).
+ */
+const unlocked = (did: string[]): Unlocked => {
+    const own = { kept: false, wipe: () => void did.push(own.kept ? "left" : "given up") };
+    return own as unknown as Unlocked;
+};
 const back = (over: Partial<Returned> = {}): Returned => ({ resume: { kind: "enroll", name: "alice", word: WORD }, ...over });
 
 describe("the round an address names", () => {
@@ -112,16 +119,16 @@ describe("the tab arrives from the dock", () => {
 });
 
 describe("the tab is back from the vault's page", () => {
-    it("A VAULT WAS MADE: the new passkey's guest session is made first, what the passkey unlocked is given up, the outcome is kept as made, and the tab goes back; no note is taken", async () => {
+    it("A VAULT WAS MADE: the new passkey's guest session is made first, WHAT THE PASSKEY UNLOCKED IS LEFT WITH THE VAULT (for the new account's first transaction), the outcome is kept as made, and the tab goes back; no note is taken", async () => {
         const h = hands({ note: NOTE });
         await enrollStep(ROUND, back({ unlocked: unlocked(h.did) }), h.own);
-        expect([h.did, h.kept]).toEqual([["session", "wipe", "keep", "home"], [{ ...ROUND, is: "made" }]]);
+        expect([h.did, h.kept]).toEqual([["session", "left", "keep", "home"], [{ ...ROUND, is: "made" }]]);
     });
 
     it("A VAULT WAS MADE AND THE NODE DID NOT TAKE THE GUEST LOGIN: kept as a round that made no vault (the frame could read nothing of the new account); what the passkey unlocked is given up", async () => {
         const h = hands({ session: false });
         await enrollStep(ROUND, back({ unlocked: unlocked(h.did) }), h.own);
-        expect([h.did, h.kept]).toEqual([["session", "wipe", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);
+        expect([h.did, h.kept]).toEqual([["session", "given up", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);
     });
 
     it.each([
@@ -146,12 +153,12 @@ describe("the tab is back from the vault's page", () => {
     ])("WHAT THIS TAB ASKED FOR THERE WAS %s: it is no outcome of this round. Nothing is kept, no session is made, what the passkey unlocked is given up, and the tab goes back", async (_what, returned) => {
         const h = hands({ note: NOTE });
         await enrollStep(ROUND, { ...returned, unlocked: unlocked(h.did) }, h.own);
-        expect([h.did, h.kept]).toEqual([["wipe", "home"], []]);
+        expect([h.did, h.kept]).toEqual([["given up", "home"], []]);
     });
 
     it("AT AN ADDRESS THAT NAMES ANOTHER APP THAN THE DOCK: no round, whatever the tab came back with. Nothing is kept, and what the passkey unlocked is given up", async () => {
         const h = hands({ app: "shop" });
         await enrollStep(ROUND, back({ unlocked: unlocked(h.did) }), h.own);
-        expect([h.did, h.kept]).toEqual([["wipe", "home"], []]);
+        expect([h.did, h.kept]).toEqual([["given up", "home"], []]);
     });
 });
