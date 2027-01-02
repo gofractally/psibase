@@ -31,12 +31,14 @@ describe("a plugin's push is written down before it leaves, with what the node a
     let notedWhenSent: number;
     let host: { sendRequest(req: unknown): { status: number } };
     /** The app the signer says the transaction being signed is for (supervisor.ts `sendingFor`); undefined: none is being signed. */
+    let finishing = false;
     let sendingFor: { app: string; shell?: string; background?: true; words?: string } | undefined;
     const supervisor = {
         checkOutgoing: () => undefined,
         pushAnswered: () => undefined,
         parentOrigination: { app: "wallet", origin: "https://wallet.psibase.localhost" },
         sendingFor: () => sendingFor,
+        takeFinishingPush: () => finishing,
     } as unknown as Supervisor;
     const push = (val: Uint8Array | string = Uint8Array.of(1, 2, 3)) => ({
         uri: "https://transact.psibase.localhost/push_transaction?wait_for=block",
@@ -51,7 +53,8 @@ describe("a plugin's push is written down before it leaves, with what the node a
         setFold(undefined);
         answer = { status: 200, text: "" };
         notedWhenSent = -1;
-        sendingFor = undefined;
+        finishing = false;
+        sendingFor = { app: "wallet" };
         vi.stubGlobal(
             "XMLHttpRequest",
             class {
@@ -84,11 +87,28 @@ describe("a plugin's push is written down before it leaves, with what the node a
         else delete (globalThis as { localStorage?: unknown }).localStorage;
     });
 
+    it("rejects a raw push when there is no checked transaction", () => {
+        sendingFor = undefined;
+        expect(() => host.sendRequest(push())).toThrow(/Open the app in Home to submit a transaction/);
+        expect(notedNames()).toEqual([]);
+    });
+
     const theNote = () => {
         const names = notedNames();
         expect(names).toHaveLength(1);
         return readNote(names[0])!;
     };
+
+    it("logs the old Transact plugin's final post under its page and closes the path afterwards", () => {
+        sendingFor = undefined;
+        finishing = true;
+        answer = { status: 200, text: "{}" };
+        expect(host.sendRequest(push()).status).toBe(200);
+        expect(theNote()).toMatchObject({ path: "plugin", app: "wallet", size: 3 });
+        finishing = false;
+        expect(() => host.sendRequest(push())).toThrow(/Open the app in Home to submit a transaction/);
+        expect(notedNames()).toHaveLength(1);
+    });
 
     it("the note is there when the request leaves, names the app of the page, and then holds the node's word", () => {
         answer = { status: 200, text: JSON.stringify({ level: "block", outcome: "ok", id: "ab".repeat(32), block: { number: 41, id: "cd".repeat(32) } }) };
