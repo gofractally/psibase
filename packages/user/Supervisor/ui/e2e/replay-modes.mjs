@@ -50,7 +50,7 @@
 // before its first step. A chain booted from this tree's packages alone
 // has none: no package of the tree names a token as the network's.
 //
-// ONLY=6 runs step 6 alone. Steps 0 to 5 and the sign-up after step 6 are
+// ONLY=6 runs step 6 alone. Steps 0 to 5 and step 7 are
 // left out, with what only they use (the two accounts of the wallet's
 // steps and their two devices), and no token is asked for: step 6 makes
 // its own account and its own device and sends no token. (The account's
@@ -237,7 +237,7 @@ const R = readableName("rr1"); // who is paid: the command line's
 const O = readableName("ro1"); // the account whose owner key signs (step 6)
 accounts(alone ? { O } : { K, R, O });
 // (ONLY=6: the accounts and the devices of steps 0 to 5 are not made.)
-if (alone) console.log("ONLY=6: step 6 alone; steps 0 to 5 and the sign-up are left out, with their accounts and devices, and no token is asked for");
+if (alone) console.log("ONLY=6: step 6 alone; steps 0 to 5 and step 7 are left out, with their accounts and devices, and no token is asked for");
 const key = alone ? undefined : heldByKeyFile(K);
 if (!alone) cli.account(R);
 
