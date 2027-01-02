@@ -23,7 +23,7 @@ namespace TestService
 
    struct InviteStub : psibase::Service
    {
-      static constexpr auto             service   = psibase::AccountNumber{"invitestub"};
+      static constexpr auto             service   = psibase::AccountNumber{"invite"};
       static constexpr std::string_view digestTag = "InviteStub digest:";
       static constexpr std::uint8_t     aborts    = 0xa1;
       static constexpr std::uint8_t     noRecord  = 0xa2;

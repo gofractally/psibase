@@ -1364,7 +1364,7 @@ namespace
    struct HostSettings
    {
       bool                       open     = true;
-      std::optional<std::string> service  = "invitestub";
+      std::optional<std::string> service  = "invite";
       std::optional<std::string> campaign = "campaign1";
       std::optional<std::pair<std::uint32_t, std::uint32_t>> perIdentity = std::pair{3u, 3600u};
       std::optional<std::pair<std::uint32_t, std::uint32_t>> inAll       = std::pair{100u, 3600u};
@@ -1429,7 +1429,7 @@ TEST_CASE("x-signup: a host that signs invitations is closed, and says why, whil
 
    closedWith(HostSettings{},
               "Sign-up by invitation is closed: the invite service this host is set to use, "
-              "invitestub, is not on this network.");
+              "invite, is not on this network.");
 
    f.nextBlock();
    f.t.addService(stub, "InviteStub.wasm");
@@ -1561,7 +1561,7 @@ TEST_CASE("x-signup: the settings of a host that signs invitations are absent un
          auto n = value && value->as_number() ? value->as_number()->as_uint64() : std::nullopt;
          return n ? static_cast<std::int64_t>(*n) : std::int64_t{-1};
       };
-      CHECK(text("invite_service") == "invitestub");
+      CHECK(text("invite_service") == "invite");
       CHECK(text("campaign") == "campaign1");
       CHECK(number("max_per_identity") == 3);
       CHECK(number("identity_window_seconds") == 3600);
