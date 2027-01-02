@@ -32,6 +32,26 @@ The terminal is `rust/psicl`. Its `Command` enum in `src/main.rs` includes `open
   Accounts can only be created in the browser with a passkey. Where a chain's `www` has no client plugin
   and terminal view yet, psicl shows its own list of apps as before.
 - A caller's wait while a presentation is open: held, as described in [Asking the user](permissions.md).
+- A terminal's queue of presentations has a most: an app has at most 64 queued at one terminal
+  (`MOST_QUEUED` in `rust/psicl/src/driver.rs`). One more is not queued: it is ended undecided, as
+  where no view can be shown (its plugin's `present` is refused in those words, and a caller that
+  waited for it is answered with the plugin's refusal as it was), and nothing that is queued is
+  pushed out. The most is per app and terminal: with a most for the terminal alone, one app that
+  fills it would have every other app's presentation refused there. It counts what is queued now:
+  what the terminal took, and what was ended, makes room. A request that is presented again while
+  it is queued is queued once.
+- A request of an app has one record in the broker, whichever terminal's view asked for it and
+  however many callers wait for it. Ended with nothing decided at one terminal of a broker
+  process (its person left the view or pressed the home key there, the view could not be shown,
+  the terminal left, or the plugin's `present` was refused), it is over at every terminal of that
+  process (`Driver::presentation_undecided` in `rust/psicl/src/driver.rs`): each caller that
+  waited is answered with the plugin's refusal as it was, the request leaves every terminal's
+  queue, and a terminal that shows the app's view for it goes back to where its person was. It
+  is not remembered there as one that person left. Presented anew, it is shown as any other.
+  A request whose decision is made (its plugin's `dismiss`) is over at every terminal by the
+  same rule (`Driver::presentation_over`). A request that is over is not brought up: one that
+  ended while it was queued, or after a terminal's turn took it and before it was shown, is
+  passed over, and the view the person is in for another request stays.
 
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `psicl key
@@ -255,12 +275,22 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   head BEFORE it sends the query (on a timer too), and sends it once.
   (13) Answers are handed to a plugin as they come, and none is handed over later. What
   goes between the modules and the host is carried at most the broker's `MAX_IN_A_PASS`
-  turns at a time. Where a step's run left work the step is over with it: the host's own
-  loop comes round (a key, a terminal that leaves, the event socket and a timer are
-  taken; each attached terminal's own turn carries one run more) and the next step's run
-  begins at once, with no pause: nothing is refused, ended or told, and a chain longer
-  than a run arrives whole and in order. Past 200 with no turn in between, the browser
-  host hands each further one over 50 ms later.
+  turns at a time. Where a step's run carried anything the step is over with it, also
+  where the run left no work: the host's own loop has its turn (a key, a terminal that
+  leaves, the event socket and a timer are taken; each attached terminal's own turn
+  carries one run more at the least, and more where it ends or shows a presentation).
+  Where the run left work, the next step's run goes on with it at once, with no pause:
+  nothing is refused, ended or told, and a chain longer than a run arrives whole and in
+  order. Where a run that a terminal's own turn carried
+  brought anything, the next step waits for nothing either (`App::carried` in
+  `rust/psicl/src/tui.rs`): every terminal then has a turn and acts on what that run
+  brought, also a terminal whose turn was before. So too after a pass of a broker process
+  in which a terminal's session ended (`serve_on` in `rust/psicl/src/brokerd.rs`): the
+  terminals that stay have a turn for what its leaving brought. And a turn in which a
+  terminal ended a request undecided counts as one whose run brought something, also
+  where no caller waited for that request (`App::undecided`). That is one step: after
+  turns that carried nothing the step waits as before. Past 200 with no turn in between,
+  the browser host hands each further one over 50 ms later.
   (14) It asks in the same three ways whether a subscription ends the row and the count
   (`Driver::ends_the_record`), but at a head it asks every one it follows before any
   plugin hears of that head; the browser host asks each when its turn comes, after the
