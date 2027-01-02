@@ -16,6 +16,9 @@ import re
 SKIP_DIRS = {"target", "node_modules", "build", "external", ".git", "dist", ".yarn"}
 RUST_SERVICE = re.compile(r"#\[\s*(?:psibase::|crate::)?service\s*\(([^\]]*?)\)\s*\]", re.S)
 RUST_NAME = re.compile(r"\bname\s*=\s*\"([^\"]+)\"")
+RUST_INTERFACE = re.compile(r"\binterface\s*=\s*\"([^\"]+)\"")
+RUST_COMMENT_LINE = re.compile(r"(?m)^[ \t]*//.*$")
+CARGO_PACKAGE_NAME = re.compile(r"(?ms)^\[package\].*?^name\s*=\s*\"([^\"]+)\"")
 CPP_SERVICE = re.compile(r"\bservice\s*=\s*(?:psibase::)?AccountNumber\s*[({]\s*\"([^\"]+)\"")
 # `service = Other::constant;`: the account is whatever that constant is (found by its name).
 CPP_SERVICE_BY_NAME = re.compile(r"\bstatic\s+constexpr\s+auto\s+service\s*=\s*([\w:]+)\s*;")
@@ -39,6 +42,7 @@ class Implementation:
         self.path = path            # the file that declares it
         self.line = line
         self.dir = directory        # the crate (Rust) or the package's folder (C++)
+        self.declared_at = None     # (path, line) of the module it names as its `interface`, if in the tree
         self.shipped = None         # True, False, or None: the build files do not say
         self.why = ""
 
@@ -73,12 +77,14 @@ class Tree:
     def scan(self):
         constants, indirect = {}, []
         self.rust_interfaces = set()
+        self.rust_implements = {}
         for top in ("packages", "rust", "services", "programs"):
             if not os.path.isdir(os.path.join(self.root, top)):
                 continue
             for path in self.walk(top, (".rs", ".hpp", ".h")):
                 text = "\n".join(self.lines(path))
                 if path.endswith(".rs"):
+                    text = RUST_COMMENT_LINE.sub("", text)
                     for found in RUST_SERVICE.finditer(text):
                         name = RUST_NAME.search(found.group(1))
                         if name:
@@ -86,6 +92,9 @@ class Tree:
                             self.rust.setdefault(name.group(1), []).append((path, line))
                             if re.search(r"\bdispatch\s*=\s*false", found.group(1)):
                                 self.rust_interfaces.add((path, line))
+                            interface = RUST_INTERFACE.search(found.group(1))
+                            if interface:
+                                self.rust_implements[(path, line)] = interface.group(1)
                 elif "/include/" in "/" + path:
                     for found in CPP_ACCOUNT_CONSTANT.finditer(text):
                         if found.group(1) != "service":
@@ -122,6 +131,30 @@ class Tree:
             directory = os.path.dirname(directory)
         return directory
 
+    def crate_name(self, directory):
+        """The name Rust code calls the crate in `directory` by."""
+        found = CARGO_PACKAGE_NAME.search("\n".join(self.lines(os.path.join(directory, "Cargo.toml"))))
+        return found.group(1).replace("-", "_") if found else ""
+
+    def declaration_of(self, name, path, line):
+        """(path, line) of the module that the service module at path:line names as its `interface`,
+        or None: it names none, or the module is not in the tree."""
+        interface = self.rust_implements.get((path, line))
+        if not interface:
+            return None
+        crate = interface.lstrip(":").split("::")[0]
+        for other in self.rust.get(name, []):
+            if other == (path, line) or other not in self.rust_interfaces:
+                continue
+            directory = self.crate_of(other[0])
+            if crate == "crate":
+                same = directory == self.crate_of(path)
+            else:
+                same = self.crate_name(directory) == crate
+            if same:
+                return other
+        return None
+
     def implementations(self, account, names):
         """Every implementation of the service in the tree. names: the account, and any other name a
         package exports it under."""
@@ -130,6 +163,7 @@ class Tree:
             for path, line in self.rust.get(name, []):
                 found.append(Implementation("Rust", name, path, line, self.crate_of(path),
                                             "its `service` attribute says `dispatch = false`: the calls other Rust code makes, not the service" if (path, line) in self.rust_interfaces else ""))
+                found[-1].declared_at = self.declaration_of(name, path, line)
             for path, line in self.cpp.get(name, []):
                 directory = path.split("/include/")[0]
                 dispatched = any("PSIBASE_DISPATCH" in "\n".join(self.lines(p)) for p in self.walk(directory, (".cpp",)))
@@ -161,6 +195,9 @@ class Tree:
             for i in found:
                 if i.shipped is None:
                     i.why = "no `psibase_package` or `cargo_psibase_package` entry of the build files names this account or its folder"
+        for i in found:
+            if i.declared_at:
+                i.why += "%sits actions are declared by the `interface` it names, `%s:%d`" % ("; " if i.why else "", i.declared_at[0], i.declared_at[1])
         return found
 
     # ---- actions and their comments
@@ -179,8 +216,12 @@ class Tree:
         return list(reversed(out))
 
     def actions(self, impl):
-        """{action name: (path, line, [comment lines])} as the implementation's source declares them."""
+        """{action name: (path, line, [comment lines])} as the implementation's source declares them:
+        the source of the module it names as its `interface`, where it names one."""
         found = {}
+        if impl.declared_at:
+            path, line = impl.declared_at
+            return self.actions(Implementation("Rust", impl.name, path, line, self.crate_of(path)))
         if impl.language == "Rust":
             for path in self.walk(os.path.join(impl.dir, "src") if os.path.isdir(os.path.join(self.root, impl.dir, "src")) else impl.dir, (".rs",)):
                 lines = self.lines(path)

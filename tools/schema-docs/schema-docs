@@ -525,6 +525,8 @@ def document(build, service, readers, dependents, plugin_rows):
     documented = tree.actions(shipped) if tree and shipped else {}
     if not actions:
         out += ["The schema declares no action.", ""]
+    elif tree and shipped and shipped.declared_at:
+        out += ["Doc comments: the schema carries none. Each action's comment below is quoted from the module the %s implementation names as its `interface` (`%s:%d`), matched by the action's name." % ((shipped.language,) + shipped.declared_at), ""]
     elif tree and shipped:
         out += ["Doc comments: the schema carries none. Each action's comment below is quoted from the source of the %s implementation, matched by the action's name." % shipped.language, ""]
     else:
@@ -550,7 +552,7 @@ def document(build, service, readers, dependents, plugin_rows):
             elif where:
                 out += ["No comment in source (`%s`%s)." % (where[0], ":%d" % where[1] if where[1] else ""), ""]
             else:
-                out += ["No comment in source: no action of this name was found in `%s`." % shipped.dir, ""]
+                out += ["No comment in source: no action of this name was found in `%s`." % (shipped.declared_at[0] if shipped.declared_at else shipped.dir), ""]
         types.named_in(params, named)
         if result:
             types.named_in(result, named)
@@ -776,6 +778,8 @@ def document(build, service, readers, dependents, plugin_rows):
     if tree and impls:
         out += ["### Source against the declared schema", "", "The actions each implementation declares in source (Rust: a `fn` under `#[action]`; C++: a `method(...)` of the reflection), against the schema's, by name.", ""]
         for i in everything:
+            if i.declared_at:
+                continue
             in_source = set(tree.actions(i))
             only_schema, only_source = sorted(set(actions) - in_source), sorted(in_source - set(actions))
             label = "%s at `%s`%s" % (i.language, i.path if i.interface else i.dir, " (interface only)" if i.interface else " (shipped)" if i.shipped else " (not shipped)" if i.shipped is False else "")
