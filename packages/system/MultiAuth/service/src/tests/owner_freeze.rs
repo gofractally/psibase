@@ -508,10 +508,7 @@ const NO_CODE: &str = "service account";
 /// What `setcode` refuses a sender with that is not the account and has
 /// no consent of it.
 pub(super) const NOT_THE_ACCOUNT: &str = "sender must match service account";
-/// The same for the code of a sub-account, whose primary account sends or
-/// consents.
 pub(super) const NOT_ITS_PRIMARY: &str = "the code of a sub-account is set by its primary account";
-/// What `setcode` refuses the consent of a sub-account with.
 pub(super) const CONSENT_BY_A_PRIMARY: &str = "only a primary account may authorise code";
 
 /// What the freeze of `account` is refused with while it runs code.
