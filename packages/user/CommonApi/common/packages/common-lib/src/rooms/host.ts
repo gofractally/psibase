@@ -8,6 +8,7 @@ import { judge, hash, join, hex, bytes, u64, rand, publicId } from './codec.ts'
 import type { RoomRef, RoomOptions, RoomAdmission } from '../rooms.ts'
 import type { Member } from './codec.ts'
 import type { Policy } from './work.ts'
+import type { BinaryId } from './inventory-id.ts'
 import type { RoomEvent } from './pull.ts'
 import type { carrier } from './webrtc.ts'
 
@@ -36,7 +37,7 @@ interface HistoryRequest {
 interface Expected {
   id: string
   valid(): boolean
-  hint: bigint
+  binary: BinaryId
 }
 interface Stream {
   code: string
@@ -173,6 +174,7 @@ export async function createHost({
   }
   function discard(s: Stream, e: RoomEvent) {
     s.events.delete(e.id)
+    s.pull?.discard(e)
     try {
       e.priority?.release?.()
     } catch {
@@ -518,7 +520,7 @@ export async function createHost({
     }
     notify(s, e.id)
     if (openGossip) {
-      if (expected) e.hint = expected.hint
+      if (expected) e.binary = expected.binary
       // The host's optional local policy sees only a verified public payload
       // in independent memory. Never expose the retained forwarding buffer.
       if (priority && s.events.has(e.id)) {
@@ -700,12 +702,13 @@ export async function createHost({
               allowed: (peer) =>
                 !!standing(peer, target.ref) &&
                 [...handles].some((h) => h.s === target && permitted(h)),
-              async admit({ key, peer, line, id, token }, valid) {
+              async admit({ key, peer, line, binary }, valid) {
+                const id = hex(binary.raw!)
                 if (application)
                   return acceptApp(target, line, peer, {
                     id,
                     valid,
-                    hint: token,
+                    binary,
                   })
                 if (!key) return
                 const author = await publicId(key)
@@ -720,7 +723,7 @@ export async function createHost({
                   { key: hex(key), version: 1 },
                   null,
                   null,
-                  { id, valid, hint: token },
+                  { id, valid, binary },
                 )
               },
             })

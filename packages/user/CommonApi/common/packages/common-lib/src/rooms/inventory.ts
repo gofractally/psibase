@@ -1,5 +1,6 @@
 // Public room inventory. Rust owns the schema and byte vectors in XRooms/tests/inventory.rs.
 import { PsszSchema } from '../../../../../../../../external/psio/js/src/pssz.ts'
+import { BinaryId } from './inventory-id.ts'
 import { inventorySchema } from './inventory-schema.ts'
 import { bytes, hex } from './codec.ts'
 
@@ -24,7 +25,10 @@ type Reply = {
   key: Uint8Array | null
   line: Uint8Array
 }
-import type { RecordView } from '../../../../../../../../external/psio/js/src/pssz.ts'
+import type {
+  PsszCursor,
+  RecordView,
+} from '../../../../../../../../external/psio/js/src/pssz.ts'
 export const inventory = PsszSchema.decode(inventorySchema).type<
   Inventory,
   RecordView
@@ -36,35 +40,43 @@ export const compact = (id: InventoryId): id is bigint => typeof id === 'bigint'
 export const short = (id: InventoryId) =>
   compact(id) ? id : BigInt('0x' + id.slice(0, 16))
 
-function split(ids: InventoryId[]): [bigint[], Uint8Array[]] {
+type Outbound = InventoryId | BinaryId
+function split(ids: Outbound[]): [bigint[], Uint8Array[]] {
   const hints = [],
     exact = []
   for (const id of ids) {
-    if (compact(id)) hints.push(id)
+    if (id instanceof BinaryId) {
+      if (id.raw) exact.push(id.raw)
+      else hints.push(id.wireHint())
+    } else if (compact(id)) hints.push(id)
     else exact.push(bytes(id))
   }
   return [hints, exact]
 }
 
-export function encodeInventory(
+export function encodeInventory<T extends Entry>(
   scope: Uint8Array,
-  advertised: InventoryId[],
-  requested: InventoryId[],
-  entries: Entry[],
+  advertised: Outbound[],
+  requested: Outbound[],
+  entries: T[],
   effort = 1,
   application = false,
+  replyId: (entry: T) => Uint8Array = (e) => bytes(e.id),
 ) {
   const [offers, exact_offers] = split(advertised)
   const [wants, exact_wants] = split(requested)
-  const replies = entries.slice(0, MAX_LINES).map(({ id, key, line }) => ({
-    id: bytes(id),
-    key: application
-      ? null
-      : typeof key === 'string'
-        ? bytes(key)
-        : (key ?? null),
-    line,
-  }))
+  const replies = entries.slice(0, MAX_LINES).map((entry) => {
+    const { key, line } = entry
+    return {
+      id: replyId(entry),
+      key: application
+        ? null
+        : typeof key === 'string'
+          ? bytes(key)
+          : (key ?? null),
+      line,
+    }
+  })
   const packet = {
     scope,
     effort,
@@ -109,50 +121,79 @@ export function inventoryScope(frame: Uint8Array) {
   }
 }
 
-function ids(hints: bigint[], exact: Uint8Array[]): InventoryId[] {
-  return exact.length ? [...hints, ...exact.map(hex)] : hints
+// PSIO has already validated the shape, offsets and bounds. Check the whole
+// room policy before applying even the first advertisement or work hint.
+export function validInventory(
+  packet: PsszCursor,
+  anchored: boolean,
+  application: boolean,
+) {
+  const effort = packet.get('effort').byte(0)
+  if (effort < 1 || effort > (anchored ? 8 : 1)) return false
+  const advertised =
+    packet.get('offers').length + packet.get('exact_offers').length
+  const requested =
+    packet.get('wants').length + packet.get('exact_wants').length
+  const replies = packet.get('replies')
+  if (
+    advertised > MAX_IDS ||
+    requested > MAX_IDS ||
+    !(advertised || requested || replies.length)
+  )
+    return false
+  for (let i = 0; i < replies.length; ++i) {
+    const reply = replies.at(i)
+    const key = reply.get('key').optional()
+    const length = reply.get('line').byteLength
+    if (
+      application
+        ? key !== null || !length
+        : !key || (key.byte(0) !== 2 && key.byte(0) !== 3) || length < 6
+    )
+      return false
+  }
+  return true
 }
 
-// Validate once while decoding. Borrowed bytes never outlive receive()
-// unless the pull queue takes its own snapshot.
+// Materialized adapter for tests and diagnostics. Production consumes cursors.
+function ids(hints: PsszCursor, exact: PsszCursor) {
+  const result: InventoryId[] = []
+  for (let i = 0; i < hints.length; ++i) result.push(hints.at(i).bigint())
+  for (let i = 0; i < exact.length; ++i) result.push(hex(exact.at(i).bytes()))
+  return result
+}
+const diagnostic = inventory.validatedReader({ rejectUnknown: true })
+
 export function unpack(
   frame: Uint8Array,
   anchored = false,
   application = false,
 ) {
   if (!(frame instanceof Uint8Array) || frame.length > MAX_PACKET) return
-  let packet: Inventory
   try {
-    packet = inventory.decode(frame, { rejectUnknown: true, borrowBytes: true })
+    return diagnostic.read(frame, (packet) => {
+      if (!validInventory(packet, anchored, application)) return
+      const list = packet.get('replies')
+      const replies: Reply[] = []
+      for (let i = 0; i < list.length; ++i) {
+        const entry = list.at(i)
+        const id = hex(entry.get('id').bytes())
+        replies.push({
+          hint: short(id),
+          id,
+          key: entry.get('key').optional()?.bytes() ?? null,
+          line: entry.get('line').bytes(),
+        })
+      }
+      return {
+        scope: packet.get('scope').bytes(),
+        effort: packet.get('effort').byte(0),
+        offers: ids(packet.get('offers'), packet.get('exact_offers')),
+        wants: ids(packet.get('wants'), packet.get('exact_wants')),
+        replies,
+      }
+    })
   } catch {
     return
-  }
-  const { scope, effort, offers, wants, exact_offers, exact_wants } = packet
-  if (effort < 1 || effort > (anchored ? 8 : 1)) return
-  const advertised = offers.length + exact_offers.length
-  const requested = wants.length + exact_wants.length
-  if (
-    advertised > MAX_IDS ||
-    requested > MAX_IDS ||
-    !(advertised || requested || packet.replies.length)
-  )
-    return
-  const replies: Reply[] = []
-  for (const { id: raw, key, line } of packet.replies) {
-    if (
-      application
-        ? key !== null || !line.length
-        : !key || (key[0] !== 2 && key[0] !== 3) || line.length < 6
-    )
-      return
-    const id = hex(raw)
-    replies.push({ hint: short(id), id, key, line })
-  }
-  return {
-    scope,
-    effort,
-    offers: ids(offers, exact_offers),
-    wants: ids(wants, exact_wants),
-    replies,
   }
 }
