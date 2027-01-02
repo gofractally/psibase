@@ -1,9 +1,10 @@
 // Which origins a supervisor frame takes for an app of its network (origin.ts).
+import { DockEnrollRefused, type DockEnrollWhy, type DockEnrollment } from "@psibase/common-lib";
 import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { DOCK_APP as LIBRARY_DOCK_APP } from "../../../../CommonApi/common/packages/common-lib/src/dock";
+import { DOCK_APP as LIBRARY_DOCK_APP, DockEnrollRefused as DockModuleEnrollRefused } from "../../../../CommonApi/common/packages/common-lib/src/dock";
 import { DOCK_APP, ofThisNetwork, originOfApp, serviceFromOrigin, underDock } from "./origin";
 
 const ME = "https://supervisor.psibase.example:8443";
@@ -119,5 +120,13 @@ describe("an app's page shown by the dock", () => {
     it("is not, where the browser lists no ancestors", () => {
         expect(underDock(undefined, ME)).toBe(false);
         expect(underDock([], ME)).toBe(false);
+    });
+});
+
+describe("what the shared library's entry hands an app's page for a new account's round", () => {
+    it("is the dock module's own refusal, with the names of its reasons and of what became of the round", () => {
+        const why: DockEnrollWhy = "busy";
+        const became: DockEnrollment = { state: "none" };
+        expect([DockEnrollRefused, new DockEnrollRefused(why, "").why, became.state]).toEqual([DockModuleEnrollRefused, "busy", "none"]);
     });
 });
