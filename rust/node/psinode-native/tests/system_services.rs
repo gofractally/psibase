@@ -16983,6 +16983,108 @@ fn a_transaction_asks_the_event_indexer_nothing() {
     assert_eq!(every_call(&after), every_call(&before));
 }
 
+/// A service that makes a new key provable (`merkleSet`) whenever it is
+/// called, whatever the method. The key is a number of `getSequence`, which
+/// no other call is given.
+fn makes_a_key_provable() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "getSequence" (func $sequence (result i64)))
+  (import "env" "merkleSet" (func $set (param i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (i64.store (i32.const 0) (call $sequence))
+    (call $set (i32.const 0) (i32.const 8) (i32.const 0) (i32.const 8))))"#,
+    )
+    .unwrap()
+}
+
+/// A billing service that takes being named and refuses, by a trap, every
+/// call after it: each transaction's start and end.
+fn refuses_every_transaction() -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (if (i64.ne (local.get 2) (i64.const {named})) (then (unreachable)))))"#,
+        named = MethodNumber::from("startBilling").value as i64,
+    ))
+    .unwrap()
+}
+
+/// How many paths the state at the head commits to.
+fn provable_keys(chain: &Chain) -> usize {
+    let bc = chain.block();
+    let mut key = Vec::new();
+    let mut count = 0;
+    while let Some(row) = bc
+        .db
+        .kv_greater_equal_raw(DbId::MerkleRows, &key, 0)
+        .unwrap()
+    {
+        key = row.key.to_vec();
+        key.push(0);
+        count += 1;
+    }
+    count
+}
+
+// NO BILLING SERVICE CAN STOP A BLOCK'S START, not by what the start stores
+// either. The event indexer, which a block's start calls, makes a key
+// provable there, and that is counted as storage (216 bytes). The billing
+// service that is named refuses every transaction. Every transaction
+// fails, one that calls the same service among them, and leaves no key; the
+// blocks go on, each with its one key more. The bytes are not lost: Transact
+// keeps them for the next end (`start_bytes`).
+// (That the transaction fails by the billing service and not by the call is
+// shown first, with a billing service that takes every call.)
+// FAULTS this fails from: a billing service called at a block's start; a
+// key that the node, or Transact, refuses there for what it costs; the
+// 216 bytes not counted at a block's start.
+#[test]
+fn a_blocks_start_makes_a_key_provable_though_the_billing_service_refuses_all() {
+    let more = vec![
+        ("biller", 0, takes_every_call()),
+        ("refuser", 0, refuses_every_transaction()),
+        ("indexer", 0, makes_a_key_provable()),
+    ];
+    let mut chain = chain_with_billers("billing-start-not-refused", more, Some("biller"));
+    let as_transact = |chain: &mut Chain, method: &str, service: &str| {
+        let args = psio::to_pssz(&(account(service),));
+        let done = chain.call_started("transact", "transact", method, args);
+        assert_eq!(done, Ok(Vec::new()), "{method}");
+    };
+    // A block of its start and one transaction, which calls `indexer`:
+    // what the transaction failed with, and the keys each of the two left.
+    let a_block = |chain: &mut Chain| {
+        let before = provable_keys(chain);
+        let bc = chain.block();
+        bc.call_start_block().expect("a block starts");
+        let asks = action("alice", "indexer", "any", Vec::new());
+        let (_, result) = bc.push_transaction(signed(tapos_of(chain, 10), vec![asks]), true, true);
+        chain.finish(bc);
+        (
+            result.err().map(|e| e.what()),
+            provable_keys(chain) - before,
+        )
+    };
+    assert_eq!(a_block(&mut chain), (None, 1), "no indexer is named yet");
+    as_transact(&mut chain, "regEvIdx", "indexer");
+    assert_eq!(a_block(&mut chain), (None, 2), "the start's and alice's");
+
+    as_transact(&mut chain, "setBillingService", "refuser");
+    for block in 0..3 {
+        let stored = start_bytes_net(&chain);
+        let (failed, keys) = a_block(&mut chain);
+        assert!(failed.is_some(), "block {block}: a transaction was taken");
+        assert_eq!(keys, 1, "block {block}: the start's alone");
+        let stored = start_bytes_net(&chain) - stored;
+        assert!(stored >= 216, "block {block}: {stored} bytes kept");
+    }
+}
+
 // THE END NAMES THE SERVICES THAT RAN (gofractally/psibase#3275;
 // doc/consensus/service-count.md, "What a privileged service is told").
 // Transact asks the node once, at the end of a transaction and only where
