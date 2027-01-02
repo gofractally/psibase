@@ -102,7 +102,7 @@ class TestSites(unittest.TestCase):
             reply.raise_for_status()
             self.assertEqual(reply.headers['Cache-Control'], 'no-cache')
             quoted = reply.headers['ETag']
-            self.assertEqual(reply.headers['Vary'], 'Accept-Encoding')
+            self.assertEqual(reply.headers['Vary'], 'Accept-Encoding, Sec-Fetch-Dest')
         # An entity tag is quoted; the version it names is what is inside
         self.assertRegex(quoted, r'^"[0-9A-Fa-f]{16}"$')
         etag = quoted[1:-1]
@@ -1550,6 +1550,8 @@ class TestSites(unittest.TestCase):
 
         (status, text, default_policy, cache, etag) = served('/app.js', 'foo')
         self.assertEqual((status, text, cache), (200, 'foo script', 'no-cache'))
+        self.assertIn(";frame-ancestors 'self' home.%s;" % a.hostname, default_policy)
+        self.assertNotIn('{{', default_policy)
         (_, _, _, _, bar_etag) = served('/app.js', 'bar')
 
         # No configuration row: a directory serves its index, a route is missing, files are cached
@@ -1663,7 +1665,7 @@ class TestSites(unittest.TestCase):
 
     def assertDefaultPage(self, response, page):
         self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.headers.get('Vary'), 'Accept, Accept-Encoding')
+        self.assertEqual(response.headers.get('Vary'), 'Accept, Accept-Encoding, Sec-Fetch-Dest')
         self.assertNotIn('ETag', response.headers)
         self.assertEqual(response.headers.get('Content-Encoding'), 'br')
         self.assertEqual(response.raw.read(decode_content=False), page)

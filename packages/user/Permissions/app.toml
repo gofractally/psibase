@@ -10,11 +10,10 @@ account = "perms"
 [pages]
 entry = "ui/src/main.tsx"
 
-# The four lines in which this site's policy is not the one every app's pages
+# The three lines in which this site's policy is not the one every app's pages
 # get: with them it is the policy a site with no policy of its own is served
 # with, which is what this site has today.
 [pages.policy]
 img-src = "'self' data: profiles.{{root}}/avatar/ branding.{{root}}"
 connect-src = "'self' profiles.{{root}} tokens.{{root}}"
 frame-src = "supervisor.{{root}}"
-frame-ancestors = "'self'"

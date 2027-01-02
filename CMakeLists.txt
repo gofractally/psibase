@@ -1165,8 +1165,9 @@ psibase_package(
         # The page's address names an account and a tab by its path (`/<account>/<tab>`, which Home shows at
         # home.<network>/@accounts/<account>/<tab>): single-page (`_spa`), so that such a path is the page.
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/site-settings/_spa /_spa
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/site-postinstall.json
     DEPENDS ${Plugins_DEP} ${Accounts_js_DEP} ClientPlugins
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -2014,7 +2015,8 @@ psibase_package(
         # Its settings are files of that folder, word for word what `sites` was told in postinstall.
         SITE GLOB ${CMAKE_CURRENT_BINARY_DIR}/book/html/* /
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/doc/site-settings/_csp /_csp
-    PACKAGE_DEPENDS "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/doc/postinstall.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     DEPENDS doc ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
 )
 

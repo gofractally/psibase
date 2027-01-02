@@ -57,6 +57,15 @@ namespace SystemService
    using FrontPageTable = psibase::Table<FrontPageRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(FrontPageTable)
 
+   // An app that offers a page at its own address (see `setOwnAddress`).
+   struct OwnAddressRow
+   {
+      psibase::AccountNumber account;
+   };
+   PSIO_REFLECT(OwnAddressRow, account)
+   using OwnAddressTable = psibase::Table<OwnAddressRow, &OwnAddressRow::account>;
+   PSIO_REFLECT_TYPENAME(OwnAddressTable)
+
    /// The `http-server` service routes HTTP requests to the appropriate service
    ///
    /// See [C++ Web Services](../development/services/cpp-service/reference/web-services.md) or
@@ -97,7 +106,7 @@ namespace SystemService
       // (setFrontPage): the dock. Its account, the same name as `dockHost`
       // (HttpServerRequest.hpp) and common-lib's `DOCK_APP` (dock.ts).
       static constexpr auto frontPageDefault = psibase::AccountNumber("home");
-      using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable, FrontPageTable>;
+      using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable, FrontPageTable, OwnAddressTable>;
 
       using Session = psibase::SessionTables<PendingRequestTable, PqlSchemaTable>;
 
@@ -217,7 +226,9 @@ namespace SystemService
 
       /// Constructs a URL for a sibling subdomain under the same root host.
       /// If `keepTarget` is true, the original path and query are preserved;
-      /// otherwise the URL points to the subdomain root.
+      /// otherwise the URL points to the subdomain root. The URL has the
+      /// port of the request's `Host` header where that is a number; any
+      /// other text after the host's last colon is left out.
       std::string getSiblingUrl(const psibase::HttpRequest& req,
                                 std::optional<std::int32_t> socket,
                                 psibase::AccountNumber      destination,
@@ -265,8 +276,33 @@ namespace SystemService
       /// This is the network's choice, not an app's: only this service may
       /// set it (a boot package does, as this service). It moves the bare
       /// name and nothing else: unlike a redirect an app sets on its own
-      /// subdomain, it leaves every app's own host serving that app.
+      /// subdomain, it leaves every app's own host serving that app. One
+      /// thing more is true of the front page app: a browser tab at its
+      /// own address is not sent into the dock (`setOwnAddress`).
       void setFrontPage(psibase::AccountNumber app);
+
+      /// Says whether the sender's subdomain offers a page at its own
+      /// address (gofractally/psibase#2892). By default it does not: a
+      /// browser tab that opens an address of the subdomain is sent to
+      /// the same place inside the dock, `home.<root>/@<app>/<path>`
+      /// (303), which shows the app's page in a frame. The subdomain of
+      /// an app that says it does is served to a tab as it is to a frame.
+      /// A client that does not say it loads a tab's document
+      /// (`Sec-Fetch-Dest: document`) is served at the app's own address
+      /// either way. The whole rule:
+      /// [HTTP requests](../specifications/app-architecture/http-requests.md#own-address-redirect).
+      ///
+      /// The dock says it of itself, and nothing is sent to it until it
+      /// has: on a network where `home` has not said that it has a page
+      /// at its own address, every app's address is served to a tab.
+      ///
+      /// An app says it for itself, in a row of its own: whether the app
+      /// is public (`setPublic`) is another question. A sub-account,
+      /// which has no subdomain, is refused.
+      void setOwnAddress(bool ownAddress);
+
+      /// Whether `app` offers a page at its own address (`setOwnAddress`).
+      bool hasOwnAddress(psibase::AccountNumber app);
    };
    PSIO_REFLECT(HttpServer,
                 method(sendProds, action),
@@ -287,7 +323,9 @@ namespace SystemService
                 method(clearRedirect),
                 method(setPublic, isPublic),
                 method(isPublic, app),
-                method(setFrontPage, app))
+                method(setFrontPage, app),
+                method(setOwnAddress, ownAddress),
+                method(hasOwnAddress, app))
 
    PSIBASE_REFLECT_TABLES(HttpServer, HttpServer::Tables, HttpServer::Session)
 }  // namespace SystemService

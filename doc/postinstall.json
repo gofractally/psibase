@@ -1,0 +1,10 @@
+[
+    {
+        "sender": "docs",
+        "service": "http",
+        "method": "setOwnAddress",
+        "data": {
+            "ownAddress": true
+        }
+    }
+]

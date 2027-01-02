@@ -291,7 +291,7 @@ await step("the compressed file, fetched whole by its name in the page: sent as 
     }, url);
     const want = crypto.createHash("sha256").update(TEXT).digest("hex");
     check(got.status === 200 && got.length === TEXT.length && got.digest === want, `the page was given ${got.length} bytes, sha256 ${got.digest.slice(0, 16)}; the file is ${TEXT.length} bytes, sha256 ${want.slice(0, 16)}`);
-    check(got.encoding === "br" && got.vary === "Accept-Encoding" && got.type === "text/plain; charset=utf-8", `Content-Encoding ${got.encoding}, Vary ${got.vary}, Content-Type ${got.type}`);
+    check(got.encoding === "br" && got.vary === "Accept-Encoding, Sec-Fetch-Dest" && got.type === "text/plain; charset=utf-8", `Content-Encoding ${got.encoding}, Vary ${got.vary}, Content-Type ${got.type}`);
     // By its id (the tag): the stored bytes as they are, more than one part of them, which decompress to the file.
     const id = got.tag.replace(/"/g, "");
     const stored = await context.request.get(`${FILES}/ipfs/${id}`);
@@ -311,11 +311,11 @@ await step("the compressed file, fetched whole by its name in the page: sent as 
             return { head, status: Number(head.split(" ")[1]), of: (name) => head.match(new RegExp(`^${name}: (.*)$`, "im"))?.[1]?.trim(), body: fs.readFileSync(out) };
         };
         const whole = curl("-H", "Accept-Encoding: br");
-        check(whole.status === 200 && whole.of("Content-Encoding") === "br" && whole.of("Vary") === "Accept-Encoding", `curl, taking Brotli: ${whole.head.split("\r\n").slice(0, 12).join(" | ")}`);
+        check(whole.status === 200 && whole.of("Content-Encoding") === "br" && whole.of("Vary") === "Accept-Encoding, Sec-Fetch-Dest", `curl, taking Brotli: ${whole.head.split("\r\n").slice(0, 12).join(" | ")}`);
         check(Number(whole.of("Content-Length")) === bytes.length && whole.body.equals(bytes), `curl was sent ${whole.body.length} bytes (Content-Length ${whole.of("Content-Length")}); ${bytes.length} are stored`);
         check(zlib.brotliDecompressSync(whole.body).equals(TEXT), "what curl was sent does not decompress to the file");
         const none = curl();
-        check(none.status === 406 && none.of("Vary") === "Accept-Encoding" && !none.of("Content-Encoding"), `curl, not taking Brotli: ${none.head.split("\r\n").slice(0, 8).join(" | ")}`);
+        check(none.status === 406 && none.of("Vary") === "Accept-Encoding, Sec-Fetch-Dest" && !none.of("Content-Encoding"), `curl, not taking Brotli: ${none.head.split("\r\n").slice(0, 8).join(" | ")}`);
         const range = curl("-H", "Accept-Encoding: br", "-H", `Range: bytes=${(1 << 20) - 50}-${(1 << 20) + 49}`);
         check(range.status === 206 && range.body.equals(bytes.subarray((1 << 20) - 50, (1 << 20) + 50)), `a range of the stored bytes across a part's end: ${range.status}, ${range.body.length} bytes`);
         viaCurl = `; curl with "Accept-Encoding: br": 200, Content-Encoding: br, Content-Length: ${whole.of("Content-Length")}; without: 406; a range across the end of the first part: 206`;

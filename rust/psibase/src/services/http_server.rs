@@ -122,7 +122,9 @@ mod service {
 
     /// Constructs a URL for a sibling subdomain under the same root host.
     /// If `keepTarget` is true, the original path and query are preserved;
-    /// otherwise the URL points to the subdomain root.
+    /// otherwise the URL points to the subdomain root. The URL has the
+    /// port of the request's `Host` header where that is a number; any
+    /// other text after the host's last colon is left out.
     #[action]
     fn getSiblingUrl(
         req: HttpRequest,
@@ -179,9 +181,40 @@ mod service {
     /// subdomain) leads to. Until it is set, that is `home`, the dock: the
     /// base system has no other front page. Only this service may set it.
     /// It moves the bare name and nothing else: every app's own host goes
-    /// on serving that app.
+    /// on serving that app. One thing more is true of the front page app:
+    /// a browser tab at its own address is not sent into the dock
+    /// (`setOwnAddress`).
     #[action]
     fn setFrontPage(app: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// Says whether the sender's subdomain offers a page at its own
+    /// address. By default it does not: a browser tab that opens an
+    /// address of the subdomain is sent to the same place inside the
+    /// dock, `home.<root>/@<app>/<path>` (303), which shows the app's page
+    /// in a frame. The subdomain of an app that says it does is served to
+    /// a tab as it is to a frame. A client that does not say it loads a
+    /// tab's document (`Sec-Fetch-Dest: document`) is served at the app's
+    /// own address either way. The whole rule is in the book, under
+    /// "HTTP requests"
+    /// (doc/src/specifications/app-architecture/http-requests.md).
+    ///
+    /// The dock says it of itself, and nothing is sent to it until it
+    /// has: on a network where `home` has not said that it has a page at
+    /// its own address, every app's address is served to a tab.
+    ///
+    /// An app says it for itself, in a row of its own: whether the app is
+    /// public (`setPublic`) is another question. A sub-account, which has
+    /// no subdomain, is refused.
+    #[action]
+    fn setOwnAddress(ownAddress: bool) {
+        unimplemented!()
+    }
+
+    /// Whether `app` offers a page at its own address (`setOwnAddress`).
+    #[action]
+    fn hasOwnAddress(app: AccountNumber) -> bool {
         unimplemented!()
     }
 }
