@@ -6456,6 +6456,16 @@ namespace
       trx.actions = std::move(actions);
       return t.signTransaction(std::move(trx));
    }
+   SignedTransaction sequencedTrxWhole(TestChain&          t,
+                                       std::vector<Action> actions,
+                                       std::uint64_t       sequence)
+   {
+      Transaction trx;
+      t.fillTaposSequenced(trx, 0);
+      trx.tapos.expiration = TimePointSec{Seconds{static_cast<std::int64_t>(sequence)}};
+      trx.actions          = std::move(actions);
+      return t.signTransaction(std::move(trx));
+   }
    // A chain with alice and bob, in a block of its own that tests fill
    struct ReplayChain
    {
@@ -6519,6 +6529,70 @@ TEST_CASE("Transact sequenced: at most an hour above the block's time")
    CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 3)}, secondsOf(t) + 3600)).succeeded());
    // (0 is no sequence.)
    CHECK(c.push(sequencedTrx(t, {nopOf(c.bob, 4)}, 0)).failed("transaction sequence must be above 0"));
+}
+
+TEST_CASE("Transact sequenced: a sequence above 32 bits is stored whole, and read whole")
+{
+   ReplayChain c;
+   auto&       t = c.t;
+   t.startBlock(TimePointSec{Seconds{std::int64_t{0xffff'ffff} - 1000}});
+   const std::uint64_t whole = (std::uint64_t{1} << 32) + 5;
+   CHECK(c.push(sequencedTrxWhole(t, {nopOf(c.alice, 1)}, whole)).succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == whole);
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 2)}, 6))
+             .failed("transaction sequence 6 is not above the last of alice, 4294967301"));
+   CHECK(c.push(sequencedTrxWhole(t, {nopOf(c.alice, 3)}, whole))
+             .failed("transaction sequence 4294967301 is not above the last of alice, 4294967301"));
+   CHECK(c.push(sequencedTrxWhole(t, {nopOf(c.alice, 4)}, whole + 1)).succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == whole + 1);
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.bob, 5)}, 0xffff'ffffu)).succeeded());
+   t.finishBlock();
+
+   auto asked = [&](std::string_view name, std::string_view member)
+   {
+      const std::string query = "query { getAccount(accountName: \"" + std::string{name} +
+                                "\") { " + std::string{member} + " } }";
+      auto reply = t.post(Accounts::service, "/graphql", GraphQLBody{query});
+      return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
+   };
+   auto refusalFor = [](std::string_view name)
+   {
+      return "the last transaction sequence of " + std::string{name} +
+             " is above the 32 bits it is answered in";
+   };
+   for (std::string_view member : {"txSequence", "authService"})
+   {
+      const auto alices = asked("alice", member);
+      INFO(member << ": " << alices.second);
+      CHECK(alices.first == HttpStatus::internalServerError);
+      CHECK(alices.second.find(refusalFor("alice")) != std::string::npos);
+   }
+   const auto bobs = asked("bob", "txSequence");
+   INFO(bobs.second);
+   REQUIRE(bobs.first == HttpStatus::ok);
+   const auto answer = psio::from_ijson<psio::json_value>(
+       std::span<const char>{bobs.second.data(), bobs.second.size()});
+   const auto* data = answer.find("data");
+   REQUIRE(data != nullptr);
+   const auto* row = data->find("getAccount");
+   REQUIRE(row != nullptr);
+   const auto* sequence = row->find("txSequence");
+   REQUIRE(sequence != nullptr);
+   CHECK(psio::to_ijson(*sequence) == "4294967295");
+
+   const auto atTheDoor =
+       pushAt(t, "block", PsszBody{sequencedTrx(t, {nopOf(c.alice, 6)}, 7)}).get();
+   ownRefusalOf(atTheDoor, "transaction sequence 7 is not above the last of alice, 4294967302: "
+                           "this or a later transaction of the account was applied");
+
+   t.startBlock();
+   CHECK(c.push(sequencedTrxWhole(t, {nopOf(c.bob, 7)}, std::uint64_t{1} << 32)).succeeded());
+   CHECK(accountRow(t, c.bob).txSequence == std::uint64_t{1} << 32);
+   t.finishBlock();
+   const auto bobsAbove = asked("bob", "txSequence");
+   INFO(bobsAbove.second);
+   CHECK(bobsAbove.first == HttpStatus::internalServerError);
+   CHECK(bobsAbove.second.find(refusalFor("bob")) != std::string::npos);
 }
 
 TEST_CASE("Transact sequenced: each account its own; the first action's sender's")
@@ -6705,10 +6779,10 @@ TEST_CASE("Accounts: a sequence is a field of the account's row, stored for tran
    const auto before    = accountRow(t, c.alice);
    CHECK(before.authSequence == 1);
    CHECK(before.txSequence == 0);
-   // The row: two names, authSequence, the four bytes of the sequence, the
+   // The row: two names, authSequence, the eight bytes of the sequence, the
    // sixteen bytes of the packed full name, the one byte of its state, and
    // the one byte a packed record of this shape begins with.
-   CHECK(rawBefore.size() == 1 + 8 + 8 + 8 + 4 + 16 + 1);
+   CHECK(rawBefore.size() == 1 + 8 + 8 + 8 + 8 + 16 + 1);
 
    CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 1)}, now + 7)).succeeded());
    const auto rawAfter = accountRaw(t, c.alice);
@@ -7024,7 +7098,7 @@ TEST_CASE("RTransact: one sender's sequenced transactions are handed out in the 
    {
    }
    // Handed out: alice's in the order of their sequences, each applied.
-   std::vector<std::uint32_t> applied;
+   std::vector<std::uint64_t> applied;
    while (auto trace = t.pushNextTransaction())
    {
       INFO(trace->error.value_or(""));
@@ -7086,6 +7160,36 @@ TEST_CASE("RTransact: a pending sequenced transaction that a later one passed is
    REQUIRE(again.contentType == "application/json");
    auto refusal = psio::from_json<PushRefusal>(textOf(again));
    CHECK(ownRefusalOf(again, refusal.text).error.trxId == idOf(lower));
+}
+
+TEST_CASE("RTransact: a pending sequenced transaction that a sequence above 32 bits passed is answered at once")
+{
+   ReplayChain c;
+   auto&       t = c.t;
+   t.startBlock(TimePointSec{Seconds{std::int64_t{0xffff'ffff} - 1000}});
+   t.setAutoBlockStart(true);
+   t.setAutoRun(false);
+   t.startBlock();
+   t.finishBlock();
+   auto lower = sequencedTrx(t, {nopOf(c.alice, 1)}, 7);
+   auto reply = pushAt(t, "block", PsszBody{lower});
+   while (t.runQueueItem())
+   {
+   }
+   CHECK(!reply.poll());
+   const std::uint64_t whole = (std::uint64_t{1} << 32) + 5;
+   REQUIRE(Result<void>{t.pushTransaction(sequencedTrxWhole(t, {nopOf(c.alice, 2)}, whole))}
+               .succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == whole);
+   CHECK(!reply.poll());
+   t.finishBlock();
+   auto answer = reply.get<PushReply>();
+   CHECK(answer.outcome == "expired");
+   CHECK(answer.id == idOf(lower));
+   REQUIRE(!!answer.error);
+   CHECK(*answer.error == "A later transaction of this account was applied; sign it again.");
+   t.startBlock();
+   CHECK(!t.pushNextTransaction());
 }
 
 TEST_CASE("RTransact: a sequenced transaction is known once its sequence is used; a pending one lives by its reference block")

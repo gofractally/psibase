@@ -999,7 +999,7 @@ fn new_account(
     )
 }
 
-fn get_account(chain: &mut Chain, name: &str) -> Option<(AccountNumber, AccountNumber, u64, u32)> {
+fn get_account(chain: &mut Chain, name: &str) -> Option<(AccountNumber, AccountNumber, u64, u64)> {
     let answer = acc(
         chain,
         "alice",
@@ -1474,7 +1474,7 @@ fn accounts_its_rows_checks_and_texts() {
                 account("db"),
                 account("auth-delg"),
                 0u64,
-                0u32,
+                0u64,
                 psibase::pack_account_name("db"),
                 0u8
             ))[..]
@@ -1646,7 +1646,7 @@ fn accounts_its_rows_checks_and_texts() {
             &mut chain,
             "bob",
             "useTxSeq",
-            psio::to_pssz(&(account("alice"), 1u32)),
+            psio::to_pssz(&(account("alice"), 1u64)),
         ),
         "only transact may use a transaction sequence",
     );
@@ -1655,11 +1655,11 @@ fn accounts_its_rows_checks_and_texts() {
             &mut chain,
             "transact",
             "useTxSeq",
-            psio::to_pssz(&(account("alice"), 5u32))
+            psio::to_pssz(&(account("alice"), 5u64))
         ),
         Ok(psio::to_pssz(&account("auth-any")))
     );
-    for sequence in [5u32, 2] {
+    for sequence in [5u64, 2] {
         no_refusal(
             acc(&mut chain, "transact", "useTxSeq", psio::to_pssz(&(account("alice"), sequence))),
             &format!("transaction sequence {sequence} is not above the last of alice, 5: this or a later transaction of the account was applied"),
@@ -1670,7 +1670,7 @@ fn accounts_its_rows_checks_and_texts() {
             &mut chain,
             "transact",
             "useTxSeq",
-            psio::to_pssz(&(account("zed"), 1u32)),
+            psio::to_pssz(&(account("zed"), 1u64)),
         ),
         "account zed does not exist",
     );
@@ -1678,6 +1678,26 @@ fn accounts_its_rows_checks_and_texts() {
         get_account(&mut chain, "alice"),
         Some((account("alice"), account("auth-any"), 0, 5))
     );
+    let above_32_bits = (1u64 << 32) + 5;
+    assert_eq!(
+        acc(
+            &mut chain,
+            "transact",
+            "useTxSeq",
+            psio::to_pssz(&(account("root"), above_32_bits))
+        ),
+        Ok(psio::to_pssz(&account("auth-delg")))
+    );
+    assert_eq!(
+        get_account(&mut chain, "root"),
+        Some((account("root"), account("auth-delg"), 0, above_32_bits))
+    );
+    for sequence in [above_32_bits, 6] {
+        no_refusal(
+            acc(&mut chain, "transact", "useTxSeq", psio::to_pssz(&(account("root"), sequence))),
+            &format!("transaction sequence {sequence} is not above the last of root, 4294967301: this or a later transaction of the account was applied"),
+        );
+    }
 
     // setAuthServ asks the auth service (canAuthUserSys), then counts
     assert_eq!(
@@ -1818,7 +1838,7 @@ fn accounts_its_rows_checks_and_texts() {
                 account("longname1"),
                 account("auth-any"),
                 0u64,
-                0u32,
+                0u64,
                 psibase::pack_account_name("longname1"),
                 1u8
             ))[..]
@@ -1841,7 +1861,7 @@ fn accounts_its_rows_checks_and_texts() {
         acc(&mut chain, "bob", "decider", who("longname1+1")),
         is("auth-any")
     );
-    let sequence = |name: &str, n: u32| psio::to_pssz(&(account(name), n));
+    let sequence = |name: &str, n: u64| psio::to_pssz(&(account(name), n));
     assert_eq!(
         acc(&mut chain, "transact", "useTxSeq", sequence("longname1", 1)),
         is("accounts")

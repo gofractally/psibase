@@ -354,7 +354,7 @@ namespace SystemService
    // TODO(cpp-catch-up): the action `decider`, and the auth interface
 
    psibase::AccountNumber Accounts::useTxSeq(psibase::AccountNumber account,
-                                             std::uint32_t          sequence)
+                                             std::uint64_t          sequence)
    {
       check(getSender() == Transact::service, "only transact may use a transaction sequence");
       auto accountTable = open<AccountTable>();
