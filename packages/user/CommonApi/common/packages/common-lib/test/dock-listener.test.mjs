@@ -261,7 +261,7 @@ test("`enrollment` asks the dock each time and resolves with the shapes it knows
         { state: "none", name: "alice" },
         { state: "made", name: "alice", request, owner, active, beside: "x" },
         { state: "active", name: "alice", request, owner, active },
-        { state: "cancelled", name: "alice", request, words: "alice is already an account.", owner },
+        { state: "cancelled", name: "alice", request, words: "alice is already taken. Choose another name.", owner },
     ];
     const sent = visitorInDock(() => answers.shift());
     const got = [];
@@ -270,7 +270,7 @@ test("`enrollment` asks the dock each time and resolves with the shapes it knows
         { state: "none" },
         { state: "made", name: "alice", request, owner, active },
         { state: "active", name: "alice", request, owner, active },
-        { state: "cancelled", name: "alice", request, words: "alice is already an account." },
+        { state: "cancelled", name: "alice", request, words: "alice is already taken. Choose another name." },
     ]);
     assert.deepEqual(sent.map((s) => [s.request, s.to, s.transfer.length]), Array(4).fill([{ dock: 1, type: "enrollment" }, DOCK, 1]));
 });

@@ -28,6 +28,7 @@
 // and cross only as bytes on ports.
 //
 // Nothing here touches the page: what it needs is handed in, so that it is tested without a browser.
+import { isAccountName } from "../../../../shared-ui/lib/account-form.ts";
 import type { HostFrame } from "./carry";
 import { address, isApp, isRoute } from "./desk";
 import { fromHex, toHex } from "./hex";
@@ -48,7 +49,9 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  * proved-send.ts.)
  *
  * `cancelled`: by why the round made no vault, for the new name.
- *   taken, held, not-read   in the words the vault's page has for each (Vault ui passkey/page.ts `create`).
+ *   taken                   in the dock's own words: the vault's page was told by the chain that the name is an
+ *                           account's (Vault ui passkey/page.ts `create`), and what a person can do next is said.
+ *   held, not-read          in the words the vault's page has for each (there).
  *   no-secret               in the vault's own words too (Vault ui passkey/passkey.ts `createPasskey`). The passkey
  *                           the device made stays on the device and opens nothing: no vault was made with it.
  *   not-made                one sentence for every end it stands for: the person gave the passkey up; the network
@@ -68,23 +71,23 @@ export const SAID = {
         "bad-name": (name: string | undefined) => (name === undefined ? "That is not an account name." : `${name} is not an account name.`),
         "bad-request": "The request value is 16 to 128 bytes.",
         "bad-resume": "That is not a path of this app.",
-        busy: "Another account round is open in this tab.",
+        busy: "A new account is already being set up in this tab.",
         "not-read": "The network could not be asked. Try again.",
         "sign-in": "Sign in to send this transaction.",
         "not-made": "No new account is being made in this tab.",
         "bad-transaction": "That is not one signed transaction with one action of this app.",
         "on-its-way": "A transaction of this app is already on its way.",
-        "in-a-block": "This new account's transaction is already in a block.",
+        "in-a-block": "The network already has this new account's request.",
         "not-sent": NOT_SENT,
         "no-answer": "No answer came. It may still be taken.",
     },
     cancelled: {
-        taken: (name: string) => `${name} is already an account.`,
+        taken: (name: string) => `${name} is already taken. Choose another name.`,
         held: (name: string) => `This browser already has a vault for ${name}.`,
         "not-read": (name: string) => `The network could not be asked about ${name}. No passkey was made.`,
         "no-secret": () => "This device made a passkey, but it can't produce the secret this network derives your keys from.",
         "not-made": (name: string) => `Setting up a passkey for ${name} was not completed.`,
-        "kept-apart": (name: string) => `${name} was not set up in this browser. Try again on another device.`,
+        "kept-apart": (name: string) => `${name} was not set up in this browser. Try another browser or another device.`,
     } satisfies Record<Cause, (name: string) => string>,
 } as const;
 
@@ -235,7 +238,9 @@ export const enrollDesk = (hands: {
         const no = await gate(app, inFront);
         if (no) return refused(no);
         const { name, request, resume } = asked;
-        if (!isApp(name) || !hands.mayBeAccount(name)) return { ok: false, why: "bad-name", words: SAID.refused["bad-name"](shown(name)) };
+        // THE NEW NAME IS AN ACCOUNT'S, NOT AN APP'S: the tree's one rule for an account's name (`isAccountName`: it
+        // may begin with a digit, which an app's name may not), and the chain's own rule for its number.
+        if (typeof name !== "string" || !isAccountName(name) || !hands.mayBeAccount(name)) return { ok: false, why: "bad-name", words: SAID.refused["bad-name"](shown(name)) };
         if (!(request instanceof Uint8Array) || request.length < REQUEST_MIN || request.length > REQUEST_MAX) return refused("bad-request");
         if (!isRoute(resume) || resume.length > RESUME_MAX) return refused("bad-resume");
         // ONE ROUND AT A TIME IN THIS TAB: not while an `enroll` taken here has not left, and not while this tab's
@@ -302,6 +307,7 @@ export const enrollDesk = (hands: {
 
     /**
      * A VISITOR'S `submit-signed`: sent only where ALL of this holds, looked at in this order; else refused in words.
+     *   the network has said that nobody is signed in (while it has not said who is: `not-read`);
      *   the frame is in front;
      *   it is the host's sign-up app's (another app's, or where the host names none: `sign-in`, as any guest's);
      *   this tab holds that app's round, and a vault was made for it and the chain's record does not name its keys yet;
@@ -362,8 +368,10 @@ export const enrollDesk = (hands: {
             };
             if (data.type === "enroll") return answer(enroll(app, data, inFront));
             if (data.type === "enrollment") return answer(enrollment(app, inFront));
-            // (ONLY A VISITOR'S: where somebody is signed in, or the network has not said who is, the message is not taken here.)
-            if (data.type === "submit-signed" && hands.who() === null) return answer(submit(app, data.signed, inFront));
+            // (NOT WHERE SOMEBODY IS SIGNED IN: that frame's message is not taken here. WHILE THE NETWORK HAS NOT SAID
+            // WHO IS, nobody's transaction is sent, whoever they turn out to be: it is refused here as not read, with
+            // that code, and the supervisor's frame is not asked.)
+            if (data.type === "submit-signed" && typeof hands.who() !== "string") return answer(submit(app, data.signed, inFront));
             return false;
         },
         shown() {
