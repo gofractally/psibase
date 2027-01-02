@@ -1,0 +1,5 @@
+error: A key of a table declared over a record takes the record alone: `fn key(row: &Record) -> Key`
+  --> tests/refused/a_key_that_does_not_take_the_record.rs:15:9
+   |
+15 |         fn by_owner(&self) -> u64 {
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -1,0 +1,11 @@
+error: `interface` names a module by its path
+ --> tests/refused/a_module_named_by_no_path.rs:4:5
+  |
+4 | mod interface_that_is_no_path {}
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `tables` names a module by its path
+  --> tests/refused/a_module_named_by_no_path.rs:11:5
+   |
+11 | mod tables_that_are_no_path {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^

@@ -1,0 +1,5 @@
+error: `record` names the type of the table's rows
+ --> tests/refused/a_record_that_is_no_type.rs:6:16
+  |
+6 |     pub struct RowTable;
+  |                ^^^^^^^^

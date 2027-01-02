@@ -1,0 +1,5 @@
+error: `service` names the constant that holds the account of the service
+ --> tests/refused/a_service_that_is_no_constant.rs:4:5
+  |
+4 | mod tables {}
+  |     ^^^^^^
