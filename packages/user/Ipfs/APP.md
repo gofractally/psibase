@@ -1166,16 +1166,17 @@ change.
 `setcode` emits where nothing that sets code can go round it: in the
 service itself, after the code row and the code are written. It is a
 system service and `merkle` a user package installed after it, so there is
-no package dependency: `setcode` emits when `merkle` and `events` have
-code and `events` has opened the tree of the block's merkle events (its
-new action `merkleOpen`: true from its `init` or its first block on).
-`ipfs` depends on `Merkle` and asks `merkleOpen` too. **Not covered: the
-code a boot sets** before that (the chain's first services and the
-packages of the boot: an emit there fails, so none is made), and code on
-a chain without `merkle`. What a chain starts with has to be attested
-some other way. **Nor the code of `merkle` and `events` themselves**: the
-emit runs through both, so it would run the code being set, and a faulty
-one could never be replaced (`Merkle/service/src/tests.rs` sets a `merkle`
+no package dependency: `setcode` emits when `merkle` has code and says a
+merkle event can be emitted (its action `merkleOpen`: true once its
+`init` has opened the tree of the block's merkle events, while it is the
+event indexer `transact` has registered). `ipfs` depends on `Merkle` and
+asks `merkleOpen` too. **Not covered: the code a boot sets** before that
+(the chain's first services and the packages of the boot: an emit there
+fails, so none is made), and code on a chain without `merkle` or with
+another event indexer. What a chain starts with has to be attested some
+other way. **Nor the code of `merkle` itself**: the emit runs through
+it, so it would run the code being set, and a faulty one could never be
+replaced (`Merkle/service/src/tests.rs` sets a `merkle`
 that fails every call). A `merkle` that fails stops every other change of
 code and of a site until it is set right.
 

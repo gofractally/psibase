@@ -99,15 +99,12 @@ namespace SystemService
    /// the execution policy the code runs under (a `setCode` that asked for
    /// 0 got the chain's default, and that is what is here).
    ///
-   /// Emitted only where a merkle event can be: the `merkle` and `events`
-   /// services are installed (they are user packages, installed after this
-   /// one), `events` is the event indexer the chain has registered
-   /// (`Transact::regEvIdx`) and `events` has opened its tree
-   /// (`events.merkleOpen`). So the
-   /// code a boot sets before that, and code on a chain without them, has
-   /// no merkle event. Nor has a change of the code of `merkle` and `events`
-   /// themselves: the emit would run the code being set, and a faulty one
-   /// could never be replaced.
+   /// Emitted only where a merkle event can be: the `merkle` service is
+   /// installed (it is a user package, installed after this one) and says
+   /// so (`merkle.merkleOpen`: its tree is open and it is the event
+   /// indexer the chain has registered). So the code a boot
+   /// sets before that has no merkle event. Nor has a change of the code
+   /// of `merkle` itself: the emit would run the code being set.
    struct CodeSet
    {
       psibase::AccountNumber account;

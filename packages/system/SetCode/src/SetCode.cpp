@@ -18,7 +18,6 @@
 #include <psibase/api.hpp>
 #include <psibase/dispatch.hpp>
 #include <services/system/SetCode.hpp>
-#include <services/system/Transact.hpp>
 
 using namespace psibase;
 
@@ -188,70 +187,33 @@ namespace SystemService
       };
       PSIO_REFLECT(MerkleService, method(emit, thread, key, value, days))
 
-      // The `events` service holds the tree of the block's merkle events
-      // from its init or its first block on. Before that (the transactions
-      // of a boot, which install it and everything else) an emit fails:
-      // it says whether one can be made.
-      struct EventsService
+      // The `merkle` service says whether a merkle event can be emitted:
+      // it has opened the tree of the block's merkle events (its init; not
+      // yet in the transactions of a boot, which install it and everything
+      // else) and it is the event indexer `transact` has registered. Where
+      // it says no an emit fails.
+      struct MerkleTree
       {
          bool merkleOpen();
       };
-      PSIO_REFLECT(EventsService, method(merkleOpen))
+      PSIO_REFLECT(MerkleTree, method(merkleOpen))
 #pragma clang diagnostic pop
       bool merkleEventsOpen()
       {
-         return Actor<EventsService>{SetCode::service, AccountNumber{"events"}}.merkleOpen();
-      }
-
-      // The number of a table among a service's tables
-      template <typename T, typename Tables>
-      struct TableNumber;
-      template <typename T, DbId Db, typename... Ts>
-      struct TableNumber<T, DbTables<Db, Ts...>>
-          : boost::mp11::mp_find<boost::mp11::mp_list<Ts...>, T>
-      {
-      };
-
-      // WHETHER THE ACCOUNT `events` IS THE CHAIN'S EVENT SERVICE: it is
-      // the event indexer `transact` has registered
-      // (`Transact::regEvIdx`, which only `transact`'s own authority
-      // calls), the service `transact` itself calls at every block's start
-      // and after every transaction. One row read.
-      //
-      // The row is `transact`'s. The db service gives a service the rows
-      // of its own account only, so the node opens it: this service is
-      // privileged.
-      bool eventsIsTheChains()
-      {
-         UniqueKvHandle    base{kvOpen(DbId::service, std::span<const char>{}, KvMode::read)};
-         EventIndexerTable table{
-             static_cast<KvHandle>(base),
-             tablePrefix(Transact::service,
-                         TableNumber<EventIndexerTable, Transact::Tables>::value),
-             KvMode::read};
-         auto indexer = table.get({});
-         return indexer && indexer->service == AccountNumber{"events"};
+         return Actor<MerkleTree>{SetCode::service, AccountNumber{"merkle"}}.merkleOpen();
       }
 
       // The merkle event of a change of code. Called after the code row AND
-      // the code itself are written: the change may be of `merkle`'s or
-      // `events`' own code, which the call below then runs.
+      // the code itself are written.
       //
-      // NOT for the code of `merkle` and `events` themselves: the emit runs
-      // through both, so it would run the very code being set, and code
-      // that fails there could then never be replaced. Left out, a broken
-      // `merkle` stops every other change of code until it is set right,
-      // and can always be set right.
+      // NOT for the code of `merkle` itself: the emit runs it, so it would
+      // run the very code being set.
       //
-      // WHOSE CODE THIS RUNS. Both services are called by their account
-      // names, inside every change of code:
-      //   `events`  only if it is the chain's event indexer
-      //             (`eventsIsTheChains`). Otherwise nothing is emitted and
-      //             neither account is called.
-      //   `merkle`  by its account name, once `events` is the chain's.
+      // WHOSE CODE THIS RUNS. `merkle` is called by its account name,
+      // inside every change of code, where that account has code.
       void proveCode(const CodeRow& row)
       {
-         if (row.codeNum == AccountNumber{"merkle"} || row.codeNum == AccountNumber{"events"})
+         if (row.codeNum == AccountNumber{"merkle"})
             return;
          auto codeTable = Native::tables(KvMode::read).open<CodeTable>();
          auto installed = [&](AccountNumber service)
@@ -259,8 +221,7 @@ namespace SystemService
             auto code = codeTable.get(service);
             return code && code->codeHash != Checksum256{};
          };
-         if (!installed(AccountNumber{"merkle"}) || !installed(AccountNumber{"events"}) ||
-             !eventsIsTheChains() || !merkleEventsOpen())
+         if (!installed(AccountNumber{"merkle"}) || !merkleEventsOpen())
             return;
          Actor<MerkleService>{SetCode::service, AccountNumber{"merkle"}}.emit(
              std::uint8_t{0}, codeSetKey(row.codeNum),

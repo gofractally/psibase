@@ -211,21 +211,15 @@ pub fn entry_set_key(account: psibase::AccountNumber, kind: u8) -> Vec<u8> {
 pub const CODE_CHANGED_EVENT_BIT: u64 = 1;
 pub const ENTRY_CHANGED_EVENT_BIT: u64 = 2;
 
-/// The row of `transact` that names the chain's event indexer
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
-pub struct EventIndexer {
-    pub service: psibase::AccountNumber,
-}
-
 #[allow(non_snake_case)]
 #[psibase::service(name = "setcode", tables = "tables")]
 pub mod service {
     use crate::tables::*;
     use crate::{
-        entry_set_key, CodeChanged, CodeSet, EntryChanged, EntrySet, EventIndexer,
-        CODE_CHANGED_EVENT_BIT, ENTRY_CHANGED_EVENT_BIT,
+        entry_set_key, CodeChanged, CodeSet, EntryChanged, EntrySet, CODE_CHANGED_EVENT_BIT,
+        ENTRY_CHANGED_EVENT_BIT,
     };
-    use psibase::services::{events, merkle};
+    use psibase::services::merkle;
     use psibase::*;
 
     const NO_CODE: Checksum256 = Checksum256([0u8; 32]);
@@ -247,10 +241,7 @@ pub mod service {
     const NOT_A_PRIMARY: &str = "removeAllCode is sent by a primary account: a sub-account has no sub-accounts, and removes its own code with setCode";
     const NOT_THE_ACCOUNT: &str = "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction";
     const CODE_SET_DAYS: u16 = 30;
-    const TRANSACT: AccountNumber = account!("transact");
     const ACCOUNTS: AccountNumber = account!("accounts");
-    // The place of EventIndexerTable among transact's tables
-    const TRANSACT_EVENT_INDEXER_TABLE: u16 = 5;
     const EVENT_KIND_UI: u32 = 0;
 
     fn check(condition: bool, message: &str) {
@@ -506,38 +497,23 @@ pub mod service {
         unsafe { native_raw::emitEvent(EVENT_KIND_UI, packed.as_ptr(), packed.len() as u32) }
     }
 
-    // WHETHER THE ACCOUNT `events` IS THE CHAIN'S EVENT SERVICE: it is the
-    // event indexer `transact` has registered. One row read. The row is
-    // `transact`'s, so the node opens it: this service is privileged.
-    fn events_is_the_chains() -> bool {
-        let base = KvHandle::open_direct(DbId::Service, &[], KvMode::Read);
-        let key = psio::to_key(&(TRANSACT, TRANSACT_EVENT_INDEXER_TABLE, 0u8));
-        kv_get_bytes(&base, &key)
-            .and_then(|row| psio::from_pssz::<EventIndexer>(&row).ok())
-            .is_some_and(|indexer| indexer.service == account!("events"))
-    }
-
-    // WHETHER A MERKLE EVENT CAN BE EMITTED NOW: `merkle` and `events` have
-    // code, `events` is the chain's event service, and it holds the tree of
-    // the block's merkle events (from its init or its first block on; not
-    // yet in the transactions of a boot).
+    // WHETHER A MERKLE EVENT CAN BE EMITTED NOW: `merkle` has code and says
+    // so (`merkleOpen`: it has opened the tree of the block's merkle
+    // events and is the event indexer `transact` has registered; not yet
+    // in the transactions of a boot).
     fn merkle_events_open() -> bool {
         let native = native(KvMode::Read);
         let installed = |service: AccountNumber| {
             code_row(&native, service).is_some_and(|code| code.codeHash != NO_CODE)
         };
-        installed(account!("merkle"))
-            && installed(account!("events"))
-            && events_is_the_chains()
-            && events::Wrapper::call().merkleOpen()
+        installed(account!("merkle")) && merkle::Wrapper::call().merkleOpen()
     }
 
     // The merkle event of a change of code. Called after the code row AND
-    // the code itself are written: the change may be of `merkle`'s or
-    // `events`' own code, which the call below then runs. NOT for the code
-    // of `merkle` and `events` themselves: the emit runs through both.
+    // the code itself are written. NOT for the code of `merkle` itself:
+    // the emit runs it.
     fn prove_code(row: &CodeRow) {
-        if row.codeNum == account!("merkle") || row.codeNum == account!("events") {
+        if row.codeNum == account!("merkle") {
             return;
         }
         if !merkle_events_open() {
@@ -988,7 +964,7 @@ pub mod service {
 
     // The merkle event of a change of an account's entries (`EntrySet`),
     // where the chain takes merkle events now. No account is left out: an
-    // entry changes nobody's code, `merkle`'s and `events`' included.
+    // entry changes nobody's code, `merkle`'s included.
     fn prove_entry(account: AccountNumber, kind: u8, hash: Checksum256) {
         if !merkle_events_open() {
             return;

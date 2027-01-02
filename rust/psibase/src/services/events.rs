@@ -82,13 +82,6 @@ mod service {
         unimplemented!()
     }
 
-    /// Not an action of the events service any more: `merkle.merkleOpen`
-    /// is asked.
-    #[action]
-    fn merkleOpen() -> bool {
-        unimplemented!()
-    }
-
     #[action]
     fn sync() {
         unimplemented!()
