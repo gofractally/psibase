@@ -56,7 +56,7 @@ import {
 } from "./handover-request";
 import { arrivedFrom } from "./arrived-from";
 import { nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt, takeRecorded, takeServed } from "./destination";
-import { keepOutcome, keepWords, madeKept, takeActivationNote, takeNote } from "../enroll-note";
+import { keepOutcome, keepWords, madeKept, outcomeOf, takeActivationNote, takeNote } from "../enroll-note";
 import { enrollNamed, enrollStep } from "./enroll-round";
 import { activateNamed, activateStep, finishingWords, passkeyNeededWords } from "./activate-round";
 import { pushActivation } from "./activation-tx";
@@ -1688,14 +1688,17 @@ const madeFor = (name: string): Uint8Array | undefined => {
  * itself. Only a pressed log-in tells the vault's own page that the account
  * is the person's choice for the app (once-more.ts `pressedLogIn`).
  * `first`: THE LOG-IN THAT FOLLOWS A NEW ACCOUNT'S FIRST TRANSACTION (activate-round.ts `enter`), with what the
- * passkey unlocked handed in as `back`. It is this log-in, line for line, but for two things. WHERE IT DOES NOT OPEN
+ * passkey unlocked handed in as `back`. It is this log-in, line for line, but for three things. WHERE IT DOES NOT OPEN
  * THE ACCOUNT (the record as read once here does not show the passkey's keys, or it could not be read, or the guest
  * login was not made) NOTHING FAILED THAT A PERSON IS TO BE TOLD OF: `notShown` is called and the log-in ends there,
  * before anything is shown and before what the passkey unlocked is given up. (Something thrown after the account was
  * opened ends it with `notShown` too, and no notice; what the passkey unlocked was given up by then, as at every
- * log-in.) And the screen that greets whoever was entered says no "back" (`goToDestination`).
+ * log-in.) The screen that greets whoever was entered says no "back" (`goToDestination`). And `madeHere`: THE ACCOUNT
+ * IS ONE THE PERSON MADE IN THIS SIGN-UP, by this page's own record of it (activate-round.ts `madeHere`, which says
+ * what that record has to say). Such a log-in is their choice for the app as a pressed one is: it goes by the page's
+ * one door for a choice. Where the record does not say so, nothing is told, as for any log-in nobody pressed for.
  */
-const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedHere = false, first?: { notShown: () => void }) => {
+const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedHere = false, first?: { notShown: () => void; madeHere: boolean }) => {
     setNotice();
     let unlocked: Unlocked | undefined;
     try {
@@ -1831,7 +1834,8 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
             // DROPS THE STANDING NOTE THAT THE DOCK WAS LEFT where the choice is for the dock: the dock's page names
             // the account before the frame under it has entered, and a tab that left then never reached that frame's
             // drop. A log-in nobody pressed for drops nothing here: the frame's drop is the one for that road.
-            if (pressed && accountFor(destination.app) === name) await personChose(destination.app, name, isQuiet);
+            // (AN ACCOUNT THE PERSON MADE IN THIS SIGN-UP, `first.madeHere`, is their choice too: the same door.)
+            if ((pressed || first?.madeHere) && accountFor(destination.app) === name) await personChose(destination.app, name, isQuiet);
             await goToDestination(session, true, !!first);
             return;
         }
@@ -2640,11 +2644,12 @@ const begin = async () => {
             record: (net, name) => fetchRecord(net.siblingOrigin("auth-sig"), name, net.token),
             send: pushActivation,
             // (`signIn`, as for a visitor back from the vault's page with the name's passkey; `first` says what differs.)
-            enter: async (unlocked, name) => {
+            enter: async (unlocked, name, madeHere) => {
                 let entered = true;
-                await signIn({ resume: { kind: "signin", name }, unlocked }, false, { notShown: () => void (entered = false) });
+                await signIn({ resume: { kind: "signin", name }, unlocked }, false, { notShown: () => void (entered = false), madeHere });
                 return entered;
             },
+            outcome: (word, name) => outcomeOf(window.localStorage, word, name),
             keep: (outcome) => keepOutcome(window.localStorage, outcome),
             keepWords: (word, name, words) => keepWords(window.localStorage, word, name, words),
             home: async () => window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`),

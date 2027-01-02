@@ -1,15 +1,16 @@
 // A NEW ACCOUNT'S FIRST TRANSACTION ON THE SIGN-IN PAGE (activate-round.ts): what the page does for an address that
 // names a round and carries what the app asked, with its hands stood in for: the note it takes, what the vault still
 // holds, the visit to the vault's page, the guest session, the passkey's keys, the chain's record, the send, the
-// page's own log-in, the words it sets on the round's outcome or takes off it, the outcome it ends a round with, and
-// the way back to the dock.
+// page's own log-in, the words it sets on the round's outcome or takes off it, the outcome it ends a round with, the
+// outcome kept for the round as its reader hands it on, and the way back to the dock.
 import { describe, expect, it, vi } from "vitest";
 
 import { activationDigest } from "../activation-digest";
-import type { ActivationNote } from "../enroll-note";
+import type { ActivationNote, EnrollOutcome } from "../enroll-note";
 import { type ActivateHands, type ActivateNamed, activateNamed, activateStep } from "./activate-round";
 import type { Activation } from "./activation-tx";
 import type { ChainKey, Network } from "./device";
+import { hexToBytes } from "./key-format";
 import { type AccountKeys, Cancelled, Gone, type Returned, type Unlocked } from "./passkey";
 import { NotKnown } from "./push-reply";
 
@@ -38,6 +39,12 @@ const NET: Network = { siblingOrigin: (service) => `https://${service}.net.examp
 type Held = { owner: ChainKey; active: ChainKey };
 /** The chain's record with both of the passkey's keys, each the first of its kind. */
 const BOTH: Held = { owner: { key: KEY, seq: 0n }, active: { key: ACTIVE_KEY, seq: 0n } };
+/** An outcome as its reader hands one on (../enroll-note.ts `outcomeOf`). */
+type KeptOutcome = EnrollOutcome<Uint8Array, string>;
+/** The page's own record of this sign-up: a vault was made for the round's word and name, for the app the address carries, with the passkey's two keys. */
+const MADE_HERE: KeptOutcome = { word: WORD, name: "alice", is: "made", app: "shop", owner: hexToBytes(KEY), active: hexToBytes(ACTIVE_KEY) };
+/** What the log-in is told where the account is one the person made in this sign-up. */
+const AS_THEIR_CHOICE = ", as the account they made here";
 /** The app's arguments with one byte of them another. */
 const changed = (at: number) => DATA.map((byte, i) => (i === at ? 0 : byte));
 
@@ -52,9 +59,13 @@ const unlocked = (did: string[], from: string): Unlocked => ({ from, wipe: () =>
  * the vault still holds what the passkey unlocked for this tab. `visit`: whether the visit to the vault's page begins.
  * `record`: what the chain holds of the name (nothing given: no record), or the error of a read that failed. `session`,
  * `keys`, `send`: what that hand fails with, where it fails. `enters`: whether the page's log-in enters the person.
+ * `outcome`: what the outcome's reader hands the step, whatever word and name it is asked by (`askedFor` has those).
  */
-const hands = (at: { note?: ActivationNote; app?: string; held?: boolean; visit?: boolean; record?: Held | Error; session?: Error; keys?: Error; send?: Error; enters?: boolean } = {}) => {
+const hands = (
+    at: { note?: ActivationNote; app?: string; held?: boolean; visit?: boolean; record?: Held | Error; session?: Error; keys?: Error; send?: Error; enters?: boolean; outcome?: KeptOutcome } = {},
+) => {
     const did: string[] = [];
+    const askedFor: [word: string, name: string][] = [];
     const kept: KeptByStep[] = [];
     const sent: Activation[] = [];
     const presses: (() => void)[] = [];
@@ -101,9 +112,13 @@ const hands = (at: { note?: ActivationNote; app?: string; held?: boolean; visit?
             sent.push(what);
             if (at.send) throw at.send;
         },
-        enter: async (given, name) => {
-            did.push(`enter ${name} with ${(given as unknown as { from: string }).from}`);
+        enter: async (given, name, madeHere) => {
+            did.push(`enter ${name} with ${(given as unknown as { from: string }).from}${madeHere ? AS_THEIR_CHOICE : ""}`);
             return at.enters !== false;
+        },
+        outcome: (word, name) => {
+            askedFor.push([word, name]);
+            return at.outcome;
         },
         keep: (outcome) => {
             did.push("keep");
@@ -115,7 +130,7 @@ const hands = (at: { note?: ActivationNote; app?: string; held?: boolean; visit?
         },
         home: () => void did.push("home"),
     };
-    return { own, did, kept, sent, presses };
+    return { own, did, kept, sent, presses, askedFor };
 };
 const back = (over: Partial<Returned> = {}): Returned => ({ resume: { kind: "activate", name: "alice", word: WORD, digest: DIGEST }, ...over });
 /** What the step does from the guest session to the chain's record, for a hold of the vault's. */
@@ -271,6 +286,37 @@ describe("after the send", () => {
         const h = hands({ note: NOTE, held: true, send: new Error(words) });
         await activateStep(ROUND, undefined, h.own);
         expect([h.did, h.kept]).toEqual([["note", "held", ...READ, SEND, "words", "home"], [worded(words)]]);
+    });
+});
+
+describe("the entry, and this page's own record of the sign-up", () => {
+    it.each([
+        ["the transaction is sent", {}, [SEND]],
+        ["the chain's record holds both keys already, and nothing is sent", { record: BOTH }, []],
+    ])("THE OUTCOME KEPT FOR THE ROUND'S WORD AND NAME SAYS A VAULT WAS MADE, FOR THE APP THE ADDRESS CARRIES, WITH THE PASSKEY'S TWO KEYS (%s): the log-in is told that the account is one the person made here. The outcome is asked for once, by the round's word and name", async (_what, at, sends) => {
+        const h = hands({ note: NOTE, held: true, outcome: MADE_HERE, ...at });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.askedFor]).toEqual([["note", "held", ...READ, ...sends, "words", `enter alice with the vault's hold${AS_THEIR_CHOICE}`], [[WORD, "alice"]]]);
+    });
+
+    it.each<[string, KeptOutcome | undefined]>([
+        ["no outcome is kept", undefined],
+        ["the outcome names another app than the address carries", { ...MADE_HERE, app: "market" }],
+        ["the outcome's owner key is not the one the log-in uses", { ...MADE_HERE, owner: hexToBytes(ACTIVE_KEY) }],
+        ["the outcome's signing key is not the one the log-in uses", { ...MADE_HERE, active: hexToBytes(KEY) }],
+        ["the outcome is another round's", { ...MADE_HERE, word: OTHER }],
+        ["the outcome is another name's", { ...MADE_HERE, name: "bob" }],
+        ["the outcome says no vault was made (an app and keys that lie beside it count for nothing)", { ...MADE_HERE, is: "cancelled", cause: "not-made" } as unknown as KeptOutcome],
+    ])("NOT TOLD WHERE %s: the log-in goes on as one nobody pressed for, AND NOTHING ELSE CHANGES: the transaction is sent, the words are taken off, the person is entered, and no sentence is shown", async (_what, outcome) => {
+        const h = hands({ note: NOTE, held: true, outcome });
+        await activateStep(ROUND, undefined, h.own);
+        expect([h.did, h.sent.length, h.presses.length]).toEqual([["note", "held", ...READ, SEND, "words", "enter alice with the vault's hold"], 1, 0]);
+    });
+
+    it("ON THE WAY BACK FROM THE VAULT'S PAGE the same record says it, of the keys the passkey unlocked there", async () => {
+        const h = hands({ outcome: MADE_HERE });
+        await activateStep(ROUND, back({ unlocked: unlocked(h.did, "the return") }), h.own);
+        expect(h.did.at(-1)).toBe(`enter alice with the return${AS_THEIR_CHOICE}`);
     });
 });
 

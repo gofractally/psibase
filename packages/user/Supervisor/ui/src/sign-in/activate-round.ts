@@ -35,6 +35,12 @@
 //                        WHERE IT DOES NOT, NOTHING FAILED AND NOTHING IS SAID: the tab goes back, with no words on
 //                        the outcome, and the frame reads the record when the dock next asks it. The page does not
 //                        wait and does not read again.
+//                        THE LOG-IN SAYS THAT THE ACCOUNT IS THE PERSON'S CHOICE FOR THE DOCK (passkey.ts
+//                        `personChose`: an account they made) ONLY ON THIS PAGE'S OWN RECORD OF THE SIGN-UP
+//                        (`madeHere`): the outcome kept for the round's word and name says a vault was made, for the
+//                        app the address carries as its service, with the two keys this log-in uses. With any other
+//                        outcome, or none, the log-in goes on as one nobody pressed for: nothing is refused and
+//                        nothing is said, and the vault's own page, where the entry goes by it, asks what it asks.
 //
 // THE STEP WRITES NO KEY AND NO APP. The outcome that says a vault was made, with the round's app and the new
 // account's two keys, is the enrollment's step's to write (./enroll-round.ts). This step sets words on that outcome
@@ -42,12 +48,12 @@
 // and ends the round as cancelled, which carries neither.
 import { isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import { type ActivationAsked, activationDigest } from "../activation-digest";
-import { type ActivationNote, isWord } from "../enroll-note";
+import { type ActivationNote, type EnrollOutcome, isWord } from "../enroll-note";
 import { DOCK_APP } from "../host/origin";
 
 import type { Activation } from "./activation-tx";
 import { type ChainKey, type Network, sameKey } from "./device";
-import { hexToBytes } from "./key-format";
+import { bytesToHex, hexToBytes } from "./key-format";
 import { type AccountKeys, Gone, type Returned, type Unlocked } from "./passkey";
 import { NotKnown } from "./push-reply";
 
@@ -103,9 +109,13 @@ export interface ActivateHands {
     /**
      * The page's own log-in by name, with what the passkey unlocked. Whether the person was entered. Where they were
      * not because its one read of the record did not show the passkey's keys, or that read or the guest login could
-     * not be made: nothing was shown, and what the passkey unlocked was not given up.
+     * not be made: nothing was shown, and what the passkey unlocked was not given up. `madeHere`: the account is one
+     * the person made in this sign-up, by this page's own record of it (`madeHere` below); the log-in says their
+     * choice only then.
      */
-    enter: (unlocked: Unlocked, name: string) => Promise<boolean>;
+    enter: (unlocked: Unlocked, name: string, madeHere: boolean) => Promise<boolean>;
+    /** The outcome kept for a word and a name, as its reader hands it on (../enroll-note.ts `outcomeOf`); nothing: none is kept for them. */
+    outcome: (word: string, name: string) => EnrollOutcome<Uint8Array, string> | undefined;
     /** Keeps the round's outcome as cancelled (../enroll-note.ts `keepOutcome`): the one outcome this step writes whole. */
     keep: (outcome: { word: string; name: string; is: "cancelled"; cause: "other-keys" }) => void;
     /** Sets `words` on the outcome that is kept as made for the round, or takes them off where none are given (../enroll-note.ts `keepWords`). */
@@ -116,6 +126,23 @@ export interface ActivateHands {
 
 /** Whether the record holds `key` as the first of its kind: the key a new account is put under. */
 const holdsFirst = (held: ChainKey, key: AccountKeys["owner"]): boolean => held.seq === 0n && sameKey(held.key, key.key);
+
+/**
+ * WHETHER THE ACCOUNT IS ONE THE PERSON MADE IN THIS SIGN-UP, BY THIS PAGE'S OWN RECORD OF IT: `outcome`, what is kept
+ * under the round's word. ALL OF THIS, AND NOTHING ELSE COUNTS:
+ *   it says a vault was made, for this very word and name;
+ *   the app it names is the service the address carries (`round.app`): the address is compared with the record, and
+ *   is never read in its place;
+ *   its two keys are the two the log-in uses, byte for byte: the passkey's own for the name, each the first of its
+ *   kind (`keys`, from the vault).
+ */
+const madeHere = (outcome: EnrollOutcome<Uint8Array, string> | undefined, round: ActivateNamed, keys: AccountKeys): boolean =>
+    outcome?.is === "made" &&
+    outcome.word === round.word &&
+    outcome.name === round.name &&
+    outcome.app === round.app &&
+    bytesToHex(outcome.owner) === keys.owner.key &&
+    bytesToHex(outcome.active) === keys.active.key;
 
 /**
  * THE STEP ON THIS PAGE, for an address with `activate`. `named`: the round the address names and what it carries,
@@ -157,9 +184,10 @@ export const activateStep = async (named: ActivateNamed | undefined, back: Retur
     hands.working(round.name);
     let ends: { is: "cancelled"; cause: "other-keys" } | { is: "made"; words: string } | undefined;
     let gone = false;
+    let keys: AccountKeys | undefined;
     try {
         const net = await hands.session(unlocked);
-        const keys = await hands.keys(unlocked, round.name);
+        keys = await hands.keys(unlocked, round.name);
         const record = await hands.record(net, round.name);
         if (!record) {
             await hands.send(net, { name: round.name, app: round.app, method: round.method, data: round.data }, keys).catch((e: unknown) => {
@@ -185,5 +213,7 @@ export const activateStep = async (named: ActivateNamed | undefined, back: Retur
     }
     // SENT, OR FOUND APPLIED. (No words on the outcome: what an earlier try of the round was answered is so no longer.)
     hands.keepWords(round.word, round.name, undefined);
-    if (!(await hands.enter(unlocked, round.name))) await hands.home();
+    // (The keys are the vault's for the name by here: every way to this line has them.)
+    const own = keys !== undefined && madeHere(hands.outcome(round.word, round.name), round, keys);
+    if (!(await hands.enter(unlocked, round.name, own))) await hands.home();
 };
