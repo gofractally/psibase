@@ -24,13 +24,13 @@
 // computer's clock. The chain has two modes of it; this module makes the
 // first:
 //
-// HASH (`hashTapos`): for software that signs and sends at once, and for an
-// account that several parties send from at once. `expiration` is a time,
-// HASH_SIGN_AHEAD_SECONDS after the head's; the chain takes none that
-// expires more than 10 seconds after the block that takes it.
+// HASH (`hashTapos`): for software that signs and sends at once, with
+// nothing asked of a person between the head and the push. `expiration` is
+// a time, HASH_SIGN_AHEAD_SECONDS after the head's; the chain takes none
+// that expires more than 10 seconds after the block that takes it.
 //
-// SEQUENCED (this module makes none): for anything a person confirms (a passkey
-// or hardware prompt, a press after reading). The `expiration` field
+// SEQUENCED (this module makes none; who signs so: "Sequenced mode" in
+// doc/src/default-apps/common-api.md). The `expiration` field
 // carries a sequence number of the account that sends the FIRST action,
 // which its signer chooses (the Supervisor's maker asks the Rust library
 // for it). It must be above the account's last and at most 3600 above
