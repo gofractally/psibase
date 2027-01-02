@@ -519,10 +519,12 @@ pub fn ui_events(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `name` beside `record`, are each refused.
 ///
 /// The rows, the keys and the schema are those of the same table declared
-/// on the record. The table reads and writes the record itself (`put`,
-/// `remove`, `get_index_pk`, `get_index`, and a `get_index_<key>` for each
-/// secondary key), and is opened like any other (`NftTable::read()`,
-/// `Chain::open`).
+/// on the record. A key function names a member of the record by the
+/// field's Rust name. A member that the record's schema names otherwise
+/// cannot be a key: the table is refused when its schema is built. The
+/// table reads and writes the record itself (`put`, `remove`,
+/// `get_index_pk`, `get_index`, and a `get_index_<key>` for each secondary
+/// key), and is opened like any other (`NftTable::read()`, `Chain::open`).
 ///
 /// # Options
 ///
