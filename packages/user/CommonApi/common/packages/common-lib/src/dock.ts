@@ -894,8 +894,10 @@ export const takeDockPreferences = (said: unknown) => {
 // answer to something the account's app just sent: handed to the app. From anybody else: a few are let through
 // per sender (a request), the rest dropped, and the sender is told nothing either way. `isPresent` is answered
 // only by the dock of an account that has the asker in its contacts; for everybody else it is `false`, as for an
-// account that is away. The blob should be sealed by the app for the account it is for: the node passes it on
-// and could read what is not.
+// account that is away. An asker whose own account is frozen by its owner asks nobody: the node passes its
+// question on to no one, and `isPresent` rejects (`frozen`) where the dock hears the node say so before it has
+// answered `false`. The blob should be sealed by the app for the account it is for: the node passes it on and
+// could read what is not.
 
 /** The most bytes of one blob (the node's `maxIntroBlob`). */
 export const PEER_MAX_BYTES = 4096;
@@ -936,7 +938,9 @@ export type PeerErrorCode =
     /** A call's reply that no request waits for (none came, it is answered already, its time is over), or one with no instance named. */
     | "unsolicited-reply"
     /** The instance named is no connection of that account here now. */
-    | "no-instance";
+    | "no-instance"
+    /** The node said the signed-in account is frozen by its owner: nothing was sent. */
+    | "frozen";
 
 export class PeerError extends Error {
     readonly code: PeerErrorCode;
@@ -975,7 +979,10 @@ export interface Peer {
     /**
      * Whether `account` is here for THIS app now. Answered `true` only by the dock of an account that has the
      * dock's account in ITS contacts; `false` for everybody else, for an account that is away, and when no answer
-     * came in a few seconds. Says nothing of any other app.
+     * came in a few seconds. Says nothing of any other app. REJECTS with a `PeerError` where the question itself is
+     * refused. By this library or by the dock: `not-in-dock`, `signed-out`, `bad-arguments`, `unavailable` (one
+     * reason: this page has not said `present()`). By the node, where the dock hears so within those few seconds:
+     * `rate` (too many, too fast), `frozen` (the dock's own account is frozen by its owner).
      */
     isPresent(account: string): Promise<boolean>;
     /**
@@ -1012,7 +1019,7 @@ const peerState = (): PeerState => (known().peer ??= { waiting: new Map(), nextI
 
 /** How long an answer of the dock's is waited for. */
 export const PEER_WAIT_MS = 15_000;
-const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable", "bad-envelope", "unknown-type", "no-schema", "unsolicited-reply", "no-instance"]);
+const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable", "bad-envelope", "unknown-type", "no-schema", "unsolicited-reply", "no-instance", "frozen"]);
 /** How long a call is waited for: the dock's own time for one (Home ui/src/peer-calls.ts `CALL_MS`) and a little. */
 export const PEER_CALL_WAIT_MS = 20_000;
 const INSTANCE_ID = /^[0-9a-f]{16}$/;

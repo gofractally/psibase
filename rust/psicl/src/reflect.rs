@@ -1064,12 +1064,13 @@ pub(crate) mod tests {
     /// subscription of its own up, as [`keeps_up`] does: asked for when
     /// the host pokes it, and again at once when it fails. A COMMAND IS
     /// ANSWERED AFTER `links` CALLS TO THE HOST, each made for it when the
-    /// one before was answered; none: the chain has no end. The host
+    /// one before was answered: EVERY CHAIN HAS AN END, so that a case in
+    /// which nothing else ends the chain ends too, and says so. The host
     /// answers each at once and asks the node nothing (whose account a
     /// spelling is that is no name: nobody's), so a link is one turn of a
     /// burst, and between two bursts the plugin has no call open: its
     /// next one lies in the broker's queue.
-    fn chains(links: Option<u64>) -> impl psibase_broker::ModuleIo + 'static {
+    fn chains(links: u64) -> impl psibase_broker::ModuleIo + 'static {
         use crate::driver::tests::{a_subscription_to, its_answer_to, to_the_host, Acting};
         // Its last request; the request its subscription is; the command
         // it serves, the links made for it, and the one that is open.
@@ -1095,7 +1096,7 @@ pub(crate) mod tests {
                 (of, _) => of.is_some() && of == link,
             };
             if let (true, Some(request)) = (goes_on, command) {
-                if links == Some(made) {
+                if links == made {
                     (command, link) = (None, None);
                     says.push(its_answer_to(instance, request));
                 } else {
@@ -1119,7 +1120,7 @@ pub(crate) mod tests {
     /// A psicl with a broker of its own (the event socket played, and
     /// live) and the bank's plugin with a chain through the host
     /// ([`chains`]).
-    fn a_bank_with_a_chain(name: &str, links: Option<u64>) -> crate::driver::tests::Live {
+    fn a_bank_with_a_chain(name: &str, links: u64) -> crate::driver::tests::Live {
         let mut m = crate::driver::tests::Live::of(name, "alice", false);
         m.live();
         m.driver.broker.add_plugin("bank", Box::new(chains(links)));
@@ -1147,7 +1148,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_command_whose_answer_ends_a_chain_longer_than_a_burst_is_answered_though_one_is_held(
     ) {
-        let mut m = a_bank_with_a_chain("command-chain", Some(BURST + 7));
+        let mut m = a_bank_with_a_chain("command-chain", BURST + 7);
         poked(&mut m, "bank");
         m.refuses(1);
         let plugin = plugin_of("bank");
@@ -1162,9 +1163,10 @@ pub(crate) mod tests {
         assert_eq!((m.held(), answered), (1, Some(Ok("null".to_string()))));
     }
 
-    /// A COMMAND WHOSE PLUGIN'S CHAIN HAS NO END IS ENDED AT ITS REQUEST'S
-    /// TIME, in the broker's words. The plugin asks the host one thing
-    /// after another for the command and never answers: every burst
+    /// A COMMAND WHOSE PLUGIN'S CHAIN GOES ON PAST ITS REQUEST'S TIME IS
+    /// ENDED AT THAT TIME, in the broker's words. The plugin asks the
+    /// host one thing after another for the command, for many bursts
+    /// before it would answer: every burst the command lives to see
     /// leaves work, and every step of the driver is over after its one
     /// burst. Such a step tells the broker the time as every other does,
     /// and the command's request, whose time is over, is ended there: the
@@ -1174,12 +1176,16 @@ pub(crate) mod tests {
     /// time from what the broker knows, and the time is over when the
     /// broker is next told it, in the command's first step.)
     ///
-    /// FAULT CAUGHT: the time not told in a step whose burst left work
-    /// (the command goes on for as long as the chain does).
+    /// FAULTS CAUGHT: the time not told in a step whose burst left work
+    /// (the command goes on with the chain, and is not ended in the
+    /// steps it is given here); the count of a burst lost (the command's
+    /// own burst takes the chain to its end, and the command is
+    /// answered: with a chain that has no end that burst would not come
+    /// back).
     #[tokio::test]
-    async fn a_command_whose_plugins_chain_has_no_end_is_ended_at_its_requests_time() {
+    async fn a_command_whose_plugins_chain_goes_on_past_its_requests_time_is_ended_at_that_time() {
         use psibase_broker::broker::REQUEST_TIMEOUT_MS;
-        let mut m = a_bank_with_a_chain("command-chain-endless", None);
+        let mut m = a_bank_with_a_chain("command-chain-past-its-time", 64 * BURST);
         m.pass(REQUEST_TIMEOUT_MS + 1);
         let plugin = plugin_of("bank");
         let mut events = VecDeque::new();

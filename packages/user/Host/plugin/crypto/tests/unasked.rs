@@ -25,8 +25,8 @@ fn only(accounts: &[&str]) -> BTreeSet<String> {
 }
 
 #[test]
-fn a_digest_is_signed_unasked_for_transact_and_auth_sig_and_for_nobody_else() {
-    assert_eq!(set(unasked::sign()), only(&["auth-sig", "transact"]));
+fn a_digest_is_signed_unasked_for_auth_sig_and_for_nobody_else() {
+    assert_eq!(set(unasked::sign()), only(&["auth-sig"]));
 }
 
 #[test]

@@ -2660,7 +2660,7 @@ psibase_package(
         # tools/basesdk/removed-paths.txt). No package serves it now, and the name stays held
         # for as long as a caller of it is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
-        #   packages/system/Transact/plugin/transact/src/lib.rs:300
+        #   packages/system/Transact/plugin/transact/src/lib.rs:243
         config
         # The dock. Let through by the plugins at
         #   packages/system/AuthDelegate/plugin/src/logic.rs:25
@@ -2680,7 +2680,7 @@ psibase_package(
         branding
         # Let through by the plugins at
         #   packages/system/SetCode/plugin/src/lib.rs:48
-        #   packages/system/Transact/plugin/transact/src/lib.rs:280
+        #   packages/system/Transact/plugin/transact/src/lib.rs:223
         # (made by Packages, which is in this set: neither of the two packages names it)
         packages
         # Let through by the plugins at

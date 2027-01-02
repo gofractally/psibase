@@ -7,8 +7,11 @@ export const MAX_BLOB = 4096;
 /** `LocalService::maxIntroApps`. */
 export const MAX_LABELS = 16;
 
-/** `LocalService::IntroStatus`, by its number. */
-export const STATUS = ["accepted", "not-present", "too-large", "rate", "invalid", "no-instance"] as const;
+/**
+ * `LocalService::IntroStatus`, by its number. ("frozen", 6: the owner of the socket's account froze it, and it sends
+ * nothing. The node asks that at each `send`, so a socket opened before the freeze is answered so too.)
+ */
+export const STATUS = ["accepted", "not-present", "too-large", "rate", "invalid", "no-instance", "frozen"] as const;
 export type Status = (typeof STATUS)[number] | "unknown";
 
 /**
