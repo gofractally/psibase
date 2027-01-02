@@ -41,6 +41,7 @@ postinstall = [
     # PROFILES' FOLDER, BY DEFAULT (gofractally/psibase#2592, #2624): 256 KiB at `@<user>/apps/profiles/`, for the
     # person's picture (Profiles holds it to 100 KB) and little else, without the user being asked.
     { sender = "ipfs", service = "ipfs", method = "setDefault", data = { app = "profiles", quota = 262144 } },
+    { sender = "ipfs", service = "http", method = "setOwnAddress", data = { ownAddress = true } },
 ]
 
 [dependencies]

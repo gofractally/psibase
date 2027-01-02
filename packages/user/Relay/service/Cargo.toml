@@ -36,6 +36,7 @@ data = [
 ]
 postinstall = [
     { sender = "relay", service = "http", method = "setPublic", data = { isPublic = true } },
+    { sender = "relay", service = "http", method = "setOwnAddress", data = { ownAddress = true } },
 ]
 
 [dependencies]

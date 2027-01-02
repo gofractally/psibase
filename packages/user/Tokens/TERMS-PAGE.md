@@ -165,6 +165,19 @@ http-server.registerServer("terms")
 The issuer's host then answers the terms pages of its tokens, and everything else from
 its site as before.
 
+**Every issuer says that its host has a page at its own address**, once, beside the
+set-up above:
+
+```
+http-server.setOwnAddress(true)
+```
+
+The terms page is framed by nobody (its content policy, below), so the dock cannot
+show it, and a browser tab that opens the address of an app that has not said so is
+sent into the dock. A plain account sends the action itself, with `registerServer`; an
+issuer whose account runs a service has it in its package's install step
+(`postinstall`), sent as the issuer.
+
 **The issuer's own text** is a file of the issuer's site, plain text (`text/plain`),
 paragraphs separated by a blank line, at most 16 KiB shown:
 
@@ -244,7 +257,9 @@ registers it and stores the text) and for any other account that names it, the e
    it (in the accept panel and in a token's details). The other choice: the wallet's
    step becomes only a link to the page.
 9. **An issuer that is a plain account must send one action** (`registerServer`) before
-   its page exists; a token made in the wallet has no terms page until then. The other
+   its page exists, and one more (`setOwnAddress(true)`) before a browser tab is served
+   the page where the network has the dock; a token made in the wallet has no terms
+   page until then. The other
    choice: the wallet sends it when a user creates their first token (needs the
    http-server's plugin, or an action of tokens that registers for the creator).
 10. **The words for the issuer's rights are written twice** (TypeScript in the wallet,

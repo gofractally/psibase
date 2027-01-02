@@ -32,6 +32,7 @@ postinstall = [
     # visitor who is not signed in, on a network that asks who is asking.
     # What that opens, and what it does not: ../STORE.md, "A visitor".
     { sender = "appstore", service = "http", method = "setPublic", data = { isPublic = true } },
+    { sender = "appstore", service = "http", method = "setOwnAddress", data = { ownAddress = true } },
     # What everybody has without adding it: the network's basics. Kept only
     # where no list was ever set, so installing the package again leaves the
     # network's own list as it is. THE BASE PRE-ADDS NO APP IT DOES NOT HAVE:
