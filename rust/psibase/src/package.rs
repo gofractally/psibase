@@ -3195,6 +3195,31 @@ mod order_tests {
             ),
             (query, taken.codeHash, taken.vmType, taken.vmVersion)
         );
+
+        let removals = |actions: &[Action]| -> Vec<(AccountNumber, AccountNumber)> {
+            let mut removals: Vec<(AccountNumber, AccountNumber)> = of_setcode(actions)
+                .iter()
+                .map(|action| {
+                    let set = psio::from_pssz::<args::setCode>(&action.rawData).unwrap();
+                    assert!(set.code.is_empty());
+                    (action.sender, set.service)
+                })
+                .collect();
+            removals.sort();
+            removals
+        };
+        let mut actions: Vec<Action> = Vec::new();
+        package().manifest().remove("App", &mut actions).unwrap();
+        assert_eq!(removals(&actions), [(app, app), (app, query)]);
+
+        let without_the_sub_account =
+            packaged_with("App", &[], &["app"], &["app"], &["service/app.wasm"]);
+        let mut actions: Vec<Action> = Vec::new();
+        package()
+            .manifest()
+            .upgrade(without_the_sub_account.manifest(), "App", &mut actions)
+            .unwrap();
+        assert_eq!(removals(&actions), [(app, query)]);
     }
 }
 

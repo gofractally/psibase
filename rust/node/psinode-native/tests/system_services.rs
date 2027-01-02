@@ -10796,6 +10796,7 @@ const SUB_CODE_NEEDS_ITS_PRIMARY: &str = "the code of a sub-account is set by it
 const CODE_CONSENT_BY_A_PRIMARY: &str =
     "only a primary account may authorise code: its own, or that of one of its sub-accounts";
 const NO_CONSENT_TO_NO_CODE: &str = "authCode names the hash of the code to be set";
+const REMOVE_ALL_CODE_BY_A_PRIMARY: &str = "removeAllCode is sent by a primary account: a sub-account has no sub-accounts, and its own code is removed by its primary account";
 const CODE_ROW_OF_NO_ACCOUNT: &str = "CodeRow is of no account: the primary of its account is 0";
 
 struct SentCode {
@@ -11087,6 +11088,11 @@ fn set_code_takes_the_code_of_a_sub_account_from_its_primary_alone() {
         ],
         NO_CONSENT_TO_NO_CODE,
     );
+    t.refused(
+        "removeAllCode by the sub-account",
+        vec![setcode_action(sub, "removeAllCode", psio::to_pssz(&()))],
+        REMOVE_ALL_CODE_BY_A_PRIMARY,
+    );
     t.taken(
         "the removal by the primary's send",
         vec![code_removal(alice, sub), code_removal(alice, unmade)],
@@ -11276,7 +11282,10 @@ fn set_code_staged_takes_the_code_of_a_sub_account_on_its_primarys_consent() {
     let (one, two) = (SentCode::of(1), SentCode::of(2));
     let sub_words = SUB_CODE_NEEDS_ITS_PRIMARY;
     let stage = |t: &mut SubCodeChain, args: Vec<u8>| {
-        assert_eq!(sc(&mut t.chain, "carol", "stageCode", args), Ok(Vec::new()));
+        t.taken(
+            "carol stages the code",
+            vec![setcode_action(carol, "stageCode", args)],
+        );
     };
     let staged_row = |t: &SubCodeChain, id: u64, service: AccountNumber| {
         setcode_row(&t.chain, 1, &psio::to_key(&(carol, id, service))).is_some()

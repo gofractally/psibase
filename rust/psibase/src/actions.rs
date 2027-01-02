@@ -217,4 +217,25 @@ mod tests {
             new_account_action(sender, account!("alice"))
         );
     }
+
+    #[test]
+    fn the_code_of_an_account_is_set_and_removed_by_its_primarys_send() {
+        use setcode::action_structs::setCode;
+        let primary = account!("app");
+        let sub: AccountNumber = "app+1".parse().unwrap();
+        let sender_and_account = |action: Action| {
+            let set = psio::from_pssz::<setCode>(&action.rawData).unwrap();
+            (action.sender, set.service, set.code.is_empty())
+        };
+        for account in [primary, sub] {
+            assert_eq!(
+                sender_and_account(set_code_action(account, vec![0])),
+                (primary, account, false)
+            );
+            assert_eq!(
+                sender_and_account(remove_code_action(account)),
+                (primary, account, true)
+            );
+        }
+    }
 }
