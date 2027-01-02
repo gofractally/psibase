@@ -134,9 +134,12 @@ export const providerErrorWords = (code) =>
         refused: "The sign-in provider refused this request. The operator's provider settings may be wrong.",
         "has-account": 'That sign-in has an account already. Log in with its username. If its passkey is gone, enter the username and choose "Recover it".',
         "other-browser": "This sign-up was started in another browser; start again here.",
+        closed: "This host is not giving invitations right now.",
+        "limit-identity": "You have been given as many invitations as one sign-in gets for now. Come back later.",
+        "limit-all": "This host has given out all the invitations it gives for now. Come back later.",
     })[typeof code === "string" && PROVIDER_CODES.includes(code) ? code : ""] ?? "That sign-in did not complete. Try again.";
 
-const PROVIDER_CODES = ["cancelled", "timeout", "refused", "has-account", "other-browser"];
+const PROVIDER_CODES = ["cancelled", "timeout", "refused", "has-account", "other-browser", "closed", "limit-identity", "limit-all"];
 
 /**
  * Why a sign-up could not be begun, by the status of the answer; the service's own words where it has no plain ones.

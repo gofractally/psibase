@@ -2605,6 +2605,9 @@ namespace
          return ownError(HttpStatus::badRequest, "Malformed request.");
       if (!validFingerprint(body.fingerprint) || !validSealed(body.sealed))
          return ownError(HttpStatus::badRequest, "That is not an invite's key.");
+      if (readConfig().invite_service)
+         return refusalReply(
+             refusalOf("closed", "This host gives invitations another way now. Start again."));
 
       std::optional<HttpHeader> cookie;
       auto                      outcome = inviteTicket(req, body, cookie);
@@ -2635,7 +2638,8 @@ namespace
    }
 
    // Back to the first page, which says what went wrong: `cancelled`,
-   // `timeout`, `refused`, `has-account`, `other-browser` or `unknown`.
+   // `timeout`, `refused`, `has-account`, `other-browser`, `closed`,
+   // `limit-identity`, `limit-all` or `unknown`.
    HttpReply toHow(std::string_view problem)
    {
       return seeOther("/?" + formEncode({{"provider_error", problem}}));
@@ -2925,12 +2929,99 @@ namespace
       return reply;
    }
 
+   constexpr auto handoffTtl = std::chrono::minutes(10);
+
+   HttpReply handOff(const HttpRequest&          req,
+                     std::optional<std::int32_t> socket,
+                     const SignupConfig&         config,
+                     const SignupTicket&         row)
+   {
+      auto now = wallNow();
+      if (row.expires <= now)
+      {
+         auto reply = toHow("timeout");
+         reply.headers.push_back(ticketCookie(row, {}));
+         return reply;
+      }
+      if (row.provider.empty())
+         return toHow("unknown");
+      std::string why;
+      auto        issuing = config.open ? issuingNow(config, why) : std::nullopt;
+      if (!issuing)
+         return toHow("closed");
+
+      // SAFETY: THE HAND-OFF VALUE IS KEPT NOWHERE. It leaves in the
+      // address below and only its hash is stored.
+      char value[32];
+      raw::getRandom(value, sizeof(value));
+      SignupHandoff made{.hash     = sha256(value, sizeof(value)),
+                         .provider = row.provider,
+                         .subject  = row.subject,
+                         .expires  = now + handoffTtl};
+      std::string   refused;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         refused.clear();
+         auto                       handoffs = XSignup{}.open<SignupHandoffTable>();
+         std::vector<SignupHandoff> gone;
+         for (auto old : handoffs.getIndex<1>())
+         {
+            if (old.expires > now)
+               break;
+            gone.push_back(std::move(old));
+         }
+         for (const auto& old : gone)
+            handoffs.remove(old);
+         auto links  = XSignup{}.open<SignupLinkTable>();
+         auto counts = XSignup{}.open<SignupHandoffCountTable>();
+         auto held   = links.get(std::tuple{row.provider, row.subject});
+         if (!held)
+         {
+            refused = "unknown";
+            continue;
+         }
+         if (held->account)
+         {
+            refused = "has-account";
+            continue;
+         }
+         auto count = counts.get({}).value_or(SignupHandoffCount{});
+         if (count.window + issuing->allWindow <= now)
+         {
+            count.window    = now;
+            count.in_window = 0;
+         }
+         if (held->window + issuing->identityWindow <= now)
+         {
+            held->window = now;
+            held->made   = 0;
+         }
+         if (count.in_window >= issuing->maxInAll)
+            refused = "limit-all";
+         else if (held->made >= issuing->maxPerIdentity)
+            refused = "limit-identity";
+         if (!refused.empty())
+            continue;
+         ++count.in_window;
+         counts.put(count);
+         ++held->made;
+         links.put(*held);
+         handoffs.put(made);
+      }
+      if (!refused.empty())
+         return toHow(refused);
+      return seeOther(siblingOrigin(req, socket, AccountNumber{http_detail::dockHost}) + "/@" +
+                      issuing->service.str() + "/i/new#host=" +
+                      toBase64Url(std::string_view{value, sizeof(value)}));
+   }
+
    // GET /ready: the page that asks for the invite. With a ticket that is
    // known it is the page only in the browser the ticket was issued to; any
    // other is sent to the first page, as a browser that did not begin is on
    // the way back from the provider. (A ticket that is not known is the
    // page's to explain.)
-   std::optional<HttpReply> serveReadyPage(const HttpRequest& req)
+   std::optional<HttpReply> serveReadyPage(const HttpRequest&          req,
+                                           std::optional<std::int32_t> socket)
    {
       auto page = servePage(req, "/ready");
       if (req.method != "GET")
@@ -2944,6 +3035,8 @@ namespace
       auto secret = holderSecret(req, *row);
       if (!secret)
          return toHow("other-browser");
+      if (auto config = readConfig(); config.invite_service)
+         return handOff(req, socket, config, *row);
       // For the time the ticket has left: none, for one that has expired.
       page->headers.push_back(ticketCookie(*row, row->expires <= wallNow() ? "" : *secret));
       return page;
@@ -3927,7 +4020,7 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
    // The page that asks for the invite: for the browser its ticket was
    // issued to.
    if (target == "/ready")
-      return serveReadyPage(request);
+      return serveReadyPage(request, socket);
    // This host's own pages, and what they ask before there is any session
    if (auto page = servePage(request, target))
       return page;

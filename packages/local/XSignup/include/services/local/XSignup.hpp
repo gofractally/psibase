@@ -5,6 +5,7 @@
 #include <psibase/Rpc.hpp>
 #include <psibase/Service.hpp>
 #include <psibase/Table.hpp>
+#include <psibase/crypto.hpp>
 #include <psibase/time.hpp>
 #include <services/system/Spki.hpp>
 #include <string>
@@ -187,7 +188,9 @@ namespace LocalService
       std::string                           handle;
       std::optional<psibase::AccountNumber> account;
       std::optional<std::uint32_t>          invite;
-      /// The invites made for this identity in the 24 hours from `window`
+      /// The invites made for this identity in the 24 hours from `window`.
+      /// On a host that signs invitations: the hand-offs made for it in
+      /// the `identity_window_seconds` from `window`.
       psibase::TimePointUSec window;
       std::uint32_t          made = 0;
       psibase::TimePointUSec created;
@@ -460,6 +463,40 @@ namespace LocalService
    using SignupInvitePollTable = psibase::Table<SignupInvitePoll, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(SignupInvitePollTable)
 
+   /// A hand-off: what a host that signs invitations gives the browser of
+   /// a visitor a provider vouched for, to take to the invite service's
+   /// app. The hand-off value is 32 random bytes, given to the browser
+   /// once, in the fragment of an address. THE VALUE IS NOT KEPT: `hash`
+   /// is its SHA-256. It belongs to one provider identity (a SignupLink,
+   /// by `provider` and `subject`), is good until `expires`, ten minutes
+   /// after it was made, and is removed after that.
+   struct SignupHandoff
+   {
+      psibase::Checksum256   hash;
+      std::string            provider;
+      std::string            subject;
+      psibase::TimePointUSec expires;
+      bool                   spent = false;
+      using ByExpires = psibase::CompositeKey<&SignupHandoff::expires, &SignupHandoff::hash>;
+      PSIO_REFLECT(SignupHandoff, hash, attr(provider, utf8), attr(subject, utf8), expires, spent)
+   };
+   using SignupHandoffTable =
+       psibase::Table<SignupHandoff, &SignupHandoff::hash, SignupHandoff::ByExpires{}>;
+   PSIO_REFLECT_TYPENAME(SignupHandoffTable)
+
+   /// How many hand-offs this host made in the `all_window_seconds` from
+   /// `window`, whoever they were for. SignupConfig::max_in_all is held
+   /// against it.
+   struct SignupHandoffCount
+   {
+      psibase::TimePointUSec window;
+      std::uint32_t          in_window = 0;
+      PSIO_REFLECT(SignupHandoffCount, window, in_window)
+   };
+   using SignupHandoffCountTable =
+       psibase::Table<SignupHandoffCount, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(SignupHandoffCountTable)
+
    /// Makes the invite a new person enters by, keeps the encrypted account
    /// lists of passkey holders, and lets the node's inviting account act as
    /// the recovery partner of the accounts it invited.
@@ -495,6 +532,16 @@ namespace LocalService
    /// While the service is named and one of them is missing, or the vault
    /// is locked, sign-up is closed, and `/status` (`why`), `/begin` and
    /// `/issuer` say which in one sentence.
+   ///
+   /// On such a host the provider round ends in a HAND-OFF and not at the
+   /// page that asks for an invite: `GET /ready?ticket=`, from the browser
+   /// the ticket was issued to, counts one against both limits, makes a
+   /// hand-off value for the ticket's identity (SignupHandoff) and
+   /// redirects (303) to Home with the invite service's app open,
+   /// `home.<network>/@<invite_service>/i/new#host=<the value, base64url
+   /// without padding>`. The value is in the fragment only, and nothing
+   /// of the provider identity is in the address. No invite is made on
+   /// chain: `/invite` refuses there.
    ///
    /// HTTP interface (host `x-signup.`). Replies are JSON; an error is
    /// `{"error": text}` (with `"code"` where one is listed). Bytes are hex.
@@ -558,6 +605,13 @@ namespace LocalService
    ///   redirects (303) to `/?provider_error=other-browser`. From the
    ///   browser that holds it, the cookie is set again for the time the
    ///   ticket has left.
+   ///   On a host that signs invitations, from the browser that holds the
+   ///   ticket's cookie it is the hand-off (above), or a redirect (303) to
+   ///   `/?provider_error=closed` (the host is not set to invite, or
+   ///   lacks something for signing), `limit-identity` or `limit-all`
+   ///   (a limit of the operator's is reached; nothing is made),
+   ///   `has-account`, `timeout` (the ticket has expired) or `unknown`
+   ///   (its provider step is not complete).
    /// - `POST /begin {provider, next}`, from this host's own pages only
    ///   (Origin), with no session: the first request of a sign-up.
    ///   `next` (it may be left out) is WHERE THE VISITOR WAS GOING: an
@@ -622,6 +676,8 @@ namespace LocalService
    ///   same invite. Asking with another key (the tab that had the secret
    ///   is gone) takes the unused invite back (`invite::delInvite`) and
    ///   makes a new one, in one transaction.
+   ///   On a host that signs invitations no invite is made here: 503
+   ///   `closed`, in words that say so.
    /// - `GET /arrival?invite=<address>`, from the invite service's pages
    ///   only (Origin `invite.<network>`; the answer names that origin and
    ///   allows credentials): WHAT THIS SERVICE ADDS TO THE ARRIVAL of the
@@ -701,7 +757,9 @@ namespace LocalService
                                                                 SignupTicketTable,
                                                                 SignupTicketCountTable,
                                                                 SignupInviteCountTable,
-                                                                SignupInviteTable>;
+                                                                SignupInviteTable,
+                                                                SignupHandoffTable,
+                                                                SignupHandoffCountTable>;
       using Session                 = psibase::SessionTables<SignupPendingRequestTable,
                                                              SignupInviteWaitTable,
                                                              SignupInvitePollTable>;

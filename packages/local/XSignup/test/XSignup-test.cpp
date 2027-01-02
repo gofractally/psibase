@@ -22,10 +22,12 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <psio/json_value.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/base64.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/storedCode.hpp>
 #include <psibase/testerApi.hpp>
@@ -1571,4 +1573,256 @@ TEST_CASE("x-signup: the settings of a host that signs invitations are absent un
 
    REQUIRE(put(R"({"inviter":"signupsvc"})").status == HttpStatus::ok);
    noneSet();
+}
+
+namespace
+{
+   const std::string handoffAt = "https://home.psibase.io/@invite/i/new#host=";
+
+   // SAFETY: A HAND-OFF VALUE IS NEVER HANDED TO INFO, CHECK OR REQUIRE AS A
+   // VALUE, and neither is an address that may hold one: a check that
+   // failed would print it. Such a check is of a bool.
+   struct HostFixture : Fixture
+   {
+      explicit HostFixture(const HostSettings& settings = {})
+      {
+         nextBlock();
+         t.addService(stub, "InviteStub.wasm");
+         configure(settings.members());
+      }
+
+      HttpReply ready(const std::string& ticket, bool showCookie = true)
+      {
+         HttpRequestBuilder builder{XSignup::service};
+         builder.header("X-Forwarded-Proto", "https");
+         if (auto cookie = cookieOf(ticket); showCookie && !cookie.empty())
+            builder.header("Cookie", cookie);
+         auto reply = t.http(builder.get("/ready?ticket=" + ticket));
+         keep(reply);
+         return reply;
+      }
+
+      static std::optional<std::string> handoffOf(const HttpReply& reply)
+      {
+         auto location = headerOf(reply, "location");
+         if (reply.status != HttpStatus::seeOther || !location.starts_with(handoffAt))
+            return std::nullopt;
+         return tryFromBase64Url(location.substr(handoffAt.size()));
+      }
+
+      std::string handedOff(const std::string& ticket)
+      {
+         auto value = handoffOf(ready(ticket));
+         REQUIRE(value.has_value());
+         REQUIRE(value->size() == 32);
+         return *value;
+      }
+
+      static bool goesBack(const HttpReply& reply, const std::string& problem)
+      {
+         return reply.status == HttpStatus::seeOther &&
+                headerOf(reply, "location") == "/?provider_error=" + problem;
+      }
+
+      template <typename F>
+      void subjective(F&& change)
+      {
+         tester::raw::checkoutSubjective(t.nativeHandle());
+         change();
+         check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
+      }
+
+      std::vector<SignupHandoff> handoffs()
+      {
+         std::vector<SignupHandoff> rows;
+         subjective(
+             [&]
+             {
+                for (auto row : XSignup{}.open<SignupHandoffTable>().getIndex<0>())
+                   rows.push_back(std::move(row));
+             });
+         return rows;
+      }
+
+      std::uint32_t countOfAll()
+      {
+         std::uint32_t result = 0;
+         subjective(
+             [&]
+             {
+                result = XSignup{}
+                             .open<SignupHandoffCountTable>()
+                             .get({})
+                             .value_or(SignupHandoffCount{})
+                             .in_window;
+             });
+         return result;
+      }
+
+      void ageIdentityWindow(const std::string& subject, std::chrono::seconds by)
+      {
+         subjective(
+             [&]
+             {
+                auto table = XSignup{}.open<SignupLinkTable>();
+                auto row   = table.get(std::tuple{std::string{"dev"}, subject});
+                check(row.has_value(), "no such identity");
+                row->window -= by;
+                table.put(*row);
+             });
+      }
+
+      void ageWindowOfAll(std::chrono::seconds by)
+      {
+         subjective(
+             [&]
+             {
+                auto table = XSignup{}.open<SignupHandoffCountTable>();
+                auto row   = table.get({});
+                check(row.has_value(), "no count of all");
+                row->window -= by;
+                table.put(*row);
+             });
+      }
+
+      void expireTicket(const std::string& ticket)
+      {
+         subjective(
+             [&]
+             {
+                auto table = XSignup{}.open<SignupTicketTable>();
+                auto row   = table.get(ticket);
+                check(row.has_value(), "no such ticket");
+                row->expires = std::chrono::time_point_cast<MicroSeconds>(
+                                   std::chrono::system_clock::now()) -
+                               std::chrono::seconds(1);
+                table.put(*row);
+             });
+      }
+   };
+}  // namespace
+
+TEST_CASE("x-signup: on a host that signs invitations the provider round ends in a hand-off to "
+          "the invite service's app")
+{
+   HostFixture f;
+   auto        begun = f.begun("dev");
+
+   auto reply = f.ready(begun.ticket);
+   REQUIRE(reply.status == HttpStatus::seeOther);
+   auto location = headerOf(reply, "location");
+   REQUIRE(location.starts_with(handoffAt));
+   CHECK(location.size() == handoffAt.size() + 43);
+   CHECK(location.find('?') == std::string::npos);
+   CHECK(location.find(begun.ticket) == std::string::npos);
+   CHECK(location.find("developer") == std::string::npos);
+   CHECK(headerOf(reply, "referrer-policy") == "no-referrer");
+   CHECK(headerOf(reply, "cache-control") == "no-store");
+   auto value = HostFixture::handoffOf(reply);
+   REQUIRE(value.has_value());
+   REQUIRE(value->size() == 32);
+   {
+      auto rows = f.handoffs();
+      REQUIRE(rows.size() == 1);
+      CHECK((rows[0].hash == sha256(value->data(), value->size())));
+      CHECK(rows[0].provider == "dev");
+      CHECK((rows[0].subject == begun.ticket));
+      CHECK(!rows[0].spent);
+      auto now =
+          std::chrono::time_point_cast<MicroSeconds>(std::chrono::system_clock::now());
+      CHECK((rows[0].expires > now + std::chrono::minutes(9)));
+      CHECK((rows[0].expires <= now + std::chrono::minutes(10)));
+      auto packed = psio::to_pssz(rows[0]);
+      CHECK((std::search(packed.begin(), packed.end(), value->begin(), value->end()) ==
+             packed.end()));
+   }
+
+   auto second = f.handedOff(begun.ticket);
+   CHECK((second != *value));
+   CHECK(f.handoffs().size() == 2);
+
+   CHECK(HostFixture::goesBack(f.ready(begun.ticket, false), "other-browser"));
+   CHECK(f.handoffs().size() == 2);
+
+   f.configure(HostSettings{}.members() + R"(,"providers":[{"name":"x","client_id":"cid"}])");
+   f.t.setVaultSecret("x-signup.x", "sec");
+   {
+      auto started = f.begun("x");
+      CHECK(HostFixture::goesBack(f.ready(started.ticket), "unknown"));
+      CHECK(f.handoffs().size() == 2);
+   }
+
+   f.configure(HostSettings{.open = false}.members());
+   CHECK(HostFixture::goesBack(f.ready(begun.ticket), "closed"));
+   f.configure(HostSettings{}.members());
+   f.t.lockVault();
+   CHECK(HostFixture::goesBack(f.ready(begun.ticket), "closed"));
+   f.t.unlockVault();
+   CHECK(f.handoffs().size() == 2);
+
+   {
+      Key  k;
+      auto asked = f.invite(begun.ticket, k);
+      CHECK(asked.status == HttpStatus::serviceUnavailable);
+      auto said = saidBy(asked);
+      CHECK(said.code == "closed");
+      CHECK(said.error == "This host gives invitations another way now. Start again.");
+   }
+
+   f.expireTicket(begun.ticket);
+   CHECK(HostFixture::goesBack(f.ready(begun.ticket), "timeout"));
+   CHECK(f.cookieOf(begun.ticket).empty());
+   CHECK(f.handoffs().size() == 2);
+
+   {
+      auto unknown = f.ready(std::string(43, 'A'));
+      CHECK(unknown.status == HttpStatus::ok);
+      CHECK(unknown.contentType == "text/html");
+   }
+}
+
+TEST_CASE("x-signup: one provider identity is handed off as often as the host's limit allows in "
+          "its window, and no more")
+{
+   HostFixture f{HostSettings{.perIdentity = std::pair{2u, 3600u}}};
+   auto        mine = f.begun("dev");
+   (void)f.handedOff(mine.ticket);
+   (void)f.handedOff(mine.ticket);
+   CHECK(HostFixture::goesBack(f.ready(mine.ticket), "limit-identity"));
+   CHECK(f.handoffs().size() == 2);
+   CHECK(f.countOfAll() == 2);
+
+   auto other = f.begun("dev");
+   (void)f.handedOff(other.ticket);
+   CHECK(HostFixture::goesBack(f.ready(mine.ticket), "limit-identity"));
+   CHECK(f.countOfAll() == 3);
+
+   f.ageIdentityWindow(mine.ticket, std::chrono::seconds(1800));
+   CHECK(HostFixture::goesBack(f.ready(mine.ticket), "limit-identity"));
+   f.ageIdentityWindow(mine.ticket, std::chrono::seconds(1801));
+   (void)f.handedOff(mine.ticket);
+   CHECK(f.handoffs().size() == 4);
+   CHECK(f.countOfAll() == 4);
+}
+
+TEST_CASE("x-signup: a host hands off as many as its limit on all allows in its window, whoever "
+          "asks")
+{
+   HostFixture f{HostSettings{.inAll = std::pair{2u, 3600u}}};
+   auto        first  = f.begun("dev");
+   auto        second = f.begun("dev");
+   auto        third  = f.begun("dev");
+   (void)f.handedOff(first.ticket);
+   (void)f.handedOff(second.ticket);
+   CHECK(HostFixture::goesBack(f.ready(third.ticket), "limit-all"));
+   CHECK(HostFixture::goesBack(f.ready(first.ticket), "limit-all"));
+   CHECK(f.handoffs().size() == 2);
+   CHECK(f.countOfAll() == 2);
+
+   f.ageWindowOfAll(std::chrono::seconds(1800));
+   CHECK(HostFixture::goesBack(f.ready(third.ticket), "limit-all"));
+   f.ageWindowOfAll(std::chrono::seconds(1801));
+   (void)f.handedOff(third.ticket);
+   CHECK(f.handoffs().size() == 3);
+   CHECK(f.countOfAll() == 1);
 }

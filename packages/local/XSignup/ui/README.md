@@ -19,6 +19,13 @@ From there the visitor accepts the invite as any invite is accepted: the name, t
 and the gift are the invite page's and the vault's. Nothing of an account's keys passes through
 these pages.
 
+On a host that signs invitations (its operator named an invite service: `invite_service` in the
+configuration) `ready.html` is not reached with a ticket. `/ready?ticket=<ticket>` redirects to Home
+with that service's app open, `home.<network>/@<service>/i/new#host=<value>`, or back to the
+first page with `provider_error=closed`, `limit-identity` or `limit-all`, which the first page says
+in words (`providerErrorWords`, `common.js`). Where such a host is closed, the first page shows the
+reason `/status` gives (`why`).
+
 They are plain files: no framework, no build step beyond a copy (`node build.mjs` writes `dist/`).
 The routes they ask are listed in `~/task-contexts/safari-keys-and-sign-in/SIGNUP-CONTRACT.md`
 ("Browser side: first request"); the node serves `dist/` and those routes.
