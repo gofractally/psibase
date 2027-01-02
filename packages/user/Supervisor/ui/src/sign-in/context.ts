@@ -122,17 +122,27 @@ export const setLinks = (
 /** Sends a transaction the node prepared, and waits until it is in a published block. */
 export const pushPreparedToBlock = async (transactOrigin: string, hex: string) => {
     const bytes = Uint8Array.from(hex.match(/.{2}/g) ?? [], (b) => parseInt(b, 16));
-    const sent = noteSending(bytes, { path: "prepared" }, transactOrigin);
-    const res = await fetch(`${transactOrigin}/push_transaction?wait_for=block`, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/octet-stream",
-            Accept: "application/json",
-        },
-        body: new Blob([bytes.buffer as ArrayBuffer]),
-    });
-    noteResponse(sent, res);
-    await requireInBlock(res);
+    await requireInBlock(await pushPreparedBytes(transactOrigin, bytes));
+};
+
+// Already proved by the caller. This transport never signs, sets a user
+// or attaches any account bearer. Keep both sides of the signed log.
+export const pushPreparedBytes = async (transactOrigin: string, bytes: Uint8Array<ArrayBuffer>, app?: string, person?: string) => {
+    const sent = noteSending(bytes, { path: "prepared", ...(app ? { app, shell: "home", person } : {}) }, transactOrigin);
+    let res: Response | undefined;
+    try {
+        res = await fetch(`${transactOrigin}/push_transaction?wait_for=block`, {
+            method: "POST", credentials: "omit", redirect: "error",
+            headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
+            // Keep the deadline through the response body too. A stalled node must
+            // release the dock's single pending send even if the page has gone away.
+            signal: AbortSignal.timeout(100_000),
+            body: new Blob([bytes]),
+        });
+        return res;
+    } finally {
+        noteResponse(sent, res);
+    }
 };
 
 /**

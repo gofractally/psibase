@@ -8523,9 +8523,9 @@ TEST_CASE("Nobody signs in at /login as an account that is left to its host")
 // asking, and no sign-in is taken from the request: `Gateway{}`. So an
 // account that is left to its host (auth-any, with host data) sends no
 // action of a transaction that is pushed over HTTP: as the first sender it
-// is refused at the first look, as a later one in the trial. The road
-// through an app's host (`/proxy/transact/push_transaction`) is the same
-// door. An open account pushes as before. What another node sends (`recv`)
+// is refused at the first look, as a later one in the trial. The HTTP
+// service refuses proxy pushes before Transact sees them. An open
+// account can still submit directly. What another node sends (`recv`)
 // and what a block brings are taken as before: neither names a gateway.
 //
 // (A push that is held for a later block is tried by the same two steps
@@ -8656,19 +8656,22 @@ TEST_CASE("A push over HTTP is let in as no account that is left to its host")
    }
 }
 
-// THROUGH AN APP'S HOST (`POST /proxy/transact/push_transaction`, which
-// the HTTP service lets through with no sign-in and hands to r-transact
-// with nobody named): the same door. alice is refused there as at
-// transact's own host, and bob's push is taken there.
-// FAULT this keeps out: the road through an app's host does not come to
-// the door that names the gateway.
-TEST_CASE("A push through an app's host is let in as no account that is left to its host")
+// The HTTP service must refuse this route even for a sender who could
+// submit directly. Neither request should reach the gateway's first look.
+TEST_CASE("A transaction cannot be submitted through an app's host")
 {
    HostsAccount c;
-   const auto   action = hostSetBy(c.alice, {7});
-   c.refusedAtFirstLook(c.pushed(c.f.getUser, proxiedPushPath, {action}), action);
+   auto         viaApp = [&](const Action& action)
+   {
+      auto reply = c.pushed(c.f.getUser, proxiedPushPath, {action});
+      INFO(static_cast<int>(reply.status) << " " << replyText(reply));
+      CHECK(reply.status == HttpStatus::forbidden);
+   };
+   viaApp(hostSetBy(c.alice, {7}));
    CHECK(c.hostOf(c.alice) == std::optional{c.hers});
-   c.applied(c.pushed(c.f.getUser, proxiedPushPath, {existsAskedBy(c.bob)}));
+   viaApp(hostSetBy(c.bob, {8}));
+   CHECK_FALSE(c.hostOf(c.bob).has_value());
+   c.applied(c.pushed(Transact::service, pushPath, {existsAskedBy(c.bob)}));
 }
 
 // WHAT ANOTHER NODE SENDS IS TAKEN AS BEFORE (`recv`, which the HTTP

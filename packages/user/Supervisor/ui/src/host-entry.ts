@@ -44,7 +44,7 @@ import { ownRows } from "./host/signed-reader";
 import { endSession, endSessionAs, signOutOf } from "./host/sign-out";
 import { frameDoors } from "./host/sign-out-frame";
 import { frameIdentity } from "./host/identity-frame";
-import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
+import { DOCK_APP, ofThisNetwork, requireDockForSubmit, originOfApp, serviceFromOrigin, underDock } from "./host/origin";
 import type { PressedRow } from "./host/publish-roots";
 import { signedButApart, takesUp, vaultSaid } from "./signed-mark";
 
@@ -150,16 +150,17 @@ const host = createClientPluginHost(
             // Asked only for an app the dock shows, after the door passed the transaction: by the dock's ONE frame,
             // for a channel it carries for that app (`view`: the app; the origin is the dock's, and its page is this
             // frame's parent at the top); or by the frame of an app's page under the dock (host/origin.ts `underDock`).
+            requireDockForSubmit(origin);
             const from = serviceFromOrigin(origin);
             const carried = from === DOCK_APP && window.parent === window.top && transaction.view !== undefined && transaction.view !== DOCK_APP;
             // (An auth service of an account on the stack acts for the person: signed as ever, and nobody is asked.)
-            const app = told === null ? undefined : carried ? transaction.view : from !== DOCK_APP && underDock() ? from : undefined;
+            const app = told === null ? undefined : carried ? transaction.view : undefined;
             const { whereItGoes } = await import("./host/acting");
             let dockSays: boolean | undefined;
             let said: import("./host/roles-submit").RoleSubmitted | undefined;
             let callAnswer: typeof import("./host/roles-submit").callAnswer | undefined;
             if (app) {
-                const dock = carried ? origin : window.location.ancestorOrigins[1];
+                const dock = origin;
                 const { submitInRole } = await import("./host/roles-submit");
                 callAnswer = (await import("./host/roles-submit")).callAnswer;
                 // WHAT THE DOCK IS HANDED IS HELD TO THE DOOR'S ANSWER (host/roles-handed.ts): the checked actions and no
@@ -292,6 +293,28 @@ const accepted = (event: MessageEvent) => {
     // This network's root or an app of it, in this frame's own scheme and port (origin.ts).
     return ofThisNetwork(event.origin);
 };
+
+let posting = false;
+window.addEventListener("message", (event) => {
+    if (event.data?.type !== "dock/submit-proved" || window.parent !== window.top ||
+        !accepted(event) || event.origin !== originOfApp(DOCK_APP) || event.ports.length !== 1) return;
+    const [port] = event.ports;
+    const { app, signed, person } = event.data;
+    const node = originOfApp("transact");
+    if (posting || !node || typeof app !== "string" || !originOfApp(app) ||
+        (person !== undefined && (typeof person !== "string" || !person || person.length > 64))) {
+        port.postMessage({ status: 0 });
+        port.close();
+        return;
+    }
+    posting = true;
+    void import("./host/proved").then(({ submitProved }) => submitProved(node, app, signed, person))
+        .then((reply) => port.postMessage(reply), () => port.postMessage({ status: 0 }))
+        .finally(() => {
+            posting = false;
+            port.close();
+        });
+});
 
 window.addEventListener("message", (event) => {
     // (The page library's requests, the dock's three on the list of outside hosts, host/outside-dock.ts, its four

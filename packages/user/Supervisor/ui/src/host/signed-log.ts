@@ -58,7 +58,7 @@ export type SignedPath =
     | "plugin"
     /** One action sent unsigned in a role (plugin-host.ts `pushPreApproved`). */
     | "pre-approved"
-    /** A transaction the node prepared, sent by a sign-in page (sign-in/context.ts). */
+    /** Already signed bytes from a sign-in page or an app with Home's approval (sign-in/context.ts). */
     | "prepared"
     /** Signed with an account's own key by a sign-in page (sign-in/owner-tx.ts). */
     | "owner"

@@ -24,6 +24,7 @@
 // when the account signs out). THAT ADDRESS IS FILED BY NETWORK
 // (by-network.ts): it names a place of an app, and on another chain under
 // the same host name that app's name may be another service.
+import { followWorkers } from "./worker-updates";
 import { account, preferences } from "@psibase/common-lib/account";
 
 import { brand } from "./brand";
@@ -486,25 +487,26 @@ if (import.meta.env.PROD && !WORKER && "serviceWorker" in navigator)
 
 if (import.meta.env.PROD && WORKER && "serviceWorker" in navigator) {
     const workers = navigator.serviceWorker;
-    const had = !!workers.controller;
-    workers.addEventListener("controllerchange", () => {
-        // (This page is the new build's already: its worker took over, and that is all.)
-        if (ahead) {
-            ahead = false;
+    const watch = followWorkers(workers, {
+        first: () => { void syncLook(); },
+        waiting: (worker, atStart, deferred) => {
+            if (!deferred) return ready(worker, atStart && !location.search);
+            update = worker;
+            changed();
+        },
+        replaced: (deferred) => {
+            const requested = reloading;
             reloading = false;
-            update = undefined;
-            return changed();
-        }
-        if (reloading) return location.reload();
-        // (The first worker of this browser took the page on: nothing changed for the person.)
-        if (!had) return void syncLook();
-        // A NEW BUILD TOOK OVER WITHOUT THIS PAGE'S WORD: another window of the dock said so, or the browser did it
-        // itself between two pages (a waiting worker takes over when no page is left, which a reload passes
-        // through). This page is then the old build's under the new worker. While the launch is young and nobody has
-        // touched anything it is loaded again at once; otherwise when the person says ("Update").
-        if (takesOverNow({ sinceStart: Date.now() - startedAt, touched, search: location.search, busy: busy() })) return location.reload();
-        update = "elsewhere";
-        changed();
+            if (ahead) {
+                ahead = false;
+                update = undefined;
+                return changed();
+            }
+            if (!deferred && (requested || takesOverNow({ sinceStart: Date.now() - startedAt, touched, search: location.search, busy: busy() })))
+                return location.reload();
+            update = "elsewhere";
+            changed();
+        },
     });
     workers.addEventListener("message", (event: MessageEvent) => {
         // (The manifest the worker sends now carries the name: the browser is made to read it again.)
@@ -519,15 +521,7 @@ if (import.meta.env.PROD && WORKER && "serviceWorker" in navigator) {
             registration = made;
             // (Whether this page is a newer build's than the worker that controls it; asked before anything is decided.)
             workers.controller?.postMessage({ type: "ahead" });
-            // A build that was fetched during the last visit: it takes over before anything else happens. (Not while an
-            // address carries something to be read once: then at the next launch, or on "Update".)
-            if (made.waiting && workers.controller) ready(made.waiting, !location.search);
-            made.addEventListener("updatefound", () => {
-                const next = made.installing;
-                next?.addEventListener("statechange", () => {
-                    if (next.state === "installed" && workers.controller) ready(next, false);
-                });
-            });
+            watch(made);
             check();
             syncLook();
         },
