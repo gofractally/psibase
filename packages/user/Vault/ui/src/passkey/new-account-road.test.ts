@@ -11,7 +11,8 @@
 //
 // AND THE CHAIN IS ASKED WHETHER THE NAME IS AN ACCOUNT'S, BEFORE THE DEVICE IS (name-asked.ts): only its plain "no"
 // goes on. The new account's two public keys are kept with the vault made here, as bytes, while it carries the mark
-// (../store.ts `keepMadeKeys`), and the vault's frame answers them to the supervisor's `host` alone (`ks/made-keys`).
+// (../store.ts `keepMadeKeys`): nothing reads them there, the write is held to the vault's count, and the text this
+// page's word of what the passkey unlocked carries for each key is those very bytes in small-letter hex.
 //
 // `do=create` WITHOUT `new` (a passkey to take an existing account over) makes no vault and is held to none of this.
 //
@@ -418,30 +419,20 @@ describe("a NEW account (`new=1`): ITS TWO PUBLIC KEYS ARE KEPT WITH THE VAULT W
             kept.wipe();
         }
     };
-    const madeKeysAsked = async (service: string) => (await import("../answer")).answer(service, "host", { op: "ks/made-keys", account: "alice" });
 
-    it("THE RECORD HOLDS THE TWO PUBLIC KEYS AND NOTHING ELSE UNDER THAT NAME, each the 56 bytes of a key as the chain holds one, and the vault's frame answers them to the supervisor's `host` as those bytes", { timeout: 60_000 }, async () => {
+    it("THE RECORD HOLDS THE TWO PUBLIC KEYS AND NOTHING ELSE UNDER THAT NAME, each the 56 bytes of a key as the chain holds one; AND THE TEXT THE PAGE'S WORD OF WHAT THE PASSKEY UNLOCKED CARRIES FOR EACH IS THOSE VERY BYTES IN SMALL-LETTER HEX, owner as owner and active as active, each the first of its kind", { timeout: 60_000 }, async () => {
         await visit(true);
         const keys = await madeNow();
         expect(record()?.madeKeys).toStrictEqual({ owner: keys.owner, active: keys.active });
         expect([keys.owner.length, keys.active.length]).toEqual([56, 56]);
-        expect(await madeKeysAsked("host")).toStrictEqual({ owner: keys.owner, active: keys.active });
+        expect((await described()).made).toEqual({ account: "alice", owner: { key: bytesToHex(keys.owner), seq: "0" }, active: { key: bytesToHex(keys.active), seq: "0" } });
     });
 
-    it("ONLY THE SUPERVISOR'S `host` IS ANSWERED: an app that asks the same is refused in words, and is told nothing", { timeout: 60_000 }, async () => {
+    it("ONLY WHILE THE VAULT CARRIES THE MARK: once the vault is the account's own (`confirm`) the record holds the keys no more", { timeout: 60_000 }, async () => {
         await visit(true);
-        await expect(madeKeysAsked("shop")).rejects.toThrow("not a request an app can make");
-    });
-
-    it("ONLY WHILE THE VAULT CARRIES THE MARK: once the vault is the account's own (`confirm`) the record holds the keys no more; and a record with no mark is answered neither key, whatever is written under that name in it", { timeout: 60_000 }, async () => {
-        await visit(true);
-        const keys = await madeNow();
         const store = await import("../store");
         await store.confirm(ID, store.locksOf(record()));
         expect([record()?.provisional, record()?.madeKeys]).toEqual([undefined, undefined]);
-        // (Such a record is written by nothing: it is put into the browser's store as it lies, for this one question.)
-        rows.set(ID, { ...record(), madeKeys: keys });
-        expect(await madeKeysAsked("host")).toStrictEqual({});
     });
 
     it("A VAULT THAT IS THE ACCOUNT'S OWN IS WRITTEN NO KEYS: the writer that keeps them leaves such a record as it is", { timeout: 60_000 }, async () => {

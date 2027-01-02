@@ -318,35 +318,26 @@ window.addEventListener("message", (event) => {
 
 /**
  * One of the dock's three questions of an enrollment, answered with this frame's own hands (host/enroll.ts says what
- * each is, and what it answers): this origin's storage and its databases, as this frame sees them; the sign-up
- * service's `/status`, asked with no token; the vault's frame beside this one, asked as Supervisor's own `host`; and
- * the auth service's record of the new name, asked as this browser's guest where it has a guest session
- * (guest-session.ts `guestBearerFor`: the session the sign-in page made for the new passkey).
+ * each is, and what it answers): this origin's storage, as this frame sees it; the sign-up service's `/status`, asked
+ * with no token; and the auth service's record of the new name, asked as this browser's guest where it has a guest
+ * session (guest-session.ts `guestBearerFor`: the session the sign-in page made for the new passkey). THE VAULT'S
+ * FRAME IS NOT AMONG THEM: nothing of an enrollment is asked of it here.
  */
 const enrollAnswer = async (ask: unknown) => {
-    const [{ answerEnroll }, { answerOf }, { guestBearerFor }, { vaultRequest }, { AUTH_SERVICE, RECORD_PATH, RECORD_TYPE, recordOf, recordRequest }] = await Promise.all([
+    const [{ answerEnroll }, { answerOf }, { guestBearerFor }, { AUTH_SERVICE, RECORD_PATH, RECORD_TYPE, recordOf, recordRequest }] = await Promise.all([
         import("./host/enroll"),
         import("./sign-in/new-here"),
         import("./guest-session"),
-        import("./vault-client"),
         import("../../../Vault/ui/src/auth-record"),
     ]);
     const [signup, auth] = [originOfApp("x-signup"), originOfApp(AUTH_SERVICE)];
     // (Both are there: the listener below takes a question only from an origin of this network, made the same way.)
     if (!signup || !auth) throw new Error("this frame has no network");
-    const vault = (request: Record<string, unknown>) => vaultRequest("host", "host", request);
     return answerEnroll(ask, {
         kept: window.localStorage,
-        idb: window.indexedDB,
         now: () => Date.now(),
         seesOwnPage,
         status: () => answerOf(fetch(`${signup}/status`, { cache: "no-store" })),
-        madeKeys: (name) => vault({ op: "ks/made-keys", account: name }),
-        vaultApart: async () => {
-            const answer = await vault({ op: "ks/held", app: DOCK_APP });
-            const partition = answer.ok ? (answer.value as { partition?: unknown } | null)?.partition : undefined;
-            return typeof partition === "boolean" ? partition : undefined;
-        },
         record: async (name) => {
             const token = guestBearerFor(auth);
             const res = await fetch(`${auth}${RECORD_PATH}`, {

@@ -56,7 +56,7 @@ import {
 } from "./handover-request";
 import { arrivedFrom } from "./arrived-from";
 import { nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt, takeRecorded, takeServed } from "./destination";
-import { keepOutcome, madeKept, takeNote, takeWord } from "../enroll-note";
+import { keepOutcome, madeKept, takeNote } from "../enroll-note";
 import { enrollNamed, enrollStep } from "./enroll-round";
 import { sessionAccepted } from "./session-probe";
 import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
@@ -2366,10 +2366,9 @@ const begin = async () => {
         return enrollStep(enrollNamed(query), back, {
             going: { app: destination.app, path: destination.path },
             note: () => takeNote(window.localStorage, Date.now()),
-            found: (word) => takeWord(window.indexedDB, word),
             make: ({ name, word }) => makePasskey(name, { isNew: true, fresh: false }, { kind: "enroll", name, word }),
             // (The new passkey's own session, as a sign-up's is made: `guestLogin`. It is the one thing this page
-            // hands the frame under the dock beside the outcome.)
+            // hands the frame under the dock beside the outcome, which carries the new account's two public keys.)
             session: async (unlocked) => saveGuestSession(await guestLogin(unlocked)),
             keep: (outcome) => keepOutcome(window.localStorage, outcome),
             home: async () => window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`),

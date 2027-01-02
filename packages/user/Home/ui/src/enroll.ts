@@ -19,9 +19,9 @@
 // be asked is never "the host names none".
 //
 // NOTHING IS READ BUT WHEN A FRAME ASKS: no clock runs here, and nothing is asked again by itself. What became of a
-// round is asked of the supervisor's frame each time (`dock/enrollment`): it alone sees the vault and the chain's
-// record of the name. (But for why no vault was made, which that frame says once: where the app was not told then,
-// the cause waits with the tab's record, and is said from there: `keepEnded`.)
+// round is asked of the supervisor's frame each time (`dock/enrollment`): it alone sees what the sign-in page kept of
+// the round, and the chain's record of the name. (But for why no vault was made, which that frame says once: where
+// the app was not told then, the cause waits with the tab's record, and is said from there: `keepEnded`.)
 //
 // THE TAB'S RECORD (`ROUND_KEY`) is a record of a request and no permission: the app, the name, the app's own value
 // for the round (`request`, as text: the tab's store holds text), the place to come back to, and the round's word,
@@ -59,10 +59,8 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *                           makes no accounts or did not answer the sign-in page; the making failed; the tab came
  *                           back with no outcome; or the new passkey's session could not be made, where the passkey
  *                           and a vault that is not yet an account's are left in this browser.
- *   kept-apart              one sentence for the ends it stands for (Supervisor ui host/enroll.ts, and
- *                           sign-in/enroll-round.ts): nobody took the frame's note, or the sign-in page took it and
- *                           did not find the round's word in its database, where nothing was made; and a vault was
- *                           made whose keys the frame cannot be given, where a passkey is left.
+ *   kept-apart              one sentence for its one end (Supervisor ui host/enroll.ts): nobody took the frame's
+ *                           note, and the frame's storage has no mark of a page of its origin. Nothing was made.
  */
 export const SAID = {
     refused: {
@@ -161,7 +159,11 @@ const dropRound = (tab: Keeper): void => {
     }
 };
 
-/** What became of a round, as the supervisor's frame says it. `not-read`: it could not be asked, or what it said is none of the others. */
+/**
+ * What became of a round, as the supervisor's frame says it. `not-read`: it could not be asked, or what it said is
+ * none of the others. `none`: a frame's word that there is no such round. (The supervisor's frame has no such answer
+ * of its own: Supervisor ui host/enroll.ts. The desk takes it where a frame gives it, and the record goes.)
+ */
 type Became = { is: "none" } | { is: "not-read" } | { is: "cancelled"; cause: Cause } | { is: "made" | "active"; owner: Uint8Array; active: Uint8Array };
 
 /**
@@ -317,7 +319,7 @@ export const enrollDesk = (hands: {
         if (roundOf(hands.tab)?.word !== round.word) return { state: "none" };
         if (said.is === "not-read") return refused("not-read");
         if (said.is === "none") {
-            // (The vault made for the name is there no more.)
+            // (The frame's word that there is no such round.)
             dropRound(hands.tab);
             return { state: "none" };
         }

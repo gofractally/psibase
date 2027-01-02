@@ -106,8 +106,10 @@ export interface VaultRecord {
      * SubjectPublicKeyInfo bytes), and nothing else. Kept only while the
      * mark above stands: the page that made the vault writes them once
      * (`keepMadeKeys`), a vault made anew has none until its own making
-     * writes them (`create`), and they go with the mark (`confirm`). Read
-     * by `madeKeys` alone.
+     * writes them (`create`), and they go with the mark (`confirm`). Nothing
+     * reads them. The write is held to the vault's count, and where the
+     * count moved since the making, the making's visit ends there
+     * (passkey/page.ts).
      */
     madeKeys?: MadeKeys;
     /**
@@ -705,11 +707,12 @@ export type MadeKeys = { owner: Uint8Array; active: Uint8Array };
 
 /**
  * The page that made a new account's vault keeps the account's two public keys with it, for as long as the vault
- * carries the mark of that making: what is asked about the new account later is answered from here, when what the
- * passkey unlocked is no longer held.
+ * carries the mark of that making. Nothing reads them back: whoever asks about the new account has the two keys
+ * from the page's own word of what the passkey unlocked (passkey/ops.ts `describe`).
  *
  * `since`: the vault's count as its making answered it. Where it moved the record is another making's, and nothing
- * is written (`LockedMeanwhile`). A record without the mark is written nothing.
+ * is written (`LockedMeanwhile`): that is where the page's visit ends when a lock in this storage overtook its
+ * making. A record without the mark is written nothing.
  */
 export const keepMadeKeys = async (id: string, since: number, keys: MadeKeys) => {
     await update(id, (record) => {
@@ -717,12 +720,6 @@ export const keepMadeKeys = async (id: string, since: number, keys: MadeKeys) =>
         if (!record?.provisional) return undefined;
         return { ...record, madeKeys: { owner: keys.owner, active: keys.active } };
     });
-};
-
-/** The two public keys kept with a vault that carries the mark of a new account's making; nothing for any other vault, and where there is none. */
-export const madeKeys = async (id: string): Promise<MadeKeys | undefined> => {
-    const record = await load(id);
-    return record?.provisional ? record.madeKeys : undefined;
 };
 
 /** What a sealed state holds, opened with the state key; nothing yet where there is no state. */

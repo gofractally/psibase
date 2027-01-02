@@ -157,7 +157,6 @@ describe("THE TABLE: which member of which message is bytes or the child's numbe
                 "ks/app-public": ["enc", "sig"],
                 "ks/app-decap": ["secrets[]"],
                 "ks/account-keys": ["firstContact"],
-                "ks/made-keys": ["owner", "active"],
                 "ks/key-ask": ["ask"],
                 "ks/key-answer": ["answer"],
                 "ks/key-answer-open": ["key"],

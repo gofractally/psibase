@@ -1,6 +1,6 @@
 // AN ENROLLMENT'S ROUND ON THE SIGN-IN PAGE (enroll-round.ts): what the page does for an address that names a round,
-// with its hands stood in for: the note it takes, its look for the round's word in its database, the visit to the
-// vault's page, the new passkey's guest session, the outcome it keeps, and the way back to the dock.
+// with its hands stood in for: the note it takes, the visit to the vault's page, the new passkey's guest session, the
+// outcome it keeps (with the new account's two public keys where a vault was made), and the way back to the dock.
 import { describe, expect, it, vi } from "vitest";
 
 import type { EnrollNote, EnrollOutcome } from "../enroll-note";
@@ -16,11 +16,16 @@ const OTHER = "b".repeat(32);
 const ROUND = { word: WORD, name: "alice" };
 const PATH = "/@shop/new";
 const NOTE: EnrollNote = { word: WORD, name: "alice", path: PATH };
+/** A new account's two public keys as the vault's frame says each: the text of its 56 bytes (made up here, on no curve), and that it is the first of its kind. */
+const OWNER = { key: "11".repeat(56), seq: "0" };
+const ACTIVE = { key: "22".repeat(56), seq: "0" };
+/** What the vault's frame says of a passkey that was just made for alice. */
+const MADE = { account: "alice", owner: OWNER, active: ACTIVE };
 
-/** The page's hands, and what was done with them, in order. `note`: what lies for the page to take. `word`: whether the round's word lies in this page's database (it does, where nothing is said). `sent`: whether the visit to the vault's page begins. `session`: whether the node takes the guest login. */
-const hands = (at: { note?: EnrollNote; word?: boolean; app?: string; sent?: boolean; session?: boolean } = {}) => {
+/** The page's hands, and what was done with them, in order. `note`: what lies for the page to take. `sent`: whether the visit to the vault's page begins. `session`: whether the node takes the guest login. */
+const hands = (at: { note?: EnrollNote; app?: string; sent?: boolean; session?: boolean } = {}) => {
     const did: string[] = [];
-    const kept: EnrollOutcome[] = [];
+    const kept: EnrollOutcome<string>[] = [];
     let note = at.note;
     const own: RoundHands = {
         going: { app: at.app ?? "home", path: PATH },
@@ -29,10 +34,6 @@ const hands = (at: { note?: EnrollNote; word?: boolean; app?: string; sent?: boo
             const taken = note;
             note = undefined;
             return taken;
-        },
-        found: async (word) => {
-            did.push(`look for ${word === WORD ? "this round's word" : "another word"}`);
-            return at.word !== false;
         },
         make: (named) => {
             did.push(`make ${named.name} ${named.word === WORD ? "this round" : "another round"}`);
@@ -52,12 +53,13 @@ const hands = (at: { note?: EnrollNote; word?: boolean; app?: string; sent?: boo
     return { own, did, kept };
 };
 /**
- * What a passkey unlocked, as far as the round uses it. At its `wipe` the vault is told to forget it ("given up"); or,
- * where the step marked it kept first, nothing is released and it is left with the vault ("left"): the page's own
- * does the same (passkey.ts `unlockedFrom`).
+ * What a passkey unlocked, as far as the round uses it. `said`: what the vault's frame says it was just made for (a
+ * passkey made for alice, where no second value is handed; a value handed is taken as it is, `undefined` too). At
+ * its `wipe` the vault is told to forget it ("given up"); or, where the step marked it kept first, nothing is
+ * released and it is left with the vault ("left"): the page's own does the same (passkey.ts `unlockedFrom`).
  */
-const unlocked = (did: string[]): Unlocked => {
-    const own = { kept: false, wipe: () => void did.push(own.kept ? "left" : "given up") };
+const unlocked = (did: string[], ...said: [made?: unknown]): Unlocked => {
+    const own = { made: said.length ? said[0] : MADE, kept: false, wipe: () => void did.push(own.kept ? "left" : "given up") };
     return own as unknown as Unlocked;
 };
 const back = (over: Partial<Returned> = {}): Returned => ({ resume: { kind: "enroll", name: "alice", word: WORD }, ...over });
@@ -80,20 +82,14 @@ describe("the round an address names", () => {
 });
 
 describe("the tab arrives from the dock", () => {
-    it("THE NOTE IS THIS ROUND'S (its word, its name, its path, and the address names the dock) AND THE ROUND'S WORD LIES IN THIS PAGE'S DATABASE: looked for first, then the visitor is sent to the vault's page for the new name, and the page does nothing more", async () => {
+    it("THE NOTE IS THIS ROUND'S (its word, its name, its path, and the address names the dock): the visitor is sent to the vault's page for the new name, and the page does nothing more", async () => {
         const h = hands({ note: NOTE });
         void enrollStep(ROUND, undefined, h.own);
-        await vi.waitFor(() => expect(h.did).toEqual(["note", "look for this round's word", "make alice this round"]));
+        await vi.waitFor(() => expect(h.did).toEqual(["note", "make alice this round"]));
         expect(h.kept).toEqual([]);
     });
 
-    it("THE NOTE IS THIS ROUND'S AND THE ROUND'S WORD IS NOT IN THIS PAGE'S DATABASE (its databases are not the frame's, or cannot be read): NOTHING IS ASKED OF THE VAULT'S PAGE. Kept as a round that made no vault because this browser keeps them apart, and the tab goes back", async () => {
-        const h = hands({ note: NOTE, word: false });
-        await enrollStep(ROUND, undefined, h.own);
-        expect([h.did, h.kept]).toEqual([["note", "look for this round's word", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "kept-apart" }]]);
-    });
-
-    it("NO NOTE (an address names a round and makes nothing by itself): the database is not looked into, nothing is made and nothing is kept; the tab goes back to the dock", async () => {
+    it("NO NOTE (an address names a round and makes nothing by itself): nothing is made and nothing is kept; the tab goes back to the dock", async () => {
         const h = hands();
         await enrollStep(ROUND, undefined, h.own);
         expect([h.did, h.kept]).toEqual([["note", "home"], []]);
@@ -103,7 +99,7 @@ describe("the tab arrives from the dock", () => {
         ["another round's word", { ...NOTE, word: OTHER }],
         ["another name", { ...NOTE, name: "bob" }],
         ["another path", { ...NOTE, path: "/@shop/other" }],
-    ])("THE NOTE THAT LIES THERE HAS %s: it is taken, the database is not looked into, nothing is made and nothing is kept; the tab goes back", async (_what, note) => {
+    ])("THE NOTE THAT LIES THERE HAS %s: it is taken, nothing is made and nothing is kept; the tab goes back", async (_what, note) => {
         const h = hands({ note });
         await enrollStep(ROUND, undefined, h.own);
         expect([h.did, h.kept]).toEqual([["note", "home"], []]);
@@ -124,15 +120,30 @@ describe("the tab arrives from the dock", () => {
     it("THE VISITOR WAS NOT SENT TO THE VAULT'S PAGE (its frame here did not begin the visit): kept as a round that made no vault, and the tab goes back", async () => {
         const h = hands({ note: NOTE, sent: false });
         await enrollStep(ROUND, undefined, h.own);
-        expect([h.did, h.kept]).toEqual([["note", "look for this round's word", "make alice this round", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);
+        expect([h.did, h.kept]).toEqual([["note", "make alice this round", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);
     });
 });
 
 describe("the tab is back from the vault's page", () => {
-    it("A VAULT WAS MADE: the new passkey's guest session is made first, WHAT THE PASSKEY UNLOCKED IS LEFT WITH THE VAULT (for the new account's first transaction), the outcome is kept as made, and the tab goes back; no note is taken", async () => {
+    it("A VAULT WAS MADE: the new passkey's guest session is made first, WHAT THE PASSKEY UNLOCKED IS LEFT WITH THE VAULT (for the new account's first transaction), the outcome is kept as made WITH THE NEW ACCOUNT'S TWO PUBLIC KEYS, each the vault's own text of it, owner as owner and active as active, and the tab goes back; no note is taken", async () => {
         const h = hands({ note: NOTE });
         await enrollStep(ROUND, back({ unlocked: unlocked(h.did) }), h.own);
-        expect([h.did, h.kept]).toEqual([["session", "left", "keep", "home"], [{ ...ROUND, is: "made" }]]);
+        expect([h.did, h.kept]).toStrictEqual([["session", "left", "keep", "home"], [{ ...ROUND, is: "made", owner: OWNER.key, active: ACTIVE.key }]]);
+    });
+
+    it.each([
+        ["says nothing of a passkey just made", undefined],
+        ["says the passkey was made for another account", { ...MADE, account: "bob" }],
+        ["gives the owner key as a later one of its kind", { ...MADE, owner: { ...OWNER, seq: "1" } }],
+        ["gives the signing key as a later one of its kind", { ...MADE, active: { ...ACTIVE, seq: "1" } }],
+        ["gives no owner key", { account: "alice", active: ACTIVE }],
+        ["gives no signing key", { account: "alice", owner: OWNER }],
+        ["gives an owner key one byte short", { ...MADE, owner: { ...OWNER, key: OWNER.key.slice(2) } }],
+        ["gives a signing key that is no hex text", { ...MADE, active: { ...ACTIVE, key: `${ACTIVE.key.slice(2)}zz` } }],
+    ])("THE PAIR IS TAKEN ONLY FOR THE ROUND'S OWN NAME, BOTH KEYS THE FIRST OF THEIR KIND AND WHOLE. The vault's frame %s: kept as a round that made no vault, with no key; the session was made first, and what the passkey unlocked is given up, not left with the vault", async (_what, made) => {
+        const h = hands();
+        await enrollStep(ROUND, back({ unlocked: unlocked(h.did, made) }), h.own);
+        expect([h.did, h.kept]).toStrictEqual([["session", "given up", "keep", "home"], [{ ...ROUND, is: "cancelled", cause: "not-made" }]]);
     });
 
     it("A VAULT WAS MADE AND THE NODE DID NOT TAKE THE GUEST LOGIN: kept as a round that made no vault (the frame could read nothing of the new account); what the passkey unlocked is given up", async () => {
@@ -149,7 +160,7 @@ describe("the tab is back from the vault's page", () => {
         ["this browser already holds the name", { error: new Error("Something went wrong. Try again."), cause: "held" }, "held"],
         ["the chain did not say", { error: new Error("The network could not be asked about alice. No passkey was made."), cause: "not-read" }, "not-read"],
         ["the making failed, with no word of why", { error: new Error("The vault was locked while it was being opened. Use the passkey again.") }, "not-made"],
-        ["a word the vault's page does not say of a new name (the cause this page says by its own look is not taken from an address)", { error: new Error("Something went wrong. Try again."), cause: "kept-apart" }, "not-made"],
+        ["a word the vault's page does not say of a new name (the frame's own cause is not taken from an address)", { error: new Error("Something went wrong. Try again."), cause: "kept-apart" }, "not-made"],
     ] as [string, Partial<Returned>, string][])("NO VAULT WAS MADE, because %s: kept as cancelled with that cause, no session is made, and the tab goes back", async (_what, returned, cause) => {
         const h = hands();
         await enrollStep(ROUND, back(returned), h.own);

@@ -426,7 +426,7 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
         expect([first.said, kept, second.said, d.types()]).toEqual([[{ state: "cancelled", name: "alice", request: REQUEST, cause, words }], undefined, [{ state: "none" }], ["dock/sign-up-app", "dock/enrollment", "dock/sign-up-app"]]);
     });
 
-    it("THE VAULT MADE FOR THE NAME IS THERE NO MORE: none, and the record goes", async () => {
+    it("A FRAME'S WORD THAT THERE IS NO SUCH ROUND: none, and the record goes", async () => {
         const d = await begun({ became: { is: "none" } });
         const { said } = await d.says(ENROLLMENT);
         expect([said, d.record()]).toEqual([[{ state: "none" }], undefined]);
@@ -482,7 +482,7 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
     });
 
     it.each([
-        ["the vault made for the name is there no more", { is: "none" }],
+        ["there is no such round", { is: "none" }],
         ["no vault was made, and why", { is: "cancelled", cause: "taken" }],
     ])("WHILE THE FRAME WAS ASKED, THE TAB'S RECORD BECAME ANOTHER ROUND'S (the frame's word: %s): none is said of the round asked about, and that record is not touched", async (_what, became) => {
         const d = await begun({ became });
@@ -622,7 +622,7 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
 
     it.each([
         ["the chain's record already names the keys", { is: "active", owner: OWNER, active: ACTIVE }, unsent("not-made", "No new account is being made in this tab."), true],
-        ["the vault made for the name is there no more: the record goes", { is: "none" }, unsent("not-made", "No new account is being made in this tab."), false],
+        ["a frame's word that there is no such round: the record goes", { is: "none" }, unsent("not-made", "No new account is being made in this tab."), false],
         ["what became of it could not be read", { is: "not-read" }, unsent("not-read", "The network could not be asked. Try again."), true],
     ])("(d) ONLY WHILE A VAULT IS MADE AND THE CHAIN'S RECORD DOES NOT NAME ITS KEYS (%s): refused, and nothing is sent", async (_what, became, answer, keeps) => {
         const d = await begun({ became });
