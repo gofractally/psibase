@@ -351,4 +351,81 @@ enum HeldToItsInterface {
     /// fn main() {}
     /// ```
     APositionalActionWithParameters,
+
+    /// ```compile_fail,E0080
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service(name = "kept_here", interface = "crate::interface")]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    AnotherName,
+
+    /// ```no_run
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service_tables(service = "crate::interface::SERVICE")]
+    /// mod tables {}
+    ///
+    /// #[psibase::service(
+    ///     name = "kept-here",
+    ///     interface = "crate::interface",
+    ///     tables = "crate::tables"
+    /// )]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    WithItsTables,
+
+    /// ```compile_fail,E0080
+    /// #[psibase::service(name = "kept-here", dispatch = false, gql = false)]
+    /// pub mod interface {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// #[psibase::service_tables(service = "psibase::services::accounts::SERVICE")]
+    /// mod tables {}
+    ///
+    /// #[psibase::service(
+    ///     name = "kept-here",
+    ///     interface = "crate::interface",
+    ///     tables = "crate::tables"
+    /// )]
+    /// mod implementation {
+    ///     #[action]
+    ///     fn get(owner: u64, n: u64) -> u64 {
+    ///         unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    TablesOfAnotherAccount,
 }

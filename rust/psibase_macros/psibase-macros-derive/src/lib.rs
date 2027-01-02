@@ -407,11 +407,14 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// (`Implementation`) is the interface's actions and events with the
 /// tables the `tables` option names.
 ///
-/// `name` is the account the interface declares. `interface` is the path
-/// of the interface's module from the root of its crate (`crate::..` for
-/// a module of this crate). `tables` with a leading `::` (or `crate::`)
-/// is the path of a tables module likewise: tables in a crate of their
-/// own, which say themselves whose they are
+/// `name` is the account the interface declares, letter for letter, and
+/// the tables are that account's: another name, and tables that say they
+/// are another account's, are each a compile error.
+///
+/// `interface` is the path of the interface's module from the root of
+/// its crate (`crate::..` for a module of this crate). `tables` with a
+/// leading `::` (or `crate::`) is the path of a tables module likewise:
+/// tables in a crate of their own, which say themselves whose they are
 /// (`#[psibase::service_tables(service = "..")]`). `recursive`,
 /// `ui_events` and `query` are options of the implementation. Events,
 /// the annotations of an action and every option that names a generated

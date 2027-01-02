@@ -607,4 +607,59 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn an_implementation_is_held_to_the_name_and_the_account_of_its_interface() {
+        use quote::quote;
+
+        let constants = |attr: proc_macro2::TokenStream| {
+            unnamed_constants_of_the_service_module(service_macro_impl(
+                attr,
+                quote! {
+                    mod service {
+                        #[action]
+                        fn init() {}
+                    }
+                },
+                &method_number,
+            ))
+        };
+        let the_name = without_spaces(quote! {
+            const _: () = assert!(
+                __same_name(
+                    <::sums_interface::service::Wrapper as psibase::ToServiceSchema>::SERVICE_NAME,
+                    "sums"
+                ),
+                "`sums` is not the name of the service its interface declares"
+            );
+        });
+        let the_account = |tables: proc_macro2::TokenStream| {
+            without_spaces(quote! {
+                const _: () = assert!(
+                    <#tables::TablesWrapper as psibase::ServiceTablesWrapper>::SERVICE.value
+                        == <::sums_interface::service::Wrapper as psibase::ToServiceSchema>::SERVICE.value,
+                    "the tables of `sums` are those of another account than its interface declares"
+                );
+            })
+        };
+
+        let without_tables = constants(quote! {
+            name = "sums", interface = "sums_interface::service"
+        });
+        assert!(without_tables.contains(&the_name));
+        assert!(!without_tables
+            .iter()
+            .any(|held| held.contains("ServiceTablesWrapper")));
+
+        let tables_of_a_crate = constants(quote! {
+            name = "sums", interface = "sums_interface::service", tables = "::sums_tables::tables"
+        });
+        assert!(tables_of_a_crate.contains(&the_name));
+        assert!(tables_of_a_crate.contains(&the_account(quote! { ::sums_tables::tables })));
+
+        let tables_beside = constants(quote! {
+            name = "sums", interface = "sums_interface::service", tables = "tables"
+        });
+        assert!(tables_beside.contains(&the_account(quote! { super::tables })));
+    }
 }

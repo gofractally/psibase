@@ -265,6 +265,24 @@ pub fn process_implementation(
     for check in parameters_named_alike {
         items.push(parse_quote! { #check });
     }
+    let declared = quote! { <#interface::Wrapper as #psibase_mod::ToServiceSchema> };
+    let name = &options.name;
+    let another_name = format!("`{name}` is not the name of the service its interface declares");
+    items.push(parse_quote! {
+        const _: () = assert!(__same_name(#declared::SERVICE_NAME, #name), #another_name);
+    });
+    if options.tables.is_some() {
+        let another_account = format!(
+            "the tables of `{name}` are those of another account than its interface declares"
+        );
+        items.push(parse_quote! {
+            const _: () = assert!(
+                <#database as #psibase_mod::ServiceTablesWrapper>::SERVICE.value
+                    == #declared::SERVICE.value,
+                #another_account
+            );
+        });
+    }
     items.push(parse_quote! {
         impl #psibase_mod::ToServiceSchema for Implementation {
             type Actions = <#interface::Wrapper as #psibase_mod::ToServiceSchema>::Actions;
