@@ -42,7 +42,7 @@ class Implementation:
         self.path = path            # the file that declares it
         self.line = line
         self.dir = directory        # the crate (Rust) or the package's folder (C++)
-        self.declared_at = None     # (path, line) of the module it names as its `interface`, if in the tree
+        self.declared_at = None
         self.shipped = None         # True, False, or None: the build files do not say
         self.why = ""
 
@@ -132,13 +132,10 @@ class Tree:
         return directory
 
     def crate_name(self, directory):
-        """The name Rust code calls the crate in `directory` by."""
         found = CARGO_PACKAGE_NAME.search("\n".join(self.lines(os.path.join(directory, "Cargo.toml"))))
         return found.group(1).replace("-", "_") if found else ""
 
     def declaration_of(self, name, path, line):
-        """(path, line) of the module that the service module at path:line names as its `interface`,
-        or None: it names none, or the module is not in the tree."""
         interface = self.rust_implements.get((path, line))
         if not interface:
             return None
@@ -216,8 +213,7 @@ class Tree:
         return list(reversed(out))
 
     def actions(self, impl):
-        """{action name: (path, line, [comment lines])} as the implementation's source declares them:
-        the source of the module it names as its `interface`, where it names one."""
+        """{action name: (path, line, [comment lines])} as the implementation's source declares them."""
         found = {}
         if impl.declared_at:
             path, line = impl.declared_at
