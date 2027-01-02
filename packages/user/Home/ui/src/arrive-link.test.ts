@@ -100,7 +100,7 @@ describe("back at the place: the fragment the tab kept", () => {
     });
 });
 
-describe("the app in front says its address: at the kept place, the kept fragment is the one that address has now", () => {
+describe("a page says its address: at the kept place, the kept fragment is the one that address has now", () => {
     const PLACE = "/@forum/c/dev?a=1";
     /** The storage above, and how often it was written to (an item set or removed). */
     const counting = () => {
@@ -124,6 +124,12 @@ describe("the app in front says its address: at the kept place, the kept fragmen
         fragmentNow(tab, `${PLACE}#step=2`, 2000);
         expect(takeFragment(tab, PLACE, 3000)).toBe("#step=2");
         expect(takeFragment(tab, PLACE, 3000)).toBe("");
+    });
+    it("a place kept with NO fragment, and the page puts one on its address there: that one is kept, with the time the record had", () => {
+        const tab = keeper();
+        tab.setItem(FRAGMENT_KEY, JSON.stringify({ place: PLACE, fragment: "", at: 1000 }));
+        fragmentNow(tab, `${PLACE}#step=2`, 2000);
+        expect(JSON.parse(tab.kept.get(FRAGMENT_KEY)!)).toEqual({ place: PLACE, fragment: "#step=2", at: 1000 });
     });
     it("a fragment too long to keep, said at the kept place: nothing is kept, as the place for a round has it", () => {
         const tab = keeper();
@@ -162,6 +168,14 @@ describe("the app in front says its address: at the kept place, the kept fragmen
             expect(tab.kept.get(FRAGMENT_KEY), other).toBe(before);
         }
     });
+    // (A longer path, twice; a longer query value; one more query value.)
+    it.each([["/@forum/c/dev", "/@forum/c/dev/join"], ["/@forum/c/dev", "/@forum/c/developers"], [PLACE, `${PLACE}0`], [PLACE, `${PLACE}&b=2`]])("a place that only BEGINS with the kept place is another place (kept %s, said %s): the record is as it was", (place, other) => {
+        const tab = keeper();
+        tab.setItem(FRAGMENT_KEY, JSON.stringify({ place, fragment: SECRET, at: 1000 }));
+        const before = tab.kept.get(FRAGMENT_KEY);
+        fragmentNow(tab, other, 2000);
+        expect(tab.kept.get(FRAGMENT_KEY)).toBe(before);
+    });
     it("the ten minutes are NOT started again by what the app says: the record keeps its time, to the last moment", () => {
         const tab = keeper();
         placeForRound(tab, `${PLACE}${SECRET}`, 1000);
@@ -187,18 +201,32 @@ describe("the app in front says its address: at the kept place, the kept fragmen
             expect(tab.kept.size, bad).toBe(0);
         }
     });
-    it("nothing kept: nothing is written; a storage that refuses to be read: nothing is done", () => {
+    it("nothing kept: nothing is written; a storage that refuses to be read: nothing is removed and nothing written", () => {
         const tab = counting();
         fragmentNow(tab, `${PLACE}${SECRET}`, 1000);
         expect(tab.writes()).toBe(0);
+        let touched = 0;
         const refuses = {
             getItem: (): string | null => {
                 throw new Error("refused");
             },
-            setItem: () => undefined,
-            removeItem: () => undefined,
+            setItem: () => void touched++,
+            removeItem: () => void touched++,
         };
         expect(() => fragmentNow(refuses, PLACE, 1000)).not.toThrow();
+        expect(touched).toBe(0);
+    });
+    it("a storage that refuses the write: what the page took out of its address is gone all the same, and the place with it", () => {
+        const tab = keeper();
+        tab.setItem(FRAGMENT_KEY, JSON.stringify({ place: PLACE, fragment: SECRET, at: 1000 }));
+        const full = {
+            ...tab,
+            setItem: () => {
+                throw new Error("no room");
+            },
+        };
+        expect(() => fragmentNow(full, PLACE, 2000)).not.toThrow();
+        expect(tab.kept.size).toBe(0);
     });
     it("A VISITOR'S RELOAD, in the order main.ts calls them at a load: what the app took out of its address is not put back, and nothing the tab keeps holds it", () => {
         const tab = keeper();
@@ -228,8 +256,19 @@ describe("the app in front says its address: at the kept place, the kept fragmen
         // (After the app's word the place is kept with no fragment and its first time; after the reload it is kept again.)
         expect(stored).toEqual([JSON.stringify({ place: PLACE, fragment: "", at: 1000 }), JSON.stringify({ place: PLACE, fragment: "", at: 2000 })]);
     });
-    it("Home (main.ts): what the app in front says reaches it, as the dock's address of that app, whether or not the tab's address then changes; and nowhere else", () => {
-        expect(main).toMatch(/if \(app === active\) \{\s*(?:\/\/[^\n]*\n\s*)*const url = placeOf\(app, m\.path\);\s*(?:\/\/[^\n]*\n\s*)*fragmentNow\(tabKeeper\(\), url, Date\.now\(\)\);\s*if \(url !== /);
+    it("A PAGE BEHIND ANOTHER APP takes the fragment out of its address, in the order main.ts calls them: what is kept follows it (the place, no fragment, its first time)", () => {
+        const tab = keeper();
+        // (A visitor's load at the place: kept with its fragment. The page's first word is the address as it came.)
+        placeForRound(tab, `${PLACE}${SECRET}`, 1000);
+        fragmentNow(tab, `${PLACE}${SECRET}`, 1100);
+        // (Another app is brought to the front and says its own address: the tab's address is that app's from here on.)
+        fragmentNow(tab, "/@tokens/", 1200);
+        // (The page, behind it, has read the fragment and replaces its own address without it.)
+        fragmentNow(tab, PLACE, 1300);
+        expect(tab.kept.get(FRAGMENT_KEY)).toBe(JSON.stringify({ place: PLACE, fragment: "", at: 1000 }));
+    });
+    it("Home (main.ts): what a page says reaches it, in front or not, as the dock's address of that page's app, past the `route` case's own return; the tab's address is brought in line for the app in front alone; and it is called nowhere else", () => {
+        expect(main).toMatch(/case "route": \{\s*(?:\/\/[^\n]*\n\s*)*if \(!isRoute\(m\.path\) \|\| app === KEYS_APP\) return;(?:(?!\n\s*case ")[\s\S])*?\n\s*save\(\);\s*(?:\/\/[^\n]*\n\s*)*const url = placeOf\(app, m\.path\);\s*fragmentNow\(tabKeeper\(\), url, Date\.now\(\)\);\s*if \(app === active\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(url !== [^\n]*\) history\.replaceState\(null, "", url\);\s*draw\(\);\s*\}\s*return;/);
         expect(main.match(/fragmentNow\(/g)).toHaveLength(1);
     });
 });

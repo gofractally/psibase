@@ -256,8 +256,13 @@ All of it is automatic once the page loads the library:
 `dock.onRoute(handler)` lets a page that moves within itself take a route
 without a reload. A page that has used a fragment of its address (a link's
 private part) takes it back by replacing its own address, at the same path
-and query, without it (`history.replaceState`): the dock's address follows,
-and the dock no longer keeps that fragment for a later load of the place.
+and query, without it (`history.replaceState`): the dock no longer keeps
+that fragment for a later load of the place. What the dock keeps follows
+whether the page is in front or not; the dock's own address follows only
+while it is. A sign-in keeps the place and its fragment anew, from the
+dock's address as it is then, so a fragment taken back in front is not
+handed to the page after the sign-in either: a page that still needs it
+keeps it itself.
 
 **The dock loads every page of the frame.** A framed page does not load
 another address in its own frame. The library sees to it for a plain link to

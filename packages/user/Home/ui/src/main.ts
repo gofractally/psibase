@@ -4478,13 +4478,15 @@ window.addEventListener("message", (event: MessageEvent) => {
                 draw();
             }
             save();
+            // WHAT THIS TAB KEEPS FOR A PLACE FOLLOWS THAT PLACE'S PAGE, IN FRONT OR NOT: a fragment the page took out of
+            // its own address is taken out of what is kept too. The address made for a page begins with the page's own
+            // app (`/@<app>/`), so a page changes what is kept only for a place of its own app; what is too old, from a
+            // later time, or not a record, is removed at any page's word. kept-fragment.ts
+            const url = placeOf(app, m.path);
+            fragmentNow(tabKeeper(), url, Date.now());
             if (app === active) {
-                // The frame's own moves are the tab's history already (a frame's entries are the tab's): this
-                // entry's address is brought in line, and nothing is added.
-                const url = placeOf(app, m.path);
-                // (What this tab keeps for the place follows it: a fragment the app took out of its own address is not
-                // put back at the next load. Only the app in front says anything of the tab's address. kept-fragment.ts)
-                fragmentNow(tabKeeper(), url, Date.now());
+                // ONLY THE APP IN FRONT SAYS ANYTHING OF THE TAB'S ADDRESS. The frame's own moves are the tab's history
+                // already (a frame's entries are the tab's): this entry's address is brought in line, and nothing is added.
                 if (url !== `${location.pathname}${location.search}${location.hash}`) history.replaceState(null, "", url);
                 draw();
             }
