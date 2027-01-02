@@ -11,7 +11,17 @@ type Scope = { person: string; app: string; frame: HTMLIFrameElement; current():
 type Grant = Pick<Scope, "person" | "frame"> & { allow: boolean };
 const refused = { status: 0, applied: false, error: "Home did not approve this transaction." };
 
-export function describeProof(bytes: unknown): string[] | undefined {
+/** What `forwardProof` says where the transaction did not leave this page, and where it left and no answer came. */
+export const NOT_SENT = "Home did not send this transaction.";
+export const NO_CONFIRMATION = "No confirmation. Check Activity before trying again.";
+
+/**
+ * ONE SIGNED TRANSACTION AS A FRAME HANDS IT, READ: its actions, each by the names of its sender, its service and its
+ * method, and the size of its arguments. Undefined for anything else: not bytes that are their buffer's whole, none
+ * or more than 16,384, not a signed transaction, no action, not one proof for each claim, an empty proof, a name
+ * that does not read.
+ */
+export function readProof(bytes: unknown): { from: string; to: string; method: string; size: number }[] | undefined {
     if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 16384 ||
         !(bytes.buffer instanceof ArrayBuffer) || bytes.byteLength !== bytes.buffer.byteLength) return;
     try {
@@ -23,12 +33,22 @@ export function describeProof(bytes: unknown): string[] | undefined {
             const to = accountName(a.service);
             const method = numberToMethod(a.method);
             if (!from || !to || !method) throw Error("Unknown action");
-            return `@${from} → @${to} · ${method} (${a.rawData.length} ${a.rawData.length === 1 ? "byte" : "bytes"})`;
+            return { from, to, method, size: a.rawData.length };
         });
     } catch { return; }
 }
 
-export function forwardProof(app: string, bytes: Uint8Array, alive: () => boolean, signal: AbortSignal, person?: string): Promise<Result> {
+export function describeProof(bytes: unknown): string[] | undefined {
+    return readProof(bytes)?.map(a => `@${a.from} → @${a.to} · ${a.method} (${a.size} ${a.size === 1 ? "byte" : "bytes"})`);
+}
+
+/**
+ * `alive` IS ASKED TWICE, AND IS TOLD WHICH TIME IT IS: before the bytes leave this page (`send`), and as the frame's
+ * answer arrives (`answer`). Where it says no, the send ends in words: not sent, or no confirmation. The desk of the
+ * signed-in road answers both alike. A visitor's desk says yes to the answer however things stand by then (enroll.ts
+ * `submit`, which says why).
+ */
+export function forwardProof(app: string, bytes: Uint8Array, alive: (at: "send" | "answer") => boolean, signal: AbortSignal, person?: string): Promise<Result> {
     const host = location.protocol + "//supervisor." + location.host.slice(location.host.indexOf(".") + 1);
     return new Promise((resolve) => {
         const { port1, port2 } = new MessageChannel();
@@ -38,9 +58,7 @@ export function forwardProof(app: string, bytes: Uint8Array, alive: () => boolea
         let timeout = window.setTimeout(cancel, 20000);
         const observe = new MutationObserver(send);
         function cancel() {
-            finish({ status: 0, error: sent
-                ? "No confirmation. Check Activity before trying again."
-                : "Home did not send this transaction." });
+            finish({ status: 0, error: sent ? NO_CONFIRMATION : NOT_SENT });
         }
         function finish(result: Result) {
             clearTimeout(timeout);
@@ -51,13 +69,13 @@ export function forwardProof(app: string, bytes: Uint8Array, alive: () => boolea
             resolve(result);
         }
         function send() {
-            if (signal.aborted || !alive()) return cancel();
+            if (signal.aborted || !alive("send")) return cancel();
             const frame = document.getElementById(HOST_FRAME_ID);
             if (!(frame instanceof HTMLIFrameElement) || frame.src !== host + "/host.html" ||
                 !frame.contentWindow || frame.dataset.ready !== "1") return;
             observe.disconnect();
             port1.onmessage = ({ data }) => {
-                if (!alive() || !Number.isInteger(data?.status) || !data.status) return cancel();
+                if (!alive("answer") || !Number.isInteger(data?.status) || !data.status) return cancel();
                 finish({ status: data.status, applied: data.applied === true,
                     error: typeof data.error === "string" ? data.error : "" });
             };

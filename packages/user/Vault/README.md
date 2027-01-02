@@ -1106,6 +1106,18 @@ The vault's pages ask their own host for these things, and nothing else:
    `refusedFirst`), and a sign-up's passkey asks only whether there is a
    record for the name (`mayStartAgain`).
 
+   A NEW account's passkey on the sign-in page's road (`create`, `new=1`)
+   asks the node one thing more, at the vault's own host and of nobody's
+   record: `GET /common/account-exists?name=<name>`
+   (`ui/src/passkey/name-asked.ts`), BEFORE the device is asked. The node
+   answers it to anybody, with the bare word `true` or `false`. Only the
+   plain `false` goes on to the device; `true`, and anything that is
+   neither, ends the visit with no passkey and no vault made, and the tab
+   goes back with the failure mark and one word that says why
+   (`pk_cause`). That answer stands in the record's place for
+   `mayStartAgain` on this road: a new person is nobody to the node yet,
+   and the record is not theirs to read.
+
    "The node refused the read", here and below, is an answer of status 401
    and no other: what the node answers a browser it does not know (item 2;
    `ui/src/cli-login/chain-record.ts` `NotSignedIn`, `readEnded`). Any
@@ -1213,7 +1225,9 @@ The vault's pages ask their own host for these things, and nothing else:
      And a sign-up's passkey reads it (`mayStartAgain`) where a marked
      vault and a signing key of the name are kept here already: that vault
      is started again only if the record was read and there is no such
-     account.
+     account. (On the sign-in page's road for a new account the chain has
+     already said that the name is no account's, before the device was
+     asked, and the record is not read.)
    - **the vault's worker** (`ui/src/keystore.ts` `chainKeyOf`;
      `ui/src/enter/kept.ts` `vaultSecretKept`), under the dock's pages in a
      browser that keeps the vault's storage apart under each site: before

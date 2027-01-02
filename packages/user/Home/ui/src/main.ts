@@ -58,7 +58,7 @@ import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLe
 import { type Action, type Role, type Standing, CHAIN_ASK_MS, connectAuths, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
 import { accountWayRows } from "./account-ways";
 import { ownPicture, ownProfile } from "./own-picture";
-import { ACCOUNT_ROW, KIND_ROOTS, KeyRowsChanged, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, pressedRow, startCarrier } from "./carry";
+import { ACCOUNT_ROW, KIND_ROOTS, KeyRowsChanged, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, oneHostFrame, pressedRow, startCarrier } from "./carry";
 import { PROFILE_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
 import { hooks } from "#hooks";
@@ -88,7 +88,9 @@ import { signedSwitchesWhileShown } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysNotHere, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
-import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
+import { forgetFragment, fragmentNow, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
+import { enrollDesk } from "./enroll";
+import { fromHex, toHex } from "./hex";
 import { keyNote, keyRound } from "./key-round";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
 import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, emptyDesk, isWelcomeRoute, welcomeAsked, arrivalWelcome, welcomeUnderWay, welcomeEnds, waitingWelcomeFires, nextAsked, nextKept, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, isIcon, readIcons, markPicture, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, mayAsk, asksBlocking, asksAllowing, goneApps, MAX_APPS } from "./desk";
@@ -127,7 +129,8 @@ import { type May, ADD_IDS, addLands, addRowShown, cantAdd, mayAdd, mountAddFiel
 const CANDIDATES: readonly Named[] = appsOf(names);
 type App = DockApp;
 
-import { proofDesk } from "./proved-send";
+import { forwardProof, proofDesk } from "./proved-send";
+import { deferAutomaticReload } from "./worker-updates";
 const proofs = proofDesk();
 window.addEventListener("pagehide", () => proofs.forget());
 document.addEventListener("visibilitychange", proofs.check);
@@ -206,6 +209,31 @@ const keys = keyRound({
 // (THE PAGE IS SHOWN AGAIN AS IT WAS WHILE IT WAS LEAVING for that round: Back, in a browser that kept this page. What fails next is heard again.)
 window.addEventListener("pageshow", (event) => {
     if (event.persisted) keys.shown();
+});
+/** The page's one frame of the supervisor's host (carry.ts): made when an account starts here, or when the app in front first asks the dock for a visitor what `enrolls` takes, whichever is first. */
+const hostFrame = oneHostFrame(originOf("supervisor", here));
+/**
+ * A NEW ACCOUNT FOR A VISITOR (enroll.ts): what the host's sign-up app asks of the dock while nobody is signed in. A
+ * round that makes the passkey, the vault and the keys for a new name; what became of it; and the app's one signed
+ * transaction. What is handed in is the dock's own: who it shows, this tab's store, its one frame of the supervisor's
+ * host, and the tab's way there and back. The rule is there, with its test.
+ */
+const enrolls = enrollDesk({
+    who: () => knownWho(answered, who),
+    tab: kept.tab,
+    mayBeAccount: (name) => mayBeAccount(name, accountNumber),
+    origin: originOf("supervisor", here),
+    frame: hostFrame,
+    random: (bytes) => crypto.getRandomValues(new Uint8Array(bytes)),
+    // (The app's place as the dock's address has it: given without its fragment, which this tab keeps for the way back. kept-fragment.ts.)
+    place: (there) => roundPlace(tabKeeper(), there, Date.now()),
+    go: (address) => location.assign(address),
+    send: forwardProof,
+    hold: deferAutomaticReload,
+});
+// (THE PAGE IS SHOWN AGAIN AS IT WAS WHILE IT WAS LEAVING for a new account's round: a new one may be begun.)
+window.addEventListener("pageshow", (event) => {
+    if (event.persisted) enrolls.shown();
 });
 /**
  * A TRANSACTION WENT OUT AS THE ACCOUNT IN USE (sent-pulse.ts): the account's button pulses for a second, and one
@@ -686,6 +714,17 @@ const pageOfWindow = (source: MessageEventSource | null): (Shown & { id: PageId 
 };
 
 const tell = (app: string, message: object) => frames.get(app)?.contentWindow?.postMessage({ dock: 1, ...message }, originOf(app, here));
+
+/**
+ * WHETHER `page`, whose window `source` said something, IS THE APP IN FRONT, as a person has it before them: this tab's
+ * own top page, the frame in the page and taking presses, nothing of the dock's over it, and the slot still the one
+ * the dock made for the app. (What a signed-in frame's signed transaction is held to in the listener below, less the
+ * two conditions that are an account's: its list of apps, and its setting for what an app may ask.)
+ */
+const inFront = (page: Shown & { id: PageId }, source: MessageEventSource | null): boolean =>
+    window === window.top && page.frame.isConnected && !page.frame.inert && source === page.frame.contentWindow &&
+    !rolePath.length && apart === undefined && !page.asked && shownNow(page) && !left.has(page.app) &&
+    !underAsk && !underBackground && !asking && !panel && frames.get(page.app) === page.frame && pages.get(page.id)?.frame === page.frame;
 
 /** The one supervisor for every app here, and what it carries (carry.ts). Made when somebody is signed in. */
 let carry: Carrier | undefined;
@@ -2936,15 +2975,6 @@ const noteRemove = (app: string, why: "no-referer" | "refused") => mutedRemove({
  * not know, then a home screen that is full). The one rule for drawing the press and for taking it.
  */
 const lineAdd = (app: string) => carriedAdd({ app, name: storeKnown.get(app)?.name ?? "", listed: storeKnown.has(app), cant: cantAdd(mayNow(), list.names().length >= MAX_APPS) });
-const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-const fromHex = (text: string) => {
-    // (A plugin's answer writes bytes as hex in capitals; the vault's in small letters.)
-    const hex = text.toLowerCase();
-    if (hex.length % 2 || /[^0-9a-f]/.test(hex)) throw new Error("not bytes");
-    const out = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < out.length; ++i) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
-    return out;
-};
 const carrying = (): Carrier => {
     if (!carry || apart !== undefined || device === undefined) throw new Error("the supervisor is not this account's yet");
     return carry;
@@ -4287,12 +4317,14 @@ window.addEventListener("message", (event: MessageEvent) => {
     // Known by the window this page made, and by the origin the browser reports: the app's own.
     if (!page || event.origin !== originOf(page.app, here)) return;
     const app = page.app;
+    // (What the host's sign-up app asks for a visitor, and a visitor's signed transaction: enroll.ts.)
+    if (enrolls.receive(event, app, () => inFront(page, event.source))) return;
     if (proofs.receive(event, app, page.frame, () => who, () =>
         !rolePath.length && apart === undefined && !page.asked && shownNow(page) && inDock(app) && !left.has(app) &&
         !underAsk && !underBackground && !asking && !panel && frames.get(app) === page.frame &&
         pages.get(page.id)?.frame === page.frame && mayAsk({ asks: asksNow() }, app))) return;
     // What the app's page asks of the supervisor, carried on a channel opened as that app's view (carry.ts).
-    // (Only for an account: a visitor's page has nothing carried, though a supervisor's frame is left from an account before.)
+    // (Only for an account: a visitor's page has nothing carried, though a supervisor's frame may be there, left from an account before or made for the host's sign-up app.)
     if (who && carry?.from(page.id, app, event.data)) return;
     // What the app's page asks of the introducer (peer.ts): THE APP IS THIS FRAME'S, whatever the message says. Not
     // for an approval page, which is on top of another app for one decision.
@@ -4478,10 +4510,15 @@ window.addEventListener("message", (event: MessageEvent) => {
                 draw();
             }
             save();
+            // WHAT THIS TAB KEEPS FOR A PLACE FOLLOWS THAT PLACE'S PAGE, IN FRONT OR NOT: a fragment the page took out of
+            // its own address is taken out of what is kept too. The address made for a page begins with the page's own
+            // app (`/@<app>/`), so a page changes what is kept only for a place of its own app; what is too old, from a
+            // later time, or not a record, is removed at any page's word. kept-fragment.ts
+            const url = placeOf(app, m.path);
+            fragmentNow(tabKeeper(), url, Date.now());
             if (app === active) {
-                // The frame's own moves are the tab's history already (a frame's entries are the tab's): this
-                // entry's address is brought in line, and nothing is added.
-                const url = placeOf(app, m.path);
+                // ONLY THE APP IN FRONT SAYS ANYTHING OF THE TAB'S ADDRESS. The frame's own moves are the tab's history
+                // already (a frame's entries are the tab's): this entry's address is brought in line, and nothing is added.
                 if (url !== `${location.pathname}${location.search}${location.hash}`) history.replaceState(null, "", url);
                 draw();
             }
@@ -5774,7 +5811,7 @@ const start = (account_: string | null) => {
         if (at) show(at.app, at.path, false);
         return;
     }
-    carry ??= startCarrier(originOf("supervisor", here), {
+    carry ??= startCarrier(hostFrame(), {
         tell: (id, message, transfer) => {
             const shown = pages.get(id);
             shown?.frame.contentWindow?.postMessage(message, originOf(shown.app, here), transfer ?? []);

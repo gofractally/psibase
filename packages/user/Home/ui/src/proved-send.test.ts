@@ -115,4 +115,29 @@ describe("a signed transaction handed to Supervisor", () => {
             }
         });
     }
+    it("asks whether its caller still stands before the bytes leave and again as the answer arrives, and says which; an answer that arrives where the caller says no is not handed on", async () => {
+        vi.useFakeTimers();
+        const reply = { onmessage: (_event: { data: unknown }) => {}, close() {} };
+        const postMessage = vi.fn();
+        class Frame {
+            src = "https://supervisor.example.test/host.html";
+            contentWindow = { postMessage };
+            dataset = { ready: "1" };
+        }
+        try {
+            vi.stubGlobal("window", globalThis);
+            vi.stubGlobal("location", new URL("https://home.example.test/"));
+            vi.stubGlobal("HTMLIFrameElement", Frame);
+            vi.stubGlobal("document", { body: {}, getElementById: () => new Frame() });
+            vi.stubGlobal("MutationObserver", class { observe() {} disconnect() {} });
+            vi.stubGlobal("MessageChannel", class { port1 = reply; port2 = { close() {} }; });
+            const asked: string[] = [];
+            const result = forwardProof("tokens", proof(), (at) => (asked.push(at), at === "send"), new AbortController().signal, "alice");
+            reply.onmessage({ data: { status: 200, applied: true } });
+            expect([await result, asked, postMessage.mock.calls.length, vi.getTimerCount()]).toEqual([{ status: 0, error: "No confirmation. Check Activity before trying again." }, ["send", "answer"], 1, 0]);
+        } finally {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
 });

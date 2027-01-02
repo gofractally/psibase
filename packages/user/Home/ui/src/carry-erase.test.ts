@@ -10,7 +10,7 @@
 //     the answer are taken from that window at that origin and from no other.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MESSAGE, PROTOCOL, READY, REQUEST, carrier, startCarrier } from "./carry";
+import { MESSAGE, PROTOCOL, READY, REQUEST, carrier, startCarrier, startHostFrame } from "./carry";
 import type { ErasedSaid } from "./hooks";
 
 /** What the frame of a supervisor that has the word says it answers; and one from before it. */
@@ -211,7 +211,7 @@ describe("A PAGE'S `erase-kept` IS NOT CARRIED: the word is the dock's own", () 
     });
 });
 
-describe("WHERE THE FRAME IS MADE (`startCarrier`): one frame, one window, one origin", () => {
+describe("WHERE THE FRAME IS MADE (`startHostFrame`, the carrier on it by `startCarrier`): one frame, one window, one origin", () => {
     const SUPERVISOR = "https://supervisor.example";
     /** The dock's page with its one frame of the supervisor's host, and the hand that delivers a message to the page as the browser would. */
     const page = () => {
@@ -219,7 +219,7 @@ describe("WHERE THE FRAME IS MADE (`startCarrier`): one frame, one window, one o
         const listeners: ((event: object) => void)[] = [];
         vi.stubGlobal("document", { createElement: () => frame, body: { append: () => undefined } });
         vi.stubGlobal("window", { addEventListener: (_type: string, hear: (event: object) => void) => void listeners.push(hear) });
-        const carry = startCarrier(SUPERVISOR, { parted: () => false, unpublished: () => undefined, tell: () => undefined, who: () => "alice1", present: () => undefined, dismiss: () => undefined, serves: () => true, asks: () => true, device: () => undefined });
+        const carry = startCarrier(startHostFrame(SUPERVISOR), { parted: () => false, unpublished: () => undefined, tell: () => undefined, who: () => "alice1", present: () => undefined, dismiss: () => undefined, serves: () => true, asks: () => true, device: () => undefined });
         const hears = (source: unknown, origin: string, data: object) => listeners.forEach((hear) => hear({ source, origin, data }));
         const HELLO = { type: READY, protocol: PROTOCOL, answers: WITH };
         const posted = () => frame.contentWindow.postMessage.mock.calls as [Record<string, unknown>, string][];
