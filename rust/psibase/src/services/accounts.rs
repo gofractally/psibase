@@ -13,7 +13,7 @@ pub struct Account {
     pub authSequence: u64,
     /// The sequence of the account's last sequenced transaction
     /// (gofractally/psibase#2512); 0 if none
-    pub txSequence: u32,
+    pub txSequence: u64,
     /// A name encoded as 24 padded base-38 digits. Of a primary account:
     /// the name it was registered with. Of a sub-account: its own name,
     /// the label its primary gave it (`setSubName`), and 0 while it has
@@ -647,7 +647,7 @@ mod service {
     /// for it, as `decider` does (gofractally/psibase#2512). Only
     /// `transact` may call it.
     #[action]
-    fn useTxSeq(account: AccountNumber, sequence: u32) -> AccountNumber {
+    fn useTxSeq(account: AccountNumber, sequence: u64) -> AccountNumber {
         unimplemented!()
     }
 
