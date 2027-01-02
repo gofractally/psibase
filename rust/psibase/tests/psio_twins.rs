@@ -730,7 +730,7 @@ use proxy::service as x_proxy;
 #[test]
 fn a_last_optional_argument_of_check_auth_sys_is_left_out_when_none_and_skipped_where_not_declared()
 {
-    use psibase::services::{auth_dyn, auth_none, auth_sig, credentials, producers};
+    use psibase::services::{auth_dyn, auth_none, auth_sig, producers};
     type Four = (u32, AccountNumber, ServiceMethod, Vec<Claim>);
     type Five = (
         u32,
@@ -780,7 +780,7 @@ fn a_last_optional_argument_of_check_auth_sys_is_left_out_when_none_and_skipped_
             );
         )*};
     }
-    reads_the_four!(auth_sig, auth_none, credentials, auth_dyn);
+    reads_the_four!(auth_sig, auth_none, auth_dyn);
 
     // ... and producers, which passes the question on to each producer's
     // own service, declares the argument: it reads whose sign-in a call

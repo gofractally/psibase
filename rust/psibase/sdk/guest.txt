@@ -89,7 +89,6 @@ sdk   services::billing
 sdk   services::brotli_svc
 sdk   services::common_api
 sdk   services::cpu_limit
-sdk   services::credentials
 sdk   services::db
 sdk   services::dyn_ld
 sdk   services::events
