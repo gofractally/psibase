@@ -48,53 +48,77 @@ const isCause = (cause: unknown): cause is Cause => CAUSES.includes(cause as Cau
  *
  * `refused`: by the refusal's code. (`signed-in` names who is signed in. `bad-name` repeats the name only where it
  * can be shown as it was given: `shown`. `not-sent` is the one sentence of the road a signed transaction takes,
- * proved-send.ts.)
+ * proved-send.ts.) `not-read` IS ONE CODE WITH THREE ROWS: the app is given `not-read` with each (`codeOf`), and the
+ * sentence of the row the desk names.
+ *   not-read                the network has not said yet who is signed in; or the supervisor's frame, asked which
+ *                           app the host names or asked to begin, gave nothing that is an answer (or, for the app,
+ *                           what is no app's name). Asking again is the way on. ("Checked" is loose for a begin that
+ *                           was not answered: nothing was checked there.)
+ *   not-read-no-advice      the supervisor's frame says that the host was not asked which app it names; or what
+ *                           became of a round was not said. Asking again mends some ends of these (the host's
+ *                           service, or the node, did not answer this time) and not others (a host with no sign-up
+ *                           service; this browser's session for the new passkey has run out). The desk cannot tell
+ *                           them apart, so no advice is given.
+ *   not-read-not-saved      nothing was asked of the network: the tab's store did not keep the round's record, or
+ *                           the supervisor's frame says that its note was not left. The tab has not left, so no
+ *                           passkey was asked for.
  *
  * `cancelled`: by why the round made no vault, for the new name.
  *   taken                   in the dock's own words: the vault's page was told by the chain that the name is an
  *                           account's (Vault ui passkey/page.ts `create`), and what a person can do next is said.
- *   held, not-read          in the words the vault's page has for each (there).
+ *   held                    in the words the vault's page has for it (there).
+ *   not-read                in the dock's own words, as `taken` is: the vault's page asked the chain whether the name
+ *                           is an account's and was not told, before the device was asked for a passkey (there).
  *   no-secret               in the vault's own words too (Vault ui passkey/passkey.ts `createPasskey`). The passkey
  *                           the device made stays on the device and opens nothing: no vault was made with it.
  *   not-made                one sentence for every end it stands for: the person gave the passkey up; the network
  *                           makes no accounts or did not answer the sign-in page; the making failed; the tab came
  *                           back with no outcome; or the new passkey's session could not be made, where the passkey
  *                           and a vault that is not yet an account's are left in this browser.
- *   kept-apart              one sentence for its one end (Supervisor ui host/enroll.ts): nobody took the frame's
- *                           note, and the frame's storage has no mark of a page of its origin. Nothing was made.
+ *   kept-apart              one sentence for the one place it is said (Supervisor ui host/enroll.ts): nobody took the
+ *                           frame's note, and the frame's storage has no mark of a page of its origin. Nothing was
+ *                           made. NO ADVICE IS GIVEN: the frame cannot tell a browser that keeps a frame's storage
+ *                           apart from a sign-in page that never came to take the note, and asking again mends the
+ *                           second and not the first.
  */
 export const SAID = {
     refused: {
         "not-sign-up-app": "Only this network's sign-up app can make a new account here.",
-        "no-sign-up-app": "This host names no sign-up app.",
+        "no-sign-up-app": "No sign-up app is set up here.",
         "signed-in": (account: string) => `You are signed in as ${account}. Sign out to make a new account.`,
         "not-in-front": "This app is not the one in front.",
         "bad-name": (name: string | undefined) => (name === undefined ? "That is not an account name." : `${name} is not an account name.`),
         "bad-request": "The request value is 16 to 128 bytes.",
         "bad-resume": "That is not a path of this app.",
         busy: "A new account is already being set up in this tab.",
-        "not-read": "The network could not be asked. Try again.",
+        "not-read": "That could not be checked just now. Try again.",
+        "not-read-no-advice": "That could not be checked just now.",
+        "not-read-not-saved": "This browser could not save what a new account needs. No passkey was made.",
         "sign-in": "Sign in to send this transaction.",
-        "not-made": "No new account is being made in this tab.",
+        "not-made": "No new account is ready in this tab.",
         "bad-transaction": "That is not one signed transaction with one action of this app.",
         "on-its-way": "A transaction of this app is already on its way.",
         "in-a-block": "The network already has this new account's request.",
         "not-sent": NOT_SENT,
-        "no-answer": "No answer came. It may still be taken.",
+        "no-answer": "The outcome is not known. The network may still have taken it.",
     },
     cancelled: {
         taken: (name: string) => `${name} is already taken. Choose another name.`,
         held: (name: string) => `This browser already has a vault for ${name}.`,
-        "not-read": (name: string) => `The network could not be asked about ${name}. No passkey was made.`,
+        "not-read": (name: string) => `${name} could not be checked with the network. No passkey was made. Try again.`,
         "no-secret": () => "This device made a passkey, but it can't produce the secret this network derives your keys from.",
         "not-made": (name: string) => `Setting up a passkey for ${name} was not completed.`,
-        "kept-apart": (name: string) => `${name} was not set up in this browser. Try another browser or another device.`,
+        "kept-apart": (name: string) => `${name} was not set up in this browser.`,
     } satisfies Record<Cause, (name: string) => string>,
 } as const;
 
 /** The codes `enroll` and `enrollment` are refused with, and those a visitor's `submit-signed` is. */
 export type EnrollWhy = "not-sign-up-app" | "no-sign-up-app" | "signed-in" | "not-in-front" | "bad-name" | "bad-request" | "bad-resume" | "busy" | "not-read";
 export type SendWhy = "not-in-front" | "sign-in" | "not-read" | "not-made" | "bad-transaction" | "on-its-way" | "in-a-block" | "not-sent" | "no-answer";
+/** `not-read`'s two further rows of the table. A ROW'S NAME IS NO CODE: the app is given `not-read` with each of them. */
+type NotReadRow = "not-read-no-advice" | "not-read-not-saved";
+/** The code the app is given with a row's sentence. */
+const codeOf = <Why extends string>(row: Why | NotReadRow): Why | "not-read" => (row === "not-read-no-advice" || row === "not-read-not-saved" ? "not-read" : row);
 
 export type Refused = { ok: false; why: EnrollWhy; words: string };
 /**
@@ -122,10 +146,12 @@ const shown = (name: unknown): string | undefined => (typeof name === "string" &
 export const ROUND_KEY = "psibase-home-enroll";
 /**
  * THE RECORD. `request`: the app's value, as text (hex.ts). `resume`: the app's place, WITHOUT ITS FRAGMENT (a place's
- * fragment has one keeper, kept-fragment.ts). `inBlock`: this round's signed transaction was answered "in a block";
- * it is not said to the app. `ended`: the supervisor's frame said that the round made no vault and why, and the app
- * was not told then (a signed transaction was asked for, or the app was not in front as the frame's word came); the
- * frame says that once, so the cause waits here for the app's `enrollment`.
+ * fragment has one keeper, kept-fragment.ts). `inBlock`: one was applied for this round's new account, so no further
+ * signed transaction goes: this round's was answered "in a block", or the supervisor's frame said that the chain's
+ * record of the name holds the two keys as one was asked to be sent. It is not said to the app. `ended`: the
+ * supervisor's frame said that the round made no vault and why, and the app was not told then (a signed transaction
+ * was asked for, or the app was not in front as the frame's word came); the frame says that once, so the cause waits
+ * here for the app's `enrollment`.
  */
 type Round = { app: string; name: string; request: string; resume: string; word: string; inBlock?: true; ended?: Cause };
 
@@ -220,21 +246,24 @@ export const enrollDesk = (hands: {
      * frame is asked ONLY FOR A FRAME IN FRONT WITH NOBODY SIGNED IN (a visitor's dock makes that frame for the first
      * such asking); and since its answer is waited for, who is signed in and what is in front are looked at again.
      */
-    const gate = async (app: string, inFront: () => boolean): Promise<"not-read" | "signed-in" | "not-in-front" | "no-sign-up-app" | "not-sign-up-app" | undefined> => {
+    const gate = async (app: string, inFront: () => boolean): Promise<"not-read" | "not-read-no-advice" | "signed-in" | "not-in-front" | "no-sign-up-app" | "not-sign-up-app" | undefined> => {
         const before = standing(inFront);
         if (before) return before;
         const said = await ask({ type: "dock/sign-up-app" });
         const after = standing(inFront);
         if (after) return after;
-        // (`asked` is the frame's plain word that the host was asked. Anything else is "could not be asked".)
+        // (`asked` is the frame's plain word that the host was asked. Anything else is "could not be asked": the
+        // frame's plain word that it was NOT (`false`) in the row without advice, whatever else in the row with it.)
+        if (said?.asked === false) return "not-read-no-advice";
         if (said?.asked !== true) return "not-read";
         if (said.app === null) return "no-sign-up-app";
         if (!isApp(said.app)) return "not-read";
         return said.app === app ? undefined : "not-sign-up-app";
     };
 
-    const refused = (why: Exclude<EnrollWhy, "bad-name">): Refused => ({ ok: false, why, words: why === "signed-in" ? SAID.refused[why](hands.who() ?? "") : SAID.refused[why] });
-    const unsent = (why: SendWhy): Sent => ({ status: 0, applied: false, why, error: SAID.refused[why] });
+    /** A refusal, by its row of the table: the row's code and its sentence. */
+    const refused = (row: Exclude<EnrollWhy, "bad-name"> | NotReadRow): Refused => ({ ok: false, why: codeOf(row), words: row === "signed-in" ? SAID.refused[row](hands.who() ?? "") : SAID.refused[row] });
+    const unsent = (row: SendWhy | "not-read-no-advice"): Sent => ({ status: 0, applied: false, why: codeOf(row), error: SAID.refused[row] });
 
     const became = async (round: Round): Promise<Became> => {
         const said = await ask({ type: "dock/enrollment", word: round.word, name: round.name });
@@ -276,7 +305,7 @@ export const enrollDesk = (hands: {
         const word = toHex(hands.random(WORD_BYTES));
         if (!keepRound(hands.tab, { app, name, request: toHex(request), resume: withoutFragment(resume).place, word })) {
             leaving = false;
-            return refused("not-read");
+            return refused("not-read-not-saved");
         }
         // THE PLACE TO COME BACK TO, the app's at `resume`, is given WITHOUT ITS FRAGMENT to the frame and in the
         // sign-in page's address (an address is sent to the host); the fragment is kept in the tab and put back when
@@ -289,7 +318,9 @@ export const enrollDesk = (hands: {
         if (began?.ok !== true || now) {
             dropRound(hands.tab);
             leaving = false;
-            return refused(now ?? "not-read");
+            // (The frame's plain word that its note was NOT left, `false`: nothing was saved there. Anything else is
+            // no answer to the begin.)
+            return refused(now ?? (began?.ok === false ? "not-read-not-saved" : "not-read"));
         }
         hands.go(enrollAddress(hands.origin, place, word, name));
         return undefined;
@@ -320,7 +351,7 @@ export const enrollDesk = (hands: {
         if (leaving) return refused("busy");
         // (The record is another round's by now, or gone: nothing is said of this one, and nothing of the record is touched.)
         if (roundOf(hands.tab)?.word !== round.word) return { state: "none" };
-        if (said.is === "not-read") return refused("not-read");
+        if (said.is === "not-read") return refused("not-read-no-advice");
         if (said.is === "none") {
             // (The frame's word that there is no such round.)
             dropRound(hands.tab);
@@ -336,7 +367,9 @@ export const enrollDesk = (hands: {
      *   the network has said that nobody is signed in (while it has not said who is: `not-read`);
      *   the frame is in front;
      *   it is the host's sign-up app's (another app's, or where the host names none: `sign-in`, as any guest's);
-     *   this tab holds that app's round, and a vault was made for it and the chain's record does not name its keys yet;
+     *   this tab holds that app's round, and a vault was made for it;
+     *   the chain's record of the name does not hold the new account's two keys yet (where it does: `in-a-block`, as
+     *   for one that was answered so: one was applied, and no further one goes);
      *   the bytes are ONE signed transaction, of at most 16,384 bytes, with exactly ONE action, whose service is the
      *   asking app's own account (sender, method, arguments, claim and proof are the app's);
      *   none of this tab's is on its way;
@@ -357,8 +390,16 @@ export const enrollDesk = (hands: {
         if (now) return of(now);
         const kept = leaving ? undefined : roundOf(hands.tab);
         if (kept?.word !== round.word) return unsent("not-made");
-        if (said.is === "not-read") return unsent("not-read");
+        if (said.is === "not-read") return unsent("not-read-no-advice");
         if (said.is === "none") dropRound(hands.tab);
+        if (said.is === "active") {
+            // THE CHAIN'S RECORD OF THE NAME HOLDS THE NEW ACCOUNT'S TWO KEYS: one was applied for this new account,
+            // and no further one goes. The app is told that, and not that no account is being made. It is what the
+            // round's mark says where it is read (below), so the mark is written here too: should the frame say
+            // `made` of this round again (a key of the account has changed since), a further one is refused still.
+            keepRound(hands.tab, { ...kept, inBlock: true });
+            return unsent("in-a-block");
+        }
         if (said.is !== "made") return unsent("not-made");
         const actions = readProof(signed);
         if (!actions || actions.length !== 1 || actions[0].to !== app) return unsent("bad-transaction");

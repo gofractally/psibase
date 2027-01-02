@@ -118,8 +118,11 @@ namespace SystemService
       // A row as it is answered, under `name`
       AccountView present(const AccountTable& rows, const Account& row, std::string name)
       {
+         if (row.txSequence > 0xffff'ffffu)
+            abortMessage("the last transaction sequence of " + name +
+                         " is above the 32 bits it is answered in");
          return {std::move(name), spelling(rows, row.authService), row.authSequence,
-                 row.txSequence, row.accountNum};
+                 static_cast<std::uint32_t>(row.txSequence), row.accountNum};
       }
 
       class HeldAccounts

@@ -24,6 +24,7 @@
 #include <psibase/servePql.hpp>
 #include <psibase/verifier.hpp>
 #include <ranges>
+#include <utility>
 
 using namespace psibase;
 using namespace SystemService;
@@ -111,7 +112,7 @@ namespace
    // a privileged service any service's rows, and this service is
    // privileged: `authSequenceOf`, below, reads this same row that way,
    // and says why it does.)
-   std::uint32_t lastSequence(AccountNumber account)
+   std::uint64_t lastSequence(AccountNumber account)
    {
       auto row = to<Accounts>().getAccount(account);
       return row ? row->txSequence : 0;
@@ -178,7 +179,7 @@ namespace
       {
          if (trx.actions().size() == 0)
             return false;
-         return sequenceOf(trx) <= std::int64_t{lastSequence(trx.actions()[0].sender())};
+         return std::cmp_less_equal(sequenceOf(trx), lastSequence(trx.actions()[0].sender()));
       }
       TimePointSec expiration = trx.tapos().expiration();
       if (const auto& stat = getOptionalStatus(); stat && stat->head)
@@ -206,7 +207,7 @@ namespace
       AccountNumber sender   = trx.actions()[0].sender();
       auto          sequence = sequenceOf(trx);
       auto          last     = lastSequence(sender);
-      if (sequence > std::int64_t{last})
+      if (std::cmp_greater(sequence, last))
          return {};
       if (RTransact::WriteOnly{RTransact::service, KvMode::read}.open<TxSuccessTable>().getView(id))
          return {};
@@ -519,7 +520,8 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
             // two change places and the lower one is handed out now.
             // (One whose turn has passed was handed out before.)
             auto bySender = table.getIndex<4>();
-            for (auto lower = bySender.lower_bound(std::tuple{item.sender, last + 1, std::uint64_t{0}}),
+            for (auto lower = bySender.lower_bound(std::tuple{
+                          item.sender, static_cast<std::uint32_t>(last + 1), std::uint64_t{0}}),
                       none  = bySender.end();
                  lower != none; ++lower)
             {
@@ -1976,7 +1978,7 @@ namespace
       // Reading only, so no section: each id is looked up again below.
       std::vector<std::pair<Checksum256, bool>> dead;
       AccountNumber                             sender{};
-      std::uint32_t                             last = 0;
+      std::uint64_t                             last = 0;
       // (The transactions that are not sequenced are under sender 0.)
       AccountNumber firstSender{};
       firstSender.value = 1;

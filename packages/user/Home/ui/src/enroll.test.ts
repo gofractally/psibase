@@ -151,20 +151,21 @@ describe("WHO MAY ASK: the one app the host names, in front, while nobody is sig
 
     it("THE HOST NAMES NONE: said as that", async () => {
         const d = dock({ signUp: { asked: true, app: null } });
-        expect((await d.says(ENROLL)).said).toEqual([refusal("no-sign-up-app", "This host names no sign-up app.")]);
+        expect((await d.says(ENROLL)).said).toEqual([refusal("no-sign-up-app", "No sign-up app is set up here.")]);
     });
 
     it.each([
-        ["the frame says the host was not asked", { signUp: { asked: false } }],
-        ["the frame says it was asked, and no app or none", { signUp: { asked: true } }],
-        ["the frame's word for the app is no name", { signUp: { asked: true, app: 7 } }],
-        ["the frame's word that it asked is not its plain word", { signUp: { asked: "true", app: "shop" } }],
-        ["the frame answers nothing that is an answer", { signUp: "shop" }],
-        ["the frame cannot be asked", { fails: true }],
-    ])("COULD NOT BE ASKED IS NEVER \"NAMES NONE\" (%s): refused as not read, and nothing begins", async (_what, given) => {
+        // (The frame's own word that the host was not asked: the desk cannot tell whether another asking mends it. No advice.)
+        ["the frame says the host was not asked", { signUp: { asked: false } }, "That could not be checked just now."],
+        ["the frame says it was asked, and no app or none", { signUp: { asked: true } }, "That could not be checked just now. Try again."],
+        ["the frame's word for the app is no name", { signUp: { asked: true, app: 7 } }, "That could not be checked just now. Try again."],
+        ["the frame's word that it asked is not its plain word", { signUp: { asked: "true", app: "shop" } }, "That could not be checked just now. Try again."],
+        ["the frame answers nothing that is an answer", { signUp: "shop" }, "That could not be checked just now. Try again."],
+        ["the frame cannot be asked", { fails: true }, "That could not be checked just now. Try again."],
+    ])("COULD NOT BE ASKED IS NEVER \"NAMES NONE\" (%s): refused as not read, in the sentence of its row, and nothing begins", async (_what, given, words) => {
         const d = dock(given);
         const { said } = await d.says(ENROLL);
-        expect([said, d.record(), d.went]).toEqual([[refusal("not-read", "The network could not be asked. Try again.")], undefined, []]);
+        expect([said, d.record(), d.went]).toEqual([[refusal("not-read", words)], undefined, []]);
     });
 
     it("A FRAME THAT IS NOT IN FRONT is refused BEFORE the supervisor's frame is asked for: a visitor's dock makes no such frame for it", async () => {
@@ -182,7 +183,7 @@ describe("WHO MAY ASK: the one app the host names, in front, while nobody is sig
     it("THE NETWORK HAS NOT SAID WHO IS SIGNED IN: refused as not read, and the supervisor's frame is not asked", async () => {
         const d = dock({ who: undefined });
         const { said } = await d.says(ENROLL);
-        expect([said, d.frames()]).toEqual([[refusal("not-read", "The network could not be asked. Try again.")], 0]);
+        expect([said, d.frames()]).toEqual([[refusal("not-read", "That could not be checked just now. Try again.")], 0]);
     });
 
     it.each([
@@ -328,22 +329,23 @@ describe("`enroll`: THE ROUND BEGINS", () => {
     });
 
     it.each([
-        ["it says the note was not left", { begin: { ok: false } }],
-        ["it answers nothing that is an answer", { begin: undefined }],
-        ["its word is not its plain word", { begin: { ok: "true" } }],
-    ])("THE FRAME DID NOT TAKE THE ROUND (%s): refused as not read, the tab's record is gone, the tab stays, and a new `enroll` is taken", async (_what, given) => {
+        // (Its plain word that its note was not left: nothing was saved there, and nothing was asked of the network.)
+        ["it says the note was not left", { begin: { ok: false } }, "This browser could not save what a new account needs. No passkey was made."],
+        ["it answers nothing that is an answer", { begin: undefined }, "That could not be checked just now. Try again."],
+        ["its word is not its plain word", { begin: { ok: "true" } }, "That could not be checked just now. Try again."],
+    ])("THE FRAME DID NOT TAKE THE ROUND (%s): refused as not read, in the sentence of its row, the tab's record is gone, the tab stays, and a new `enroll` is taken", async (_what, given, words) => {
         const d = dock(given);
         const { said } = await d.says(ENROLL);
         const after = [d.record(), d.went.length];
         d.facts.begin = { ok: true };
         const next = await d.says(ENROLL);
-        expect([said, after, next.said, d.went.length]).toEqual([[refusal("not-read", "The network could not be asked. Try again.")], [undefined, 0], [], 1]);
+        expect([said, after, next.said, d.went.length]).toEqual([[refusal("not-read", words)], [undefined, 0], [], 1]);
     });
 
-    it("A TAB THAT KEEPS NOTHING: refused as not read BEFORE the frame is told of a round, and the tab stays", async () => {
+    it("A TAB THAT KEEPS NOTHING: refused as not read, as not saved, BEFORE the frame is told of a round, and the tab stays", async () => {
         const d = dock({ keeper: deaf() });
         const { said } = await d.says(ENROLL);
-        expect([said, d.types(), d.went]).toEqual([[refusal("not-read", "The network could not be asked. Try again.")], ["dock/sign-up-app"], []]);
+        expect([said, d.types(), d.went]).toEqual([[refusal("not-read", "This browser could not save what a new account needs. No passkey was made.")], ["dock/sign-up-app"], []]);
     });
 
     it("ONE ROUND AT A TIME: a second `enroll` while the first has not left is refused as busy, and the record is the first's", async () => {
@@ -423,10 +425,10 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
     it.each([
         ["taken", "alice is already taken. Choose another name."],
         ["held", "This browser already has a vault for alice."],
-        ["not-read", "The network could not be asked about alice. No passkey was made."],
+        ["not-read", "alice could not be checked with the network. No passkey was made. Try again."],
         ["no-secret", "This device made a passkey, but it can't produce the secret this network derives your keys from."],
         ["not-made", "Setting up a passkey for alice was not completed."],
-        ["kept-apart", "alice was not set up in this browser. Try another browser or another device."],
+        ["kept-apart", "alice was not set up in this browser."],
     ])("NO VAULT WAS MADE (`%s`): said ONCE, with that cause by its name and in its sentence, the name and the app's own value; the record goes with it, and the next asking is answered none with the frame not asked", async (cause, words) => {
         const d = await begun({ became: { is: "cancelled", cause } });
         const first = await d.says(ENROLLMENT);
@@ -449,19 +451,19 @@ describe("`enrollment`: WHAT BECAME OF THE ROUND, asked of the supervisor's fram
         ["made, with one key", { is: "made", owner: OWNER }],
         ["cancelled, for a cause that is none of the frame's", { is: "cancelled", cause: "other" }],
         ["a state this dock does not know", { is: "sent", owner: OWNER, active: ACTIVE }],
-    ])("A FAILED READ IS NEVER \"made\" AND NEVER \"none\" (%s): refused as not read, and the record stays", async (_what, became) => {
+    ])("A FAILED READ IS NEVER \"made\" AND NEVER \"none\" (%s): refused as not read, with no advice, and the record stays", async (_what, became) => {
         const d = await begun({ became });
         const { said } = await d.says(ENROLLMENT);
-        expect([said, d.record()?.word]).toEqual([[refusal("not-read", "The network could not be asked. Try again.")], WORD]);
+        expect([said, d.record()?.word]).toEqual([[refusal("not-read", "That could not be checked just now.")], WORD]);
     });
 
     it.each([
         ["somebody is signed in: none, and the frame is not asked", { who: "bob" }, "shop", { state: "none" }, 0],
-        ["the network has not said who is signed in", { who: undefined }, "shop", refusal("not-read", "The network could not be asked. Try again."), 0],
+        ["the network has not said who is signed in", { who: undefined }, "shop", refusal("not-read", "That could not be checked just now. Try again."), 0],
         ["the app is not in front", { front: false }, "shop", refusal("not-in-front", "This app is not the one in front."), 0],
         ["another app than the host names", {}, "market", refusal("not-sign-up-app", "Only this network's sign-up app can make a new account here."), 1],
-        ["the host names none", { signUp: { asked: true, app: null } }, "shop", refusal("no-sign-up-app", "This host names no sign-up app."), 1],
-        ["the host could not be asked", { signUp: { asked: false } }, "shop", refusal("not-read", "The network could not be asked. Try again."), 1],
+        ["the host names none", { signUp: { asked: true, app: null } }, "shop", refusal("no-sign-up-app", "No sign-up app is set up here."), 1],
+        ["the frame says the host was not asked: with no advice", { signUp: { asked: false } }, "shop", refusal("not-read", "That could not be checked just now."), 1],
     ])("WHO MAY ASK, for `enrollment` too (%s)", async (_what, given, app, answer, frames) => {
         const d = await begun();
         Object.assign(d.facts, given);
@@ -574,7 +576,7 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         const early = await d.says(submitOf());
         d.facts.who = "alice";
         const later = await d.says(submitOf());
-        expect([early.took, early.said, later.took, later.said, d.frames() - before, d.sends]).toEqual([true, [unsent("not-read", "The network could not be asked. Try again.")], false, [], 0, []]);
+        expect([early.took, early.said, later.took, later.said, d.frames() - before, d.sends]).toEqual([true, [unsent("not-read", "That could not be checked just now. Try again.")], false, [], 0, []]);
     });
 
     it("(a) A SIGNED-IN FRAME'S `submit-signed` REACHES THE DESK OF THE SIGNED-IN ROAD AS IT DID: the person is asked, and the bytes go on as that app's and that person's", async () => {
@@ -615,7 +617,7 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
     it.each([
         ["another app than the host names: as any guest's", {}, "market", unsent("sign-in", "Sign in to send this transaction.")],
         ["the host names none: as any guest's", { signUp: { asked: true, app: null } }, "shop", unsent("sign-in", "Sign in to send this transaction.")],
-        ["the host could not be asked", { signUp: { asked: false } }, "shop", unsent("not-read", "The network could not be asked. Try again.")],
+        ["the frame says the host was not asked: with no advice", { signUp: { asked: false } }, "shop", unsent("not-read", "That could not be checked just now.")],
     ])("(c) THE HOST'S SIGN-UP APP'S ONLY (%s): refused, and nothing is sent", async (_what, given, app, answer) => {
         const d = await begun();
         Object.assign(d.facts, given);
@@ -626,14 +628,28 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
     it("(d) NO ROUND IN THIS TAB: refused as no account being made, and the frame is not asked what became of one", async () => {
         const d = dock();
         const { said } = await d.says(submitOf());
-        expect([said, d.types(), d.sends]).toEqual([[unsent("not-made", "No new account is being made in this tab.")], ["dock/sign-up-app"], []]);
+        expect([said, d.types(), d.sends]).toEqual([[unsent("not-made", "No new account is ready in this tab.")], ["dock/sign-up-app"], []]);
+    });
+
+    it("(d) THE CHAIN'S RECORD HOLDS THE NEW ACCOUNT'S TWO KEYS (the frame says `active`): one was applied for this new account, and no further one goes. Refused AS IN A BLOCK, in that row's sentence, and not as no account being made; nothing is sent, and the record stays, WITH THE ROUND'S MARK: should the frame say `made` of the round again, a further one is refused as in a block still", async () => {
+        const d = await begun({ became: { is: "active", owner: OWNER, active: ACTIVE } });
+        const first = await d.says(submitOf());
+        const marked = d.record()?.inBlock;
+        d.facts.became = { is: "made", owner: OWNER, active: ACTIVE };
+        const second = await d.says(submitOf());
+        expect([first.said, marked, second.said, d.record()?.word, d.sends]).toEqual([
+            [unsent("in-a-block", "The network already has this new account's request.")],
+            true,
+            [unsent("in-a-block", "The network already has this new account's request.")],
+            WORD,
+            [],
+        ]);
     });
 
     it.each([
-        ["the chain's record already names the keys", { is: "active", owner: OWNER, active: ACTIVE }, unsent("not-made", "No new account is being made in this tab."), true],
-        ["a frame's word that there is no such round: the record goes", { is: "none" }, unsent("not-made", "No new account is being made in this tab."), false],
-        ["what became of it could not be read", { is: "not-read" }, unsent("not-read", "The network could not be asked. Try again."), true],
-    ])("(d) ONLY WHILE A VAULT IS MADE AND THE CHAIN'S RECORD DOES NOT NAME ITS KEYS (%s): refused, and nothing is sent", async (_what, became, answer, keeps) => {
+        ["a frame's word that there is no such round: the record goes", { is: "none" }, unsent("not-made", "No new account is ready in this tab."), false],
+        ["what became of it could not be read: with no advice", { is: "not-read" }, unsent("not-read", "That could not be checked just now."), true],
+    ])("(d) ONLY WHILE A VAULT IS MADE FOR THE ROUND (%s): refused, and nothing is sent", async (_what, became, answer, keeps) => {
         const d = await begun({ became });
         const { said } = await d.says(submitOf());
         expect([said, d.record() !== undefined, d.sends]).toEqual([[answer], keeps, []]);
@@ -648,8 +664,8 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         const again = await d.says(submitOf());
         const [first, second] = [await d.says(ENROLLMENT), await d.says(ENROLLMENT)];
         expect([sent.said, again.said, first.said, second.said, d.types(), d.sends]).toEqual([
-            [unsent("not-made", "No new account is being made in this tab.")],
-            [unsent("not-made", "No new account is being made in this tab.")],
+            [unsent("not-made", "No new account is ready in this tab.")],
+            [unsent("not-made", "No new account is ready in this tab.")],
             [{ state: "cancelled", name: "alice", request: REQUEST, cause: "taken", words: "alice is already taken. Choose another name." }],
             [{ state: "none" }],
             ["dock/sign-up-app", "dock/sign-up-app", "dock/sign-up-app"],
@@ -717,7 +733,7 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
     it.each([
         ["the node refused it: answered in the node's words as they came", { status: 400, applied: false, error: "the node's words" }, { status: 400, applied: false, error: "the node's words" }],
         ["it did not leave this page", { status: 0, error: NOT_SENT }, unsent("not-sent", "Home did not send this transaction.")],
-        ["it left, and no answer came", { status: 0, error: NO_CONFIRMATION }, unsent("no-answer", "No answer came. It may still be taken.")],
+        ["it left, and no answer came", { status: 0, error: NO_CONFIRMATION }, unsent("no-answer", "The outcome is not known. The network may still have taken it.")],
     ])("(g) ONE THAT WAS NOT ANSWERED \"IN A BLOCK\" (%s) leaves no mark and may be sent again", async (_what, sent, answer) => {
         const d = await begun({ sent });
         const first = await d.says(submitOf());
@@ -779,21 +795,23 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         }
     });
 
-    it("IN THEIR TURN: in front, the host's sign-up app, a vault made, the bytes, on its way, in a block; each is refused while what comes before it stands", async () => {
-        const why = async (d: Awaited<ReturnType<typeof begun>>, bytes: unknown, app = "shop") => ((await d.says(submitOf(bytes), app)).said[0] as { why: string }).why;
+    it("IN THEIR TURN: in front, the host's sign-up app, a round in the tab, the chain's record not holding its keys yet, the bytes, in a block; each is refused while what comes before it stands", async () => {
+        const why = async (d: ReturnType<typeof dock>, bytes: unknown, app = "shop") => ((await d.says(submitOf(bytes), app)).said[0] as { why: string }).why;
         const bad = Uint8Array.of(1);
         const d = await begun({ became: { is: "active", owner: OWNER, active: ACTIVE } });
-        // (A round whose transaction is in a block already, with one of this tab's on its way.)
+        // (A round whose transaction is in a block already.)
         d.keeper.setItem(ROUND_KEY, JSON.stringify({ ...d.record(), inBlock: true }));
         d.facts.front = false;
         const whys = [await why(d, bad, "market")];
         d.facts.front = true;
         whys.push(await why(d, bad, "market"));
+        // (A tab with no round, and then this one, where the chain's record holds the keys: each is said before the bytes are looked at.)
+        whys.push(await why(dock(), bad));
         whys.push(await why(d, bad));
         d.facts.became = { is: "made", owner: OWNER, active: ACTIVE };
         whys.push(await why(d, bad));
         whys.push(await why(d, signed()));
-        expect(whys).toEqual(["not-in-front", "sign-in", "not-made", "bad-transaction", "in-a-block"]);
+        expect(whys).toEqual(["not-in-front", "sign-in", "not-made", "in-a-block", "bad-transaction", "in-a-block"]);
     });
 
     it("IN THEIR TURN: one on its way is said before the round's mark", async () => {
@@ -814,7 +832,7 @@ describe("A VISITOR'S `submit-signed`: the sign-up app's one signed transaction,
         const { said } = await d.says(submitOf());
         d.release();
         await leaving;
-        expect([said, d.types().includes("dock/enrollment"), d.sends]).toEqual([[unsent("not-made", "No new account is being made in this tab.")], false, []]);
+        expect([said, d.types().includes("dock/enrollment"), d.sends]).toEqual([[unsent("not-made", "No new account is ready in this tab.")], false, []]);
     });
 
     it.each([

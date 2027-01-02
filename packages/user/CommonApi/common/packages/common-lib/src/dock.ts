@@ -161,6 +161,7 @@ const ENROLL_CAUSES = ["taken", "held", "not-read", "no-secret", "not-made", "ke
 /**
  * Why a round made no vault, as the dock names it (`DockEnrollment`'s `cause`). NOT A REFUSAL'S `why`: `not-read`
  * and `not-made` name refusals too (`DockEnrollWhy`; a refused `submitSigned`), and stand for other things there.
+ * A CAUSE THIS LIBRARY DOES NOT KNOW REACHES THE APP AS `not-made`, with the dock's own words (`dock.enrollment`).
  */
 export type DockEnrollCause = (typeof ENROLL_CAUSES)[number];
 
@@ -1355,8 +1356,10 @@ export const dock = {
     /**
      * WHAT BECAME OF THE ROUND `enroll` BEGAN IN THIS TAB (see `DockEnrollment`). The dock is asked each time:
      * nothing is kept here. Rejects with a `DockEnrollRefused` where the dock refuses, and with an `Error` on a
-     * page the dock does not frame or for an answer that is none of those shapes (a key that is not bytes, a cause
-     * that is none of `DockEnrollCause`).
+     * page the dock does not frame or for an answer that is none of those shapes (a state this library does not
+     * know, a key that is not bytes, words that are no text). A `cancelled` answer whose cause is none of
+     * `DockEnrollCause`, or that has none, is no such answer: it resolves as cancelled with the cause `not-made`
+     * and the dock's words.
      */
     async enrollment(): Promise<DockEnrollment> {
         const said = (await askDock({ type: "enrollment" })) as { ok?: unknown; why?: unknown; words?: unknown; state?: unknown; name?: unknown; request?: unknown; owner?: unknown; active?: unknown; cause?: unknown } | null;
@@ -1365,8 +1368,10 @@ export const dock = {
         if (typeof said?.name === "string" && said.request instanceof Uint8Array) {
             if ((said.state === "made" || said.state === "active") && said.owner instanceof Uint8Array && said.active instanceof Uint8Array)
                 return { state: said.state, name: said.name, request: said.request, owner: said.owner, active: said.active };
-            if (said.state === "cancelled" && ENROLL_CAUSES.includes(said.cause as DockEnrollCause) && typeof said.words === "string")
-                return { state: "cancelled", name: said.name, request: said.request, cause: said.cause as DockEnrollCause, words: said.words };
+            // (A cause this library does not know, or none: the round is cancelled all the same, and `not-made` is the
+            // cause that stands for anything else. The dock's words say it to the person.)
+            if (said.state === "cancelled" && typeof said.words === "string")
+                return { state: "cancelled", name: said.name, request: said.request, cause: ENROLL_CAUSES.includes(said.cause as DockEnrollCause) ? (said.cause as DockEnrollCause) : "not-made", words: said.words };
         }
         throw Error(ENROLL_UNREAD);
     },

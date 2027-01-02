@@ -275,14 +275,18 @@ test("`enrollment` asks the dock each time and resolves with the shapes it knows
     assert.deepEqual(sent.map((s) => [s.request, s.to, s.transfer.length]), Array(4).fill([{ dock: 1, type: "enrollment" }, DOCK, 1]));
 });
 
-test("a cancelled round's cause is handed on where it is one of the six the dock names, each by its name; with any other (one this library does not know, a refusal's reason, one that is no text, none) the answer is rejected as not read", async () => {
+test("a cancelled round's cause is handed on where it is one of the six the dock names, each by its name; with any other (one this library does not know, a refusal's reason, one that is no text, none) the round is handed on as cancelled all the same, with the cause `not-made` and the dock's own words", async () => {
     const cancelled = { state: "cancelled", name: "alice", request: new Uint8Array(32), words: "No vault was made." };
     const SIX = ["taken", "held", "not-read", "no-secret", "not-made", "kept-apart"];
-    const answers = [...SIX.map((cause) => ({ ...cancelled, cause })), { ...cancelled, cause: "a-later-cause" }, { ...cancelled, cause: "busy" }, { ...cancelled, cause: 7 }, cancelled];
+    const answers = [...SIX.map((cause) => ({ ...cancelled, cause })), { ...cancelled, cause: "a-later-cause", words: "A sentence for a later cause." }, { ...cancelled, cause: "busy" }, { ...cancelled, cause: 7 }, cancelled];
     visitorInDock(() => answers.shift());
     const got = [];
-    for (let i = 0; i < 10; ++i) got.push(await dock.enrollment().then((said) => said.cause, (e) => [e.name, e.why, e.message]));
-    assert.deepEqual(got, [...SIX, ...Array(4).fill(UNREAD)]);
+    for (let i = 0; i < 10; ++i) got.push(await dock.enrollment().then((said) => [said.state, said.cause, said.words], (e) => [e.name, e.why, e.message]));
+    assert.deepEqual(got, [
+        ...SIX.map((cause) => ["cancelled", cause, "No vault was made."]),
+        ["cancelled", "not-made", "A sentence for a later cause."],
+        ...Array(3).fill(["cancelled", "not-made", "No vault was made."]),
+    ]);
 });
 
 test("`enrollment` rejects an answer that is none of those shapes (a key as text, a key missing, a name or a request value that is not one, a state it does not know, cancelled with a cause and no words, nothing), and the dock's refusal as a `DockEnrollRefused`", async () => {
