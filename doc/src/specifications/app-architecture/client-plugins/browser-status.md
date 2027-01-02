@@ -47,7 +47,8 @@ console, which can bootstrap the dock. Native clients with no browser
 context can submit directly. The origin check is a browser policy.
 Transact still checks authority and proofs for every client.
 
-A browser tab that opens an app's own address is sent into the dock
+On a network with the dock, a browser tab that opens an app's own address
+is sent into it
 ([own-address redirect](../http-requests.md#own-address-redirect)). That
 redirect is for people and is no part of this boundary: a client that
 does not say it loads a tab's document is served the app's page at its
