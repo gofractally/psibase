@@ -244,6 +244,23 @@ test("peer: the schema's refusals and the calls' come as their own codes", async
     }
 });
 
+// FAULT: "frozen" left out of `PEER_CODES` (src/dock.ts): the page is told "unavailable" both times, with the same words.
+test("peer: an account its owner froze: the dock's refusal comes as the code `frozen` with the dock's words, for a send and for the question whether somebody is here", async () => {
+    const words = "alice is frozen by its owner: it sends nothing";
+    const { peer, said, settle } = peerPage();
+    const told = (promise) => promise.then(() => "not refused", (e) => ({ isPeerError: e instanceof PeerError, code: e.code, message: e.message }));
+    const sent = told(peer.send("bob", new Uint8Array(1)));
+    await settle();
+    said({ type: "peer-reply", id: 1, ok: true });
+    await settle();
+    said({ type: "peer-reply", id: 2, ok: false, code: "frozen", message: words });
+    const asked = told(peer.isPresent("bob"));
+    await settle();
+    said({ type: "peer-reply", id: 3, ok: false, code: "frozen", message: words });
+    const refusal = { isPeerError: true, code: "frozen", message: words };
+    assert.deepEqual({ sent: await sent, asked: await asked }, { sent: refusal, asked: refusal });
+});
+
 test("peer: a blob may name the instance it is for, and never the page's own; the page's own is the dock's word", async () => {
     const { peer, posted, said, settle } = peerPage();
     await refused(peer.send("bob", new Uint8Array(1), "laptop"), "bad-arguments");

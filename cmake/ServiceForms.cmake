@@ -184,9 +184,10 @@ psibase_service_form(Producers DEFAULT rust CRATE producers-service PACKAGE Prod
                   "events, which the package carries")
 
 psibase_service_form(SetCode DEFAULT rust CRATE setcode-service PACKAGE SetCode
-    REFUSED "the C++ form has no action holdCode, releaseCode, setEntry, authEntry or"
-            "setCodeByHash, and it does not tell the accounts service of a change of the"
-            "code of an account (codeChanged), which moves the authSequence of the account")
+    REFUSED "the C++ form has no action holdCode, releaseCode, setEntry, authEntry,"
+            "setCodeByHash or removeAllCode, and it does not tell the accounts service of a"
+            "change of the code of an account (codeChanged), which moves the authSequence of"
+            "the account")
 
 psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE TransactService
     REFUSED "the C++ form asks the auth service of a sender where the Rust form asks the"

@@ -14,6 +14,7 @@ describe("a push in a call that is made again", () => {
     const checked: string[] = [];
     const answered: Response[] = [];
     const supervisor = {
+        sendingFor: () => ({ app: "example", shell: "home" }),
         checkOutgoing: (req: { uri: string }) => void checked.push(req.uri),
         pushAnswered: (_req: unknown, response: Response) => void answered.push(response),
     } as unknown as Supervisor;

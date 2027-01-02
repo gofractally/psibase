@@ -408,7 +408,7 @@ pub fn config() -> wasmtime::Config {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use psibase_broker::send_bounds::{MAX_DELIVERY, MAX_ENVELOPE};
     use psibase_client_plugin::envelope::{ERROR, LOGIN};
@@ -417,7 +417,7 @@ mod tests {
 
     /// The smallest module a client loads: `memory`, `alloc`, `deliver`,
     /// `schema`, and `contract` if one is given, which answers it.
-    fn module(contract: Option<u8>) -> Vec<u8> {
+    pub(crate) fn module(contract: Option<u8>) -> Vec<u8> {
         fn section(id: u8, content: Vec<u8>) -> Vec<u8> {
             let mut out = vec![id, content.len() as u8];
             out.extend(content);

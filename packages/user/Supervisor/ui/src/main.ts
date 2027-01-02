@@ -20,7 +20,7 @@ import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
 import { ENTERED, answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { ROLES_ASK_REPLY, ROLES_SUBMIT_REPLY } from "./host/roles-submit";
-import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
+import { ofThisNetwork, requireDockForSubmit, serviceFromOrigin, underDock } from "./host/origin";
 import { chainMoved } from "./plugin/plugin-host";
 import { signedButApart, vaultSaid } from "./signed-mark";
 import { Supervisor } from "./supervisor";
@@ -111,7 +111,10 @@ callHandlers.push({
                     // app; the legacy key store only where that reader has no answer. (The rule is the same for both frames: host/identity-frame.ts.)
                     identity: async (origin, expected) =>
                         (await import("./host/identity-frame")).frameIdentity(origin, expected, chainIdPromise, (of) => (supervisor as Supervisor).hostIdentity(of), (of) => (supervisor as Supervisor).seedFor(of)),
-                    submit: (origin, user, transaction) => (supervisor as Supervisor).hostSubmit(origin, user, transaction),
+                    submit: async (origin, user, transaction) => {
+                        requireDockForSubmit(origin);
+                        return (supervisor as Supervisor).hostSubmit(origin, user, transaction);
+                    },
                     // As the host-only frame's (host-entry.ts `held`): asked only where this frame is kept apart.
                     held: async (app) => {
                         if (!signedButApart()) return undefined;

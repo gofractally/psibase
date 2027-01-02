@@ -33,7 +33,12 @@ fn answer(chain: &Chain, request: &HttpRequest) -> HttpReply {
     chain.http(request).unwrap()
 }
 
-fn appoints(chain: &Chain, account: AccountNumber, admin: bool, token: Option<&str>) -> u16 {
+pub(super) fn appoints(
+    chain: &Chain,
+    account: AccountNumber,
+    admin: bool,
+    token: Option<&str>,
+) -> u16 {
     let ask = request(
         "x-admin",
         "POST",
@@ -47,18 +52,18 @@ fn appoints(chain: &Chain, account: AccountNumber, admin: bool, token: Option<&s
     answer(chain, &ask).status
 }
 
-fn admins(chain: &Chain) -> Vec<String> {
+pub(super) fn admins(chain: &Chain) -> Vec<String> {
     answer(chain, &request("x-admin", "GET", "/admin_accounts", ""))
         .json()
         .unwrap()
 }
 
-fn reads_the_nodes_counts(chain: &Chain, token: &str) -> u16 {
+pub(super) fn reads_the_nodes_counts(chain: &Chain, token: &str) -> u16 {
     let asks_for_the_counts = signed_in(request("transact", "GET", "/stats", ""), token);
     answer(chain, &asks_for_the_counts).status
 }
 
-fn account_of(chain: &Chain, token: &str) -> String {
+pub(super) fn account_of(chain: &Chain, token: &str) -> String {
     let asks_who_it_is = signed_in(request("accounts", "GET", "/common/whoami", ""), token);
     answer(chain, &asks_who_it_is).text().unwrap()
 }

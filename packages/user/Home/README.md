@@ -1693,27 +1693,13 @@ VISITOR'S WORD for that app, for the account the dock shows.
   bound it, as for every other request.
 - *A sign-up leaves the billing cookie naming the guest* (above). That is
   the sign-in pages' to put right; nothing here depends on it.
-- *An invite's accept page on a network that gates* (not built; no rule was
-  added for it). The person who opens an invite's link has no account, no
-  session and, in a browser new to the network, no billing identity. With
-  the gate on, the http service (a) serves the accept page's document and
-  the Invite service's own requests to such a visitor only if `invite` made
-  itself public (`setPublic`: its requests are then the app's to pay for),
-  and (b) NEVER serves what a signed-out page asks of another service
-  through its host: `servedSignedOut` refuses every `/proxy/…`, and the
-  accept page pushes its transaction, signed by the invite's key, through
-  `/proxy/transact/push_transaction`. On the demo that works only because
-  the gate is off. The SAME request at `transact`'s own host is already
-  served to anybody (`gateExempt`: `/login`, `/guest-login`,
-  `/push_transaction`, "which carry their own signature"), so what a gated
-  network needs is small, one of: the accept page posting to
-  `transact.<root>/push_transaction` itself (its page's policy and the
-  browser's cross-origin rules permitting); or the http service treating
-  `/proxy/transact/push_transaction` as it treats that address at
-  `transact`'s host, which exposes nothing that is not exposed already.
-  Neither was built: there is no gated chain with Invite on it to prove it
-  on (`demo/gate` has none), and the http service is every app's.
-  `transact` verifies the transaction's signatures either way.
+- *Guest onboarding.* A network with a guest entry page must provide its
+  own narrow authorization rule in its dock. Only the top-level dock
+  can pass the checked transaction to its Supervisor frame. A public
+  page can read its service but cannot submit a transaction through its
+  own host. The node still verifies every proof. Ordinary app pages
+  use their client plugin. A signed-in app that already has a signed
+  transaction may ask Home through `dock.submitSigned`.
 - *"Account & keys" and the approval pages on a network that gates*: by
   design they need nothing more (the approval page's document is a frame of
   the dock, part 4; the sign-in page is the supervisor's, which the gate

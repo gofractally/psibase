@@ -159,3 +159,10 @@ export const underDock = (
     above: ArrayLike<string> | undefined = typeof window === "undefined" ? undefined : (window.location.ancestorOrigins as ArrayLike<string> | undefined),
     mine: string = window.origin,
 ): boolean => !!above && above.length === 2 && serviceFromOrigin(above[1], mine) === DOCK_APP && serviceFromOrigin(above[0], mine) !== undefined && serviceFromOrigin(above[0], mine) !== DOCK_APP;
+
+/** Browser app sends must use the client host of the top-level dock. */
+export function requireDockForSubmit(origin: string): void {
+    if (window.parent === window || window.parent !== window.top ||
+        origin !== originOfApp(DOCK_APP))
+        throw Error("Open the app in Home to submit a transaction.");
+}
