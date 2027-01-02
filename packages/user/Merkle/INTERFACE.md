@@ -59,11 +59,20 @@ PSIO_REFLECT(Merkle, method(emit, thread, key, value, days))
 with merkle.emit"). The tree of a block's merkle events is `merkle`'s own:
 no other service puts a leaf in it.
 
-`merkle.merkleOpen() -> bool`: whether a merkle event can be emitted now
-(the tree was opened by `merkle.init`, which the package's install script
-calls). Where it is false `emit` fails; a service that emits on a change
-that also happens while a chain boots asks first. `startBlock()` and
-`saveMerkle() -> Checksum256` are for `transact` only.
+`merkle.merkleOpen() -> bool`: whether a merkle event can be emitted now:
+the tree was opened by `merkle.init`, which the package's install script
+calls, and `merkle` is the event indexer `transact` has registered, which
+the script does next. Where it is false `emit` fails; a service that
+emits on a change that also happens while a chain boots asks first.
+`indexerSet(bool)`, `startBlock()` and `saveMerkle() -> Checksum256` are
+for `transact` only.
+
+`transact.regEvIdx(service)` calls `indexerSet(false)` on the indexer it
+replaces, where that account has code, and `indexerSet(true)` on the one
+it names. Either refusing fails the registration whole. A `merkle` that
+is replaced empties the block's tree and refuses `emit` ("merkle is not
+the chain's event indexer") until it is registered again; an event it
+took earlier in that block is under no root.
 
 ## What `emit` does
 

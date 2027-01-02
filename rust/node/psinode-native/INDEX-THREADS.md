@@ -2439,9 +2439,10 @@ the tests, not a leak in the node.
 19. **An index service cannot call another service** (owner, 2026-12-08).
     Until the two handles (gofractally/psibase#3406) the node answered
     one call itself, the standard open (point 26); it answers none now.
-    The pages allowed it. `packages/user/Merkle` calls
-    `events.merkleLeaf` today; that path has to go (see the event root
-    proposal).
+    The pages allowed it. `packages/user/Merkle` called
+    `events.merkleLeaf` inside a transaction until it took the block's
+    tree itself (gofractally/psibase#3769); it calls no service for a
+    leaf now.
 20. **The failed-events row has `blockTime`**, which the owner's and the
     coordinator's lists of its members do not name. It is what the hour is
     counted from.

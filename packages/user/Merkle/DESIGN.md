@@ -55,7 +55,13 @@ Checked against phase 1's rules:
    forms the leaf and puts its hash in the block's tree, one row of its
    own. `merkle` is the event indexer `transact` has registered: `transact`
    tells it of every block's start (`startBlock`) and asks it for the root
-   as the last thing of every transaction (`saveMerkle`). The names a
+   as the last thing of every transaction (`saveMerkle`). `transact`
+   also tells it when it becomes the indexer and when it is replaced
+   (`indexerSet`, inside `regEvIdx`): while it is not the indexer it
+   takes no event, since nothing would put its root in a header, and on
+   being replaced it empties its tree. The install script opens the tree
+   (`init`) and then registers, in that order: an account whose tree is
+   not open refuses `indexerSet` and is not registered. The names a
    transaction calls are pinned in
    `doc/consensus/vectors/service-count.json`, where `merkle` stands in the
    place `events` had (counts unchanged). The row is written once in a

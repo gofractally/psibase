@@ -254,6 +254,7 @@ fails.
 |---|---|
 | Only a registered service is called | On a chain where no indexer is registered nothing is called, and the chain's blocks start as before |
 | The registered indexer must keep `startBlock` and `saveMerkle` | Replacing `merkle` with code that lacks either, while it is registered, stops the chain |
+| An indexer is told when it is registered and when it is replaced | `transact.regEvIdx` calls `indexerSet(true)` on the account it names and `indexerSet(false)` on the one it replaces, where that one has code. A refusal fails the registration. A replaced `merkle` takes no event |
 | `startBlock` cannot fail on any state | It requires no row to exist or to be well formed, no number can overflow, and a row it cannot read is treated as absent |
 | Cost | `merkle.startBlock` reads three rows (the status row, the range length, the range now growing) and in a range with no merkle event writes nothing |
 
