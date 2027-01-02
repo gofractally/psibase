@@ -52,6 +52,7 @@ workspace-members = [
     "psibase_code_c",
     "psibase_checker_list",
     "psibase_names",
+    "psibase_provable",
 ]
 
 # Crates of the host tools that do not build for wasm32-wasip1. hakari works out each platform as

@@ -1,0 +1,14 @@
+[package]
+name = "psibase_provable"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "Provable state: the hash rules, the tree's root and its proofs"
+license.workspace = true
+
+# A LEAF ON SHA-2 ALONE, like psibase_names outside the workspace-hack set: a
+# node, a service, a client plugin and another chain's verifier can link it.
+[dependencies]
+sha2 = "0.10"
