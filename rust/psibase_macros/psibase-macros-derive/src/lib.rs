@@ -361,7 +361,6 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// points the node calls, and a wasm test build holds the tester's host
 /// functions. `dispatch = false` declares a service for its callers
 /// only, with neither: it is what a crate writes for a service it calls.
-/// No environment variable changes either.
 ///
 /// # An implementation held to its interface
 ///
