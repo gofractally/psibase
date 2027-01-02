@@ -762,8 +762,7 @@ package `Credentials` was the account `credential`, and `AuthRecover` is the acc
 `auth-rcovr`; this text says `credentials` and `auth-recover` for the two services.
 `Credentials` has left the tree, gofractally/psibase#3760: the service, its plugin, its
 stored module and its tests. What this text says of `credentials` from here on is of the
-service as it stood; its view in the library is in the tree still
-(`rust/psibase/src/services/credentials.rs`).)
+service as it stood; its view in the Rust library left the tree after it.)
 
 Nothing here is the node's: a service is replaced by a transaction. It is written as
 exactly as the node's parts because both languages must build the same services. Until
